@@ -9,11 +9,15 @@ conversation is a surprise, and it leaves an unwanted empty session behind.
 Pure logic — no client, no LLM; the client is a stub and the picker is patched.
 """
 
+import asyncio
+import os
+
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage
 
 from mnemoai import main as main_mod
 from mnemoai.client import session_log as slog
+from mnemoai.client.ui import tui
 from mnemoai.utils import paths
 
 
@@ -84,6 +88,198 @@ def _make_session(prompt="a question"):
     log = slog.SessionLog()
     log.log_turn([HumanMessage(content=prompt), AIMessage(content="an answer")])
     return log
+
+
+def _continue_session(parent):
+    messages = [HumanMessage(content="source"), AIMessage(content="answer")]
+    child = slog.SessionLog()
+    child.seed_history(messages, source=str(parent.path))
+    child.log_turn([HumanMessage(content="follow-up"), AIMessage(content="answer")])
+    return child
+
+
+def _history(log):
+    return next(
+        row["delete_files"]
+        for row in slog.list_sessions(include_delete_plan=True)
+        if row["path"] == str(log.path)
+    )
+
+
+class TestDeleteFromResume:
+    @pytest.mark.parametrize(
+        "delete_keys", ["\x1b[3~", "\t\t\r"], ids=["key", "button"]
+    )
+    def test_delete_highlighted_continuation_then_resume_other_row(
+        self, home, monkeypatch, delete_keys
+    ):
+        from prompt_toolkit.application import create_app_session
+        from prompt_toolkit.input.defaults import create_pipe_input
+        from prompt_toolkit.output import DummyOutput
+
+        parent = _make_session("first")
+        child = _continue_session(parent)
+        other = _make_session("second")
+        os.utime(child.path, (1_700_000_000, 1_700_000_000))
+        assert [row["path"] for row in slog.list_sessions()] == [
+            str(other.path),
+            str(child.path),
+        ]
+
+        # Exercise actual keyboard focus and confirmation. First decline with
+        # Esc, then confirm the same row, then open the one remaining session.
+        inputs = iter(
+            ["\x1b[B" + delete_keys, "\x1b", "\x1b[B" + delete_keys, "\r", "\r"]
+        )
+        with (
+            create_pipe_input() as pipe,
+            create_app_session(input=pipe, output=DummyOutput()),
+        ):
+
+            def drive(dialog):
+                pipe.send_text(next(inputs))
+                return asyncio.run(asyncio.wait_for(dialog.run_async(), timeout=5))
+
+            monkeypatch.setattr(tui, "_dialog_is_tty", lambda: True)
+            monkeypatch.setattr(tui.Application, "run", drive)
+            client = _Client()
+            assert main_mod._resume_session(client, "pick") == "resumed"
+        assert client.resumed == str(other.path)
+        assert not child.path.exists() and not parent.path.exists()
+        assert list(inputs) == []
+
+    def test_delete_last_row_confirms_full_chain_and_exits(self, home, monkeypatch):
+        ancestor = _make_session()
+        parent = _continue_session(ancestor)
+        tip = _continue_session(parent)
+        tip.set_label("My chat")
+        monkeypatch.setattr(
+            tui, "select_from_list", lambda *a, **kw: (tui._DELETE, str(tip.path))
+        )
+        confirmations = []
+        monkeypatch.setattr(
+            tui, "confirm_dialog", lambda text: confirmations.append(text) or True
+        )
+        client = _Client()
+        assert main_mod._resume_session(client, "pick") == "exit"
+        assert client.resumed is None and slog.list_sessions() == []
+        assert len(confirmations) == 1
+        assert all(
+            s in confirmations[0]
+            for s in ("My chat", tip.session_id, "3 session transcripts")
+        )
+        # A terminal that still has this log object can't recreate a partial file.
+        tip.log_turn(
+            [HumanMessage(content="another turn"), AIMessage(content="answer")]
+        )
+        assert not any(log.path.exists() for log in (ancestor, parent, tip))
+
+    def test_shared_ancestors_branch_and_saved_copy(self, home):
+        original = _make_session("original")
+        saved = home / "tester" / "conversations" / "saved.json"
+        saved.parent.mkdir()
+        saved.write_text("[]")
+        original.seed_history([HumanMessage(content="saved")], source=str(saved))
+        left = _continue_session(original)
+        right = _continue_session(original)
+        tip = _continue_session(left)
+        fork = slog.branch_session(tip.path)
+        slog.SessionLog.reopen(fork).log_turn([HumanMessage(content="fork-only turn")])
+        fork_bytes = fork.read_bytes()
+        slog.delete_session(_history(tip))
+        assert not left.path.exists() and not tip.path.exists()
+        assert original.path.exists()
+        assert {row["path"] for row in slog.list_sessions()} == {
+            str(right.path),
+            str(fork),
+        }
+        slog.delete_session(_history(right))
+        assert not original.path.exists()
+        assert fork.read_bytes() == fork_bytes and saved.read_text() == "[]"
+        assert [row["path"] for row in slog.list_sessions()] == [str(fork)]
+
+    @pytest.mark.parametrize(
+        "change", ["write", "sibling", "new_tip", "replaced_by_symlink"]
+    )
+    def test_changed_files_or_lineage_require_fresh_confirmation(self, home, change):
+        parent = _make_session()
+        child = _continue_session(parent)
+        other = _make_session("unrelated")
+        before = other.path.read_bytes()
+        history = _history(child)
+        if change == "write":
+            parent.set_label("New title")
+        elif change == "sibling":
+            _continue_session(parent)
+        elif change == "new_tip":
+            _continue_session(child)
+        else:
+            child.path.unlink()
+            child.path.symlink_to(other.path)
+        with pytest.raises(ValueError, match="changed"):
+            slog.delete_session(history)
+        assert (
+            parent.path.exists()
+            and child.path.exists()
+            and other.path.read_bytes() == before
+        )
+
+    def test_only_inventory_of_current_directory_and_profile_can_be_deleted(self, home):
+        parent = _make_session()
+        tip = _continue_session(parent)
+        history = _history(tip)
+        for scope in ({"profile": "someone-else"}, {"cwd": str(home / "elsewhere")}):
+            with pytest.raises(ValueError):
+                slog.delete_session(history, **scope)
+        assert parent.path.exists() and tip.path.exists()
+
+    def test_concurrent_sibling_deletions_reconfirm_shared_history(self, home):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+
+        parent = _make_session()
+        siblings = [_continue_session(parent), _continue_session(parent)]
+        plans = [_history(log) for log in siblings]
+        start = Barrier(2)
+
+        def delete(plan):
+            start.wait(timeout=5)
+            try:
+                slog.delete_session(plan)
+            except ValueError:
+                return False  # the other deletion made the shared parent private
+            return True
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(delete, plans))
+        assert sorted(results) == [False, True]
+        remaining = siblings[results.index(False)]
+        assert parent.path.exists() and remaining.path.exists()
+        slog.delete_session(_history(remaining))
+        assert slog.list_sessions() == []
+
+    def test_partial_failure_keeps_runnable_tip_and_allows_retry(
+        self, home, monkeypatch
+    ):
+        parent = _make_session()
+        middle = _continue_session(parent)
+        tip = _continue_session(middle)
+        history = _history(tip)
+        with monkeypatch.context() as patch:
+            unlink = type(tip.path).unlink
+
+            def fail_on_middle(path):
+                if path == middle.path:
+                    raise PermissionError("file in use")
+                unlink(path)
+
+            patch.setattr(type(tip.path), "unlink", fail_on_middle)
+            with pytest.raises(PermissionError):
+                slog.delete_session(history)
+        assert not parent.path.exists() and middle.path.exists()
+        assert [row["path"] for row in slog.list_sessions()] == [str(tip.path)]
+        slog.delete_session(_history(tip))
+        assert slog.list_sessions() == []
 
 
 class TestCancelAborts:

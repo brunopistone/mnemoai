@@ -182,6 +182,41 @@ def _format_session_label(entry: dict) -> str:
     )
 
 
+def _pick_session(sessions: list[dict]) -> Optional[dict]:
+    from mnemoai.client.session_log import delete_session, list_sessions
+    from mnemoai.client.ui.tui import _DELETE, confirm_dialog, select_from_list
+
+    while sessions:
+        rows = {s["path"]: s for s in sessions}
+        choice = select_from_list(
+            "Resume a session in this directory",
+            [(path, _format_session_label(row)) for path, row in rows.items()],
+            allow_delete=True,
+        )
+        if not isinstance(choice, tuple):
+            return rows.get(choice)
+        action, path = choice
+        if action is not _DELETE or path not in rows:
+            return None
+        row = rows[path]
+        history = row["delete_files"]
+        count = len(history)
+        title = row["label"] or row["preview"]
+        if confirm_dialog(
+            f"Permanently delete this conversation?\n\n{title}\n"
+            f"Session {row['session_id']}\n\n"
+            f"This removes {count} session transcript{'s' if count != 1 else ''}."
+        ):
+            try:
+                delete_session(history)
+            except (OSError, ValueError) as exc:
+                print_error(f"Could not finish deleting the conversation. {exc}")
+        sessions = list_sessions(include_delete_plan=True)
+
+    print("No sessions left to resume in this directory.")
+    return None
+
+
 def _resume_session(client: Any, resume: str, chat_interface: Any = None) -> str:
     """Restore a previous session from this directory into the running client.
 
@@ -201,9 +236,8 @@ def _resume_session(client: Any, resume: str, chat_interface: Any = None) -> str
     """
     from mnemoai.client.session_log import list_sessions
     from mnemoai.client.ui import turn_view
-    from mnemoai.client.ui.tui import select_from_list
 
-    sessions = list_sessions()
+    sessions = list_sessions(include_delete_plan=resume == "pick")
     if not sessions:
         print_error("No previous sessions found for this directory.")
         return "fresh"  # nothing to resume, but a fresh session is still useful
@@ -212,16 +246,9 @@ def _resume_session(client: Any, resume: str, chat_interface: Any = None) -> str
     if resume == "latest":
         target = sessions[0]
     elif resume == "pick":
-        chosen = select_from_list(
-            "Resume a session in this directory",
-            [(s["path"], _format_session_label(s)) for s in sessions],
-        )
-        if not chosen:
-            # Cancelling the picker ABORTS: the user launched the app purely to
-            # resume, so silently starting a fresh session would be a surprise
-            # (and could add an unwanted empty session).
+        target = _pick_session(sessions)
+        if target is None:
             return "exit"
-        target = next((s for s in sessions if s["path"] == chosen), None)
     else:
         # An explicit id (or a path) — match the id, then fall back to a suffix
         # match so a partial/abbreviated id still resolves. Resolved against ALL

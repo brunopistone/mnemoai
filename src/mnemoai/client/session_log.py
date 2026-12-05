@@ -63,16 +63,19 @@ Distinct from ``/save``: that writes a single user-curated snapshot to
 import hashlib
 import json
 import os
+import stat
 import time
 import uuid
+from collections import Counter
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, NamedTuple, Optional
 
 from mnemoai.client.agent.message_codec import (
     convert_langchain_messages_to_strands,
 )
 from mnemoai.client.ui import turn_view
+from mnemoai.utils.file_lock import file_lock
 from mnemoai.utils.logger import logger
 from mnemoai.utils.paths import sessions_dir
 
@@ -163,7 +166,8 @@ class SessionLog:
                     "cwd": str(cwd if cwd is not None else os.getcwd()),
                     "started": time.time(),
                     "model": model or "",
-                }
+                },
+                create=True,
             )
         except Exception as e:  # noqa: BLE001 — never break startup over a log
             logger.debug(f"Session log disabled (could not create): {e}")
@@ -193,13 +197,22 @@ class SessionLog:
             log.session_id = p.stem
         return log
 
-    def _append(self, record: Dict[str, Any]) -> None:
+    def _append(self, record: Dict[str, Any], *, create: bool = False) -> None:
         if self.path is None:
             return
         try:
-            with open(self.path, "a", encoding="utf-8") as f:
+            # Only the initial meta record can create a transcript. Another
+            # terminal may have deleted it while this conversation was open.
+            flags = os.O_WRONLY | os.O_APPEND
+            if create:
+                flags |= os.O_CREAT | os.O_EXCL
+            with os.fdopen(
+                os.open(self.path, flags, 0o666), "a", encoding="utf-8"
+            ) as f:
                 f.write(json.dumps(record, ensure_ascii=False, default=str) + "\n")
         except Exception as e:  # noqa: BLE001
+            if create:
+                self.path = None
             logger.debug(f"Session log append failed: {e}")
 
     def seed_history(
@@ -857,8 +870,28 @@ def _preview(messages: List[Dict[str, Any]]) -> str:
     return first_user_prompt(messages) or "(no prompt)"
 
 
+class _Transcript(NamedTuple):
+    path: Path
+    device: int
+    inode: int
+    size: int
+    modified_ns: int
+
+    @classmethod
+    def snapshot(cls, path: Path) -> Optional["_Transcript"]:
+        info = path.lstat()
+        if stat.S_ISREG(info.st_mode):
+            return cls(path, info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
+        return None
+
+
 def list_sessions(
-    cwd=None, profile: str = None, limit: int = 20, collapse_chains: bool = True
+    cwd=None,
+    profile: str = None,
+    limit: Optional[int] = 20,
+    collapse_chains: bool = True,
+    *,
+    include_delete_plan: bool = False,
 ) -> List[Dict[str, Any]]:
     """Resumable conversations for this directory, newest first, capped at ``limit``.
 
@@ -878,8 +911,8 @@ def list_sessions(
     Sessions with no completed turn are skipped — resuming one would restore the
     same conversation its parent already offers — unless the file pins a narrower
     state (a compaction checkpoint or a ``/rewind`` rebase), which exists nowhere
-    else. ``limit`` bounds only what's OFFERED; nothing is deleted here (age-based
-    expiry owns deletion, see ``sweep_old_sessions``).
+    else. ``limit`` bounds only what's offered. ``include_delete_plan`` attaches
+    the file snapshots covered by each row's Delete confirmation.
 
     ``collapse_chains=False`` returns every session including superseded links.
     That's for resolving an EXPLICIT ``--resume <id>``: hiding a row from the menu
@@ -888,18 +921,26 @@ def list_sessions(
     """
     try:
         d = sessions_dir(cwd, profile)
-        files = [f for f in d.glob("session_*.jsonl") if f.is_file()]
+        directory = d.resolve()
+        files = []
+        for path in d.glob("session_*.jsonl"):
+            try:
+                snapshot = _Transcript.snapshot(path)
+            except FileNotFoundError:
+                continue  # swept or deleted by another picker
+            if snapshot is not None:
+                files.append(snapshot)
     except OSError:
         return []
-    files.sort(key=lambda f: f.stat().st_mtime, reverse=True)
+    files.sort(key=lambda f: f.modified_ns, reverse=True)
 
     # Read everything first: which files are superseded can only be known from the
     # whole set, so this can't be decided inside the (limited) emit loop below.
-    scanned: List[Dict[str, Any]] = []
-    superseded: set = set()
+    scanned: list[tuple[_Transcript, dict]] = []
+    parents = {}
     expected_cwd = os.path.realpath(str(cwd if cwd is not None else os.getcwd()))
-    for f in files:
-        data = read_session(f)
+    for file in files:
+        data = read_session(file.path)
         stored_cwd = data["meta"].get("cwd")
         if stored_cwd and os.path.realpath(str(stored_cwd)) != expected_cwd:
             continue
@@ -914,30 +955,35 @@ def list_sessions(
         # emptiness test too (it restores nothing, and that is the honest answer).
         if not data["checkpoint"] and (not data["all_messages"] or data["turns"] == 0):
             continue
-        scanned.append((f, data))
+        scanned.append((file, data))
         parent = data.get("resumed_from") or ""
         if parent and collapse_chains:
-            # Match on the resolved path: `source` is absolute, but normalize so a
-            # symlinked/differently-spelled app home still matches.
+            # Only link entries in this directory. /load sources and /branch
+            # forks are independent. Resolve directory aliases, never file links.
+            source = Path(parent)
             try:
-                superseded.add(str(Path(parent).resolve()))
-            except OSError:
-                superseded.add(parent)
+                if source.parent.resolve() == directory:
+                    parents[file.path.name] = source.name
+            except (OSError, RuntimeError, ValueError):
+                pass  # retain the session as an independent row
+
+    children = Counter(parents.values())
+    by_name = (
+        {file.path.name: file for file, _ in scanned} if include_delete_plan else {}
+    )
 
     out: List[Dict[str, Any]] = []
-    for f, data in scanned:
-        if len(out) >= max(1, limit):
+    for file, data in scanned:
+        if limit is not None and len(out) >= max(1, limit):
             break
-        try:
-            if str(f.resolve()) in superseded:
-                continue  # a later session resumed this one and contains all of it
-        except OSError:
-            pass
+        f = file.path
+        if f.name in children:
+            continue  # a later session resumed this one and contains all of it
         out.append(
             {
                 "path": str(f),
                 "session_id": data["meta"].get("session_id", f.stem),
-                "modified": f.stat().st_mtime,
+                "modified": file.modified_ns / 1_000_000_000,
                 "turns": data["turns"],
                 # What the row should SIZE itself by: the whole restorable
                 # conversation, inherited history included.
@@ -956,7 +1002,36 @@ def list_sessions(
                 "resumed_from": data.get("resumed_from", ""),
             }
         )
+        if include_delete_plan:
+            # Walk only the hidden files exclusive to this row. Two resumes
+            # of the same file produce two rows with a shared ancestor.
+            history = [file]
+            parent = parents.get(f.name)
+            while parent in by_name and children[parent] == 1:
+                history.append(by_name[parent])
+                parent = parents.get(parent)
+            out[-1]["delete_files"] = tuple(history)
     return out
+
+
+def delete_session(
+    history: tuple[_Transcript, ...], *, cwd=None, profile: str = None
+) -> None:
+    """Delete exactly the picker row confirmed by the user, oldest file first."""
+    # Serialize pickers: deleting a sibling can change which ancestors belong
+    # to the other row. It then needs a new confirmation for the larger set.
+    with file_lock(sessions_dir(cwd, profile).parent / ".delete.lock"):
+        rows = list_sessions(cwd, profile, limit=None, include_delete_plan=True)
+        if not any(row["delete_files"] == history for row in rows):
+            raise ValueError("The session list changed. Select the conversation again.")
+        # If an unlink fails partway, the self-contained tip is still resumable
+        # and a retry can remove the remaining history.
+        for file in reversed(history):
+            if _Transcript.snapshot(file.path) != file:
+                raise ValueError(
+                    "The transcript changed. Select the conversation again."
+                )
+            file.path.unlink()
 
 
 def latest_session(cwd=None, profile: str = None) -> Optional[Dict[str, Any]]:
