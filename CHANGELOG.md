@@ -9,6 +9,13 @@ from 1.0.0 on, breaking changes to the public surface (config keys, the
 
 ## [Unreleased]
 
+## [1.35.0] — 2026-12-06
+
+### Added
+
+- Delete a conversation from the `mnemoai --resume` picker with confirmation.
+  Deleting a continued conversation also removes its unshared earlier transcripts.
+
 ## [1.34.0] — 2026-11-26
 
 ### Added

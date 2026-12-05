@@ -2222,6 +2222,7 @@ def _radio_pick(title: str, options: List[tuple], *, allow_delete: bool = False)
     hint = "↑/↓ to move · Enter to confirm · Esc to cancel"
     buttons = [Button(text="OK", handler=_ok)]
     if allow_delete:
+        radio.control.key_bindings.add("delete")(lambda event: _delete())
         hint += " · Delete to remove"
         buttons.append(Button(text="Delete", handler=_delete))
     buttons.append(Button(text="Cancel", handler=_cancel))

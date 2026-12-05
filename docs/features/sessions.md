@@ -40,6 +40,16 @@ left off, with the restored conversation shown just above the prompt. `Esc`
 cancels and **exits** — since you asked to resume, it won't quietly start a new
 conversation instead; run `mnemoai` without a flag for that.
 
+To delete a conversation, highlight its row, press **Delete** (**Fn+Delete** on
+a Mac laptop), or Tab to the **Delete** button and press **Enter**. Confirm
+**Yes** to delete it. The confirmation shows
+the session ID and how many transcript files it will permanently remove. This
+includes earlier continuations exclusive to that row. Other branches, history
+shared with another continuation, and separate `/save` copies are preserved.
+The picker refreshes after deletion and closes when you delete its last row.
+If the conversation is still open in another terminal, further turns there
+will no longer be written to the deleted transcript.
+
 !!! note "`--resume` and `/save` are separate things"
 
     `--resume` is **automatic** — every session is recorded without you asking, and
