@@ -9,6 +9,12 @@ from 1.0.0 on, breaking changes to the public surface (config keys, the
 
 ## [Unreleased]
 
+### Security
+
+- Require pypdf 7.4.2 or later for PDF parsing, filelock 4.3.0 or later for
+  locking fixes, and LiteLLM 1.109.0 or later for the semantic cache fix and
+  compatibility with filelock 4.x. These minimums apply to locked and pip installs.
+
 ## [1.35.0] — 2026-12-06
 
 ### Added

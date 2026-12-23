@@ -41,7 +41,7 @@ dependencies = [
     "chromadb>=1.5.5",
     "crawl4ai>=0.8.6",
     "faiss-cpu>=1.13.2",
-    "filelock>=4.2.1",
+    "filelock>=4.3.0",
     "httpx>=0.28.1",
     "langchain-anthropic>=1.4.4",
     "langchain-aws>=1.4.1",
@@ -52,7 +52,7 @@ dependencies = [
     "langgraph>=1.2.14",
     # Transitive security floor: resource auth action scopes must be enforced.
     "langgraph-sdk>=0.4.6",
-    "litellm>=1.100.4",
+    "litellm>=1.109.0",
     "markdown-it-py>=4.2.0",
     "mcp[cli]>=1.30.0,<2",
     "mem0ai>=2.0.18",
@@ -84,6 +84,11 @@ dependencies = [
 # rather than re-listing them, so the two can't drift.
 dev = ["pytest>=8.0.0", "pytest-cov>=5.0.0", "ruff>=0.6.0"]
 docs = ["mkdocs-material>=9.5.0"]
+
+[tool.uv]
+# Crawl4AI imports the same litellm module as our chat adapter. Installing
+# both distributions makes the code on disk depend on installation order.
+exclude-dependencies = ["unclecode-litellm"]
 
 [project.urls]
 Homepage = "https://github.com/brunopistone/mnemoai"

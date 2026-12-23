@@ -305,6 +305,21 @@ These protections address MnemoAI's integration; they do not patch a separately
 run Chroma server. The four upstream dependency alerts remain open pending an
 upstream fix.
 
+As of December 23, 2026, GitHub also lists three advisories for the locked
+`orjson` dependency. ChromaDB, the LangGraph SDK and LangSmith require it.
+The latest published version (3.13.0) is still in all three affected ranges.
+These alerts remain open pending an upstream fix.
+[Serializer advisory](https://github.com/advisories/GHSA-x24x-6cph-g679) ·
+[Object key advisory](https://github.com/advisories/GHSA-8w9h-qcf8-jg86) ·
+[Decoder advisory](https://github.com/advisories/GHSA-xx49-6mph-j9xm)
+
+Pillow 13.0.0 is also the latest published version and is affected by the
+ImageMath advisory. Crawl4AI requires Pillow. MnemoAI's own image tools do
+not evaluate ImageMath expressions. Pillow merged the fix upstream and the
+package alert remains open pending a patched release.
+[Pillow advisory](https://github.com/advisories/GHSA-rr9w-vmjp-9cg9)
+· [Upstream fix](https://github.com/python-pillow/Pillow/pull/10641)
+
 ## See also
 
 - [Configuration](../configuration.md): the `REQUIRE_*` toggles and every other key

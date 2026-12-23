@@ -48,6 +48,14 @@ The installer also checks the canonical LiteLLM package files. If Crawl4AI's
 bundled fork overwrote them, it reinstalls the selected LiteLLM version and
 verifies the files again before reporting success.
 
+In a checkout, `uv sync --locked` installs the canonical LiteLLM distribution
+for both the chat provider and Crawl4AI. If you previously installed both
+distributions into that environment, run `uv sync --locked --reinstall-package litellm`
+once to restore the canonical files.
+In this checkout environment, `uv pip check` reports Crawl4AI's declared
+`unclecode-litellm` requirement as missing. This is the intentionally excluded
+fork. Both tools import the canonical `litellm` module.
+
 The installer uses `uv` with an isolated package environment. It first looks for
 an existing stable CPython 3.11.5+ on PATH, outside project virtual environments.
 If none is available, it uses a private managed Python 3.12 runtime, downloading

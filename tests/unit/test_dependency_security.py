@@ -27,10 +27,12 @@ SECURITY_FLOORS = [
     ("certifi", "2026.10.19", ("2026.7.22", "2026.10.17")),
     ("aiohttp", "3.14.4", ("3.14.2", "3.14.3")),
     ("brotli", "1.2.1", ("1.1.0", "1.2.0")),
-    ("filelock", "4.2.1", ("3.32.0", "4.2.0")),
+    ("filelock", "4.3.0", ("3.32.0", "4.2.0", "4.2.4", "4.2.12")),
     # Proxy credential-file access and salt-key reuse: GHSA-g5ff-637f-6q2m /
     # GHSA-7hp6-4w63-5g45.
-    ("litellm", "1.100.4", ("1.93.0", "1.93.1", "1.93.2", "1.94.0", "1.100.3")),
+    # 1.109.0 supports filelock 4.x and includes the semantic cache fix
+    # (GHSA-237m-2qxv-ww7c) alongside the earlier credential fixes.
+    ("litellm", "1.109.0", ("1.93.0", "1.93.1", "1.93.2", "1.94.0", "1.100.3", "1.100.4", "1.101.0")),
     # Session-scope delimiter collision: GHSA-5324-3w58-qpp2.
     ("mem0ai", "2.0.18", ("2.0.14", "2.0.17")),
     ("mcp", "1.30.0", ("1.28.1", "1.29.0")),
@@ -48,6 +50,12 @@ SECURITY_FLOORS = [
 
 def _load(name):
     return tomllib.loads((ROOT / name).read_text(encoding="utf-8"))
+
+
+def test_locked_install_has_one_owner_for_litellm():
+    names = {pkg["name"] for pkg in _load("uv.lock")["package"]}
+    assert "litellm" in names and "crawl4ai" in names
+    assert "unclecode-litellm" not in names
 
 
 @pytest.mark.parametrize("name,fixed,vulnerable", SECURITY_FLOORS)
