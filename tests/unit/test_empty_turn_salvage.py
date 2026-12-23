@@ -6,6 +6,7 @@ used to return "" — a silent turn. It must instead salvage the last tool resul
 or fall back to a message, never an empty string.
 """
 
+import pytest
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from pydantic import BaseModel
 
@@ -450,6 +451,46 @@ def test_reasoning_sink_fed_live_then_stopped():
     # Both reasoning chunks were fed live, and the sink ended stopped (cleared).
     assert appended == ["step 1 ", "step 2"]
     assert a.reasoning_sink.active is False
+
+
+@pytest.mark.parametrize("block_content", [False, True], ids=["reasoning-field", "content-blocks"])
+def test_interleaved_reasoning_commits_before_the_complete_answer(capsys, block_content):
+    from langchain_core.messages import AIMessageChunk
+
+    from mnemoai.client.agent.response_parsing import extract_content
+    from mnemoai.client.ui.turn_view import ReasoningStatus
+
+    agent = _AgentStreamHarness.make(retries=0)
+    agent.verbose = agent.styled_turn_view = True
+    agent.reasoning_sink = ReasoningStatus()
+    agent._extract_content = extract_content
+
+    def delta(visible="", reasoning=""):
+        if block_content:
+            blocks = []
+            if visible:
+                blocks.append({"type": "text", "text": visible})
+            if reasoning:
+                blocks.append({"type": "thinking", "thinking": reasoning})
+            return AIMessageChunk(content=blocks)
+        return AIMessageChunk(content=visible, additional_kwargs={"reasoning_content": reasoning})
+
+    class Model:
+        def stream(self, messages, config=None):
+            yield delta("---\n")
+            yield delta(reasoning="phase one. ")
+            yield delta("first paragraph\n\n")
+            assert "first paragraph" in agent.reasoning_sink.render(0)
+            yield delta("last paragraph", "phase two. ")
+            yield delta(reasoning="phase three.")
+
+    response, _ = agent._stream_response([], {}, model=Model(), mark_answer=True)
+    assert agent._extract_visible(response.content) == "---\nfirst paragraph\n\nlast paragraph"
+    output = capsys.readouterr().out
+    assert output.count("Thought for") == output.count("●") == 1
+    assert output.index("phase one. phase two. phase three.") < output.index("●")
+    assert output.count("first paragraph") == output.count("last paragraph") == 1
+    assert agent.reasoning_sink.render(0) == ""
 
 
 # --- Worker-loop (orchestrator) empty-turn salvage ---------------------------

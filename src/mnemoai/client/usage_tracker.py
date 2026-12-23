@@ -30,8 +30,13 @@ class ModelUsage:
     """Running totals for one model."""
 
     __slots__ = (
-        "model", "calls", "input_tokens", "output_tokens",
-        "cache_read", "cache_write", "calls_without_usage",
+        "model",
+        "calls",
+        "input_tokens",
+        "output_tokens",
+        "cache_read",
+        "cache_write",
+        "calls_without_usage",
     )
 
     def __init__(self, model: str):
@@ -128,6 +133,7 @@ def recorder(tracker, model=None, fallback=""):
                 tracker.record(response, name, epoch=epoch)
         except Exception:
             pass  # instrumentation must never change a model call's outcome
+
     return record
 
 
@@ -138,6 +144,8 @@ class UsageTracker:
         self._lock = threading.Lock()
         self._by_model: Dict[str, ModelUsage] = {}
         self._epoch = 0
+        self.limits = {}
+        self.token_budget = 0
 
     @property
     def epoch(self) -> int:
@@ -156,6 +164,11 @@ class UsageTracker:
             with self._lock:
                 if epoch is not None and epoch != self._epoch:
                     return
+                from mnemoai.client.provider_status import rate_limits
+
+                limits = rate_limits(response)
+                if limits:
+                    self.limits[key] = limits
                 entry = self._by_model.get(key)
                 if entry is None:
                     entry = self._by_model[key] = ModelUsage(key)
@@ -180,6 +193,10 @@ class UsageTracker:
         rows.sort(key=lambda r: (-r["total_tokens"], r["model"]))
         return rows
 
+    def reported_limits(self):
+        with self._lock:
+            return {name: dict(values) for name, values in self.limits.items()}
+
     def totals(self) -> Dict[str, Any]:
         """Aggregate across every model."""
         rows = self.snapshot()
@@ -198,6 +215,7 @@ class UsageTracker:
         """Clear all counters (``/clear`` starts a fresh conversation)."""
         with self._lock:
             self._by_model.clear()
+            self.limits.clear()
             self._epoch += 1
 
 
@@ -206,7 +224,9 @@ def _fmt(n: int) -> str:
     return f"{n:,}"
 
 
-def render(tracker: UsageTracker, context_tokens: int = 0, *, estimated: bool = False) -> str:
+def render(
+    tracker: UsageTracker, context_tokens: int = 0, *, estimated: bool = False
+) -> str:
     """Render the ``/usage`` report as plain text.
 
     Kept out of the tracker so it stays a pure data structure, and so the report

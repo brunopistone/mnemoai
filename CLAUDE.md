@@ -88,9 +88,8 @@ mnemoai
 # Install dependencies (checkout dev)
 pip install -r requirements.txt
 
-# System-wide access (symlink once)
-chmod +x bash/system-command-app/mnemoai-wrapper.sh
-ln -sf $(pwd)/bash/system-command-app/mnemoai-wrapper.sh /usr/local/bin/mnemoai
+# Run the checkout from another working directory
+uv run --project /path/to/mnemoai mnemoai
 ```
 
 ## Architecture

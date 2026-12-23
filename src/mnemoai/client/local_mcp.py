@@ -54,6 +54,7 @@ class LocalMCPClient(MCPClientWrapper):
         # MCP request tasks and AnyIO worker threads inherit this context; the
         # foreground agent's own file reads cannot grant server write permission.
         state = tool_state.ToolServerState()
+        state.checkpoints = getattr(self, "checkpoints", None)
         self._local_state = state
         with tool_state.use(state):
             server = create_server()

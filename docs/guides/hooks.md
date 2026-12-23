@@ -44,13 +44,14 @@ cp ~/.mnemoai/hooks/hooks.json.example ~/.mnemoai/hooks/hooks.json
 }
 ```
 
-| Field     | Meaning                                                                              |
-| --------- | ------------------------------------------------------------------------------------ |
-| event     | `PreToolUse`, `PostToolUse`, or `PostToolUseFailure`                                 |
-| `matcher` | Glob over the **tool name** (`fs_write`, `git_*`, `*` for every tool). Default `*`   |
-| `type`    | `"command"` — the only type in this release                                          |
-| `command` | The shell command to run (real bash, not `/bin/sh`)                                  |
-| `timeout` | Seconds before the hook is abandoned (default 30, max 600). Overrunning never blocks |
+| Field       | Meaning                                                                            |
+| ----------- | ---------------------------------------------------------------------------------- |
+| event       | `PreToolUse`, `PostToolUse`, or `PostToolUseFailure`                               |
+| `matcher`   | Glob over the **tool name** (`fs_write`, `git_*`, `*` for every tool). Default `*` |
+| `type`      | `"command"` — the only type in this release                                        |
+| `command`   | The shell command to run (real bash, not `/bin/sh`)                                |
+| `timeout`   | Seconds before the hook times out (default 30, max 600)                            |
+| `onFailure` | `continue` (default), or `block` on a required `PreToolUse` check                  |
 
 Every hook whose matcher matches runs, in the order you wrote them. Keys starting
 with `//` are ignored, so you can comment the file.
@@ -97,13 +98,12 @@ needn't parse JSON at all.
 
 ## What a hook can say back
 
-| The hook…                       | Effect                                                                                   |
-| ------------------------------- | ---------------------------------------------------------------------------------------- |
-| exits `0`                       | The call proceeds. Plain stdout is shown to **you** and logged — never sent to the model |
-| exits `2`                       | **Deny**: the call is blocked and stderr is given to the model as the reason             |
-| exits anything else, or crashes | Non-blocking error: a notice, a log line, and the call proceeds                          |
-| overruns its `timeout`          | Non-blocking: a notice, a log line, and the call proceeds                                |
-| prints JSON on stdout           | Honored — see below                                                                      |
+| The hook…                                               | Effect                                                                                   |
+| ------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| exits `0`                                               | The call proceeds. Plain stdout is shown to **you** and logged — never sent to the model |
+| exits `2`                                               | **Deny**: the call is blocked and stderr is given to the model as the reason             |
+| exits with another error, fails to launch, or times out | The configured `onFailure` policy applies                                                |
+| prints JSON on stdout                                   | Honored — see below                                                                      |
 
 ```json
 { "decision": "deny", "reason": "Writes under secrets/ are blocked locally." }
@@ -156,9 +156,10 @@ it, or to waive one prompt you'd have answered `y` to anyway.
 
 ## Behavior worth knowing
 
-- **A hook can never wedge the agent.** Every failure path — non-zero exit, crash,
-  missing binary, timeout — is reported and skipped, and the tool proceeds. The only
-  code that blocks is `2`.
+- **Required pre-tool checks** use `"onFailure": "block"`. A silent exit of
+  zero passes the check. When the check prints output, it must supply a JSON
+  `allow` or `deny` decision. Launch errors, invalid output, timeouts and
+  unsuccessful exits block the call. Exit code 2 denies a call under either policy.
 - **A hook must never wait for input.** They run on tool-calling threads, including
   parallel orchestrator workers and background sub-agents, which have no terminal. A
   hook that prompts hangs on a keypress that can never arrive.

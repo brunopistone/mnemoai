@@ -6,7 +6,7 @@ language label, half-finished spans, etc.), this **buffers the full response and
 re-tokenizes it with a real Markdown parser** (``markdown-it-py``) as it streams.
 
 Streaming model: keep a "stable prefix" of the text whose top-level blocks are
-complete. On each chunk, re-parse the whole buffer, render any newly-completed
+complete. When a source line finishes, re-parse the completed lines, render any newly-completed
 blocks exactly once, and hold back the trailing (still-growing) block — it gets
 re-parsed cleanly on the next chunk. Because the parser always re-reads the whole
 tail, an unterminated code fence or an open ``**bold`` simply resolves on the
@@ -41,29 +41,33 @@ class CodeFormatter:
     # for "approximately", so leave it literal). block+inline tokens, no HTML.
     _md = MarkdownIt("commonmark").enable("table")
 
-    def __init__(self, out=None, own_parser: bool = False) -> None:
+    def __init__(self, out=None, own_parser: bool = False, *, prefix: str = "") -> None:
         """Initialize the formatter.
 
         ``out`` is the sink (defaults to the builtin ``print``, i.e. live stdout
-        streaming). ``own_parser`` gives this instance its OWN ``MarkdownIt``
-        rather than the class-shared one. Both default to the streaming behavior;
-        :meth:`render_to_string` sets them so an off-stream caller (e.g. the
-        agent-detail view) can render to a string on the UI thread WITHOUT the
-        process-global ``redirect_stdout`` + shared-parser race.
+        streaming). ``prefix`` decorates the first rendered line. ``own_parser``
+        selects a separate Markdown parser. :meth:`render_to_string` uses a
+        private sink and parser so UI-thread replay can run during a live turn.
         """
-        self._out = out if out is not None else print
+        self._sink = out if out is not None else print
+        self._prefix = prefix
         self._md_inst = (
             MarkdownIt("commonmark").enable("table") if own_parser else self._md
         )
         # Full accumulated response text.
         self._buffer = ""
-        # Number of source LINES already finalized+rendered (their blocks are
-        # complete). We re-parse the whole buffer each chunk but only render
-        # blocks that start at/after this line, and only finalize a block once a
-        # later block exists after it (so a growing tail is never emitted early).
+        # The first source line whose block has yet to be committed.
         self._rendered_lines = 0
         # Back-compat flag some callers/tests read: is the tail an open fence?
         self._in_code_block = False
+
+    def _out(self, value="", **kwargs) -> None:
+        # Keep terminal decorations on the first output line, outside Markdown
+        # syntax (a leading answer marker would turn a heading or rule into prose).
+        if self._prefix and value.strip() and value != self._RESET:
+            value = self._prefix + value
+            self._prefix = ""
+        self._sink(value, **kwargs)
 
     # --- streaming entry points ---------------------------------------------
 
@@ -72,7 +76,8 @@ class CodeFormatter:
         if not data:
             return
         self._buffer += data
-        self._render_pending(final=False)
+        if "\n" in data:
+            self._render_pending(final=False)
 
     def flush(self) -> None:
         """Render everything still buffered at end-of-stream, then reset color.
@@ -119,7 +124,12 @@ class CodeFormatter:
         block is held back (it may still be growing) and re-rendered next chunk;
         on ``final`` it's rendered too.
         """
-        text = self._buffer
+        # An incomplete line can temporarily be a *different* top-level block.
+        # For example, "*   **" is a rule until the rest of "**Cons:**" arrives
+        # and joins it to the preceding list. Only a complete line can establish
+        # the successor that lets us commit the previous block to scrollback.
+        text = self._buffer if final else self._buffer[: self._buffer.rfind("\n") + 1]
+        text = text.replace("\r\n", "\n").replace("\r", "\n")
         lines = text.split("\n")
 
         try:
@@ -128,15 +138,15 @@ class CodeFormatter:
             tokens = []
 
         if not tokens:
-            # Parser produced nothing mappable (e.g. only whitespace so far, or a
-            # partial line). Nothing to finalize yet; render the tail on final.
+            # The parser may produce nothing mappable, e.g. for whitespace.
+            # Preserve the unrendered tail on the final flush.
             if final and self._rendered_lines < len(lines):
                 # Emit the tail the same way _render_token does (line renderer +
                 # _out), rather than calling a `_render_text_block` that never
                 # existed — this branch is only reached when the parser itself
                 # raised, so the AttributeError would have replaced a recoverable
                 # render failure with a crash, losing the answer entirely.
-                for line in lines[self._rendered_lines:]:
+                for line in lines[self._rendered_lines :]:
                     self._out(self._render_line(line), flush=True)
                 self._rendered_lines = len(lines)
             return
@@ -144,7 +154,8 @@ class CodeFormatter:
         # The tail token is "unstable" while streaming — don't finalize it.
         stop = len(tokens) if final else len(tokens) - 1
         self._in_code_block = (
-            not final and tokens[-1].type == "fence"
+            not final
+            and tokens[-1].type == "fence"
             and not self._token_fence_closed(tokens[-1], lines)
         )
 
@@ -207,9 +218,7 @@ class CodeFormatter:
                     lexer = guess_lexer(body)
                 except Exception:
                     lexer = TextLexer()
-            highlighted = highlight(
-                body, lexer, Terminal256Formatter(style="monokai")
-            )
+            highlighted = highlight(body, lexer, Terminal256Formatter(style="monokai"))
             self._out(highlighted, end="", flush=True)
         except Exception:
             # Highlighter failure: plain cyan so the code still shows.
@@ -256,7 +265,7 @@ class CodeFormatter:
         pos = 0
         for m in re.finditer(r"`([^`]+)`", text):
             if m.start() > pos:
-                rendered.append(self._render_text_span(text[pos:m.start()]))
+                rendered.append(self._render_text_span(text[pos : m.start()]))
             rendered.append(f"{self._INLINE_CODE}{m.group(1)}{self._RESET}")
             pos = m.end()
         if pos < len(text):

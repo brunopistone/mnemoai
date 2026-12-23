@@ -28,13 +28,8 @@ the same argument one step on: hooks are re-read only at startup, so editing the
 file mid-session cannot change what is already running (restart to apply). Both
 choices are deliberate departures from steering, not oversights.
 
-**Never blocking, never interactive.** A hook that exits non-zero (other than the
-deny code), crashes, or overruns its timeout is *reported and skipped* — the tool
-proceeds. A slow or broken hook must not be able to wedge the agent, which is the
-failure mode that makes people delete a hooks feature rather than debug it. And
-hooks fire from tool-calling threads (parallel orchestrator waves and background
-sub-agents included), so they must never wait for input: there is no terminal to
-prompt on, the same rule ``ask_user_question`` follows when headless.
+Hooks run without interactive input. Failures are reported. An optional hook
+permits continuation, while a required pre-tool check denies the action.
 
 Hooks run under real bash (``executable=bash_path()``), not ``/bin/sh`` — the
 tools document bash syntax and so does this, so ``[[ ]]`` and ``source`` behave
@@ -87,6 +82,7 @@ class Hook(NamedTuple):
     matcher: str
     command: str
     timeout: float
+    on_failure: str = "continue"
 
     @property
     def label(self) -> str:
@@ -147,13 +143,17 @@ def load(path: Path) -> Registry:
         return Registry(path=str(path), errors=(f"hooks.json could not be read: {e}",))
 
     if not isinstance(raw, dict):
-        return Registry(path=str(path), errors=("hooks.json must contain a JSON object.",))
+        return Registry(
+            path=str(path), errors=("hooks.json must contain a JSON object.",)
+        )
 
     # Either nested under "hooks" or the event map at the top level — both read
     # naturally, and guessing wrong here costs the user every hook they wrote.
     events = raw.get("hooks", raw)
     if not isinstance(events, dict):
-        return Registry(path=str(path), errors=('hooks.json: "hooks" must be an object.',))
+        return Registry(
+            path=str(path), errors=('hooks.json: "hooks" must be an object.',)
+        )
 
     hooks: List[Hook] = []
     errors: List[str] = []
@@ -166,7 +166,9 @@ def load(path: Path) -> Registry:
             )
             continue
         if not isinstance(groups, list):
-            errors.append(f"hooks.json: '{event}' must be a list of matcher groups — skipped.")
+            errors.append(
+                f"hooks.json: '{event}' must be a list of matcher groups — skipped."
+            )
             continue
         for group in groups:
             _parse_group(event, group, hooks, errors)
@@ -187,12 +189,16 @@ def _parse_group(event: str, group: Any, hooks: List[Hook], errors: List[str]) -
 
     entries = group.get("hooks")
     if not isinstance(entries, list):
-        errors.append(f"hooks.json: '{event}' matcher '{matcher}' has no \"hooks\" list — skipped.")
+        errors.append(
+            f"hooks.json: '{event}' matcher '{matcher}' has no \"hooks\" list — skipped."
+        )
         return
 
     for entry in entries:
         if not isinstance(entry, dict):
-            errors.append(f"hooks.json: '{event}' matcher '{matcher}' has a non-object hook.")
+            errors.append(
+                f"hooks.json: '{event}' matcher '{matcher}' has a non-object hook."
+            )
             continue
         kind = entry.get("type", "command")
         if kind != "command":
@@ -203,9 +209,21 @@ def _parse_group(event: str, group: Any, hooks: List[Hook], errors: List[str]) -
             continue
         command = entry.get("command")
         if not isinstance(command, str) or not command.strip():
-            errors.append(f"hooks.json: '{event}' matcher '{matcher}' has no command — skipped.")
+            errors.append(
+                f"hooks.json: '{event}' matcher '{matcher}' has no command — skipped."
+            )
             continue
-        hooks.append(Hook(event, matcher, command.strip(), _timeout(entry.get("timeout"))))
+        policy = entry.get("onFailure", "continue")
+        if policy not in ("continue", "block") or (
+            policy == "block" and event != PRE_TOOL_USE
+        ):
+            errors.append(f"Invalid onFailure policy for {event}/{matcher}.")
+            continue
+        hooks.append(
+            Hook(
+                event, matcher, command.strip(), _timeout(entry.get("timeout")), policy
+            )
+        )
 
 
 def _timeout(value: Any) -> float:
@@ -228,7 +246,9 @@ def active() -> Registry:
             for err in _snapshot.errors:
                 print_error(err)
             if _snapshot.hooks:
-                logger.info(f"Loaded {len(_snapshot.hooks)} tool hook(s) from {_snapshot.path}")
+                logger.info(
+                    f"Loaded {len(_snapshot.hooks)} tool hook(s) from {_snapshot.path}"
+                )
         return _snapshot
 
 
@@ -242,7 +262,9 @@ def reset_cache() -> None:
 def matching(registry: Registry, event: str, tool_name: str) -> List[Hook]:
     """Hooks for ``event`` whose matcher globs ``tool_name``, in file order."""
     return [
-        h for h in registry.hooks if h.event == event and fnmatch.fnmatchcase(tool_name, h.matcher)
+        h
+        for h in registry.hooks
+        if h.event == event and fnmatch.fnmatchcase(tool_name, h.matcher)
     ]
 
 
@@ -327,7 +349,9 @@ def _clip_input(tool_input: Dict[str, Any]) -> Dict[str, Any]:
         else:
             out[key] = value
     if truncated:
-        out["_truncated"] = truncated  # a hook can tell a clipped value from a short one
+        out["_truncated"] = (
+            truncated  # a hook can tell a clipped value from a short one
+        )
     return out
 
 
@@ -336,14 +360,21 @@ def _run_one(
 ) -> Optional[Dict[str, Any]]:
     """Execute one hook. Returns its verdict, or None when it had nothing to say.
 
-    Every failure path here is non-blocking by design: the worst a broken hook
-    can do is add a line to the scrollback and a warning to the log.
+    Required pre-tool checks deny the action if they cannot return a verdict.
     """
     env = dict(
         os.environ,
         MNEMOAI_HOOK_EVENT=hook.event,
         MNEMOAI_TOOL_NAME=json.loads(payload).get("tool_name", hook.matcher),
     )
+
+    def failed(reason):
+        return (
+            {"decision": "deny", "reason": reason}
+            if hook.on_failure == "block"
+            else None
+        )
+
     try:
         proc = subprocess.run(
             hook.command,
@@ -359,11 +390,11 @@ def _run_one(
     except subprocess.TimeoutExpired:
         notices.append(f"hook timed out after {hook.timeout:g}s: {hook.label}")
         logger.warning(f"Hook timed out ({hook.event} {hook.matcher}): {hook.command}")
-        return None
-    except OSError as e:
+        return failed(notices[-1])
+    except (OSError, UnicodeError) as e:
         notices.append(f"hook could not run: {hook.label} ({e})")
         logger.warning(f"Hook failed to start ({hook.event} {hook.matcher}): {e}")
-        return None
+        return failed(notices[-1])
 
     stdout = (proc.stdout or "").strip()
     stderr = (proc.stderr or "").strip()
@@ -376,11 +407,21 @@ def _run_one(
 
     if proc.returncode != 0:
         detail = (stderr or stdout or f"exit {proc.returncode}")[:_MAX_NOTICE_CHARS]
-        notices.append(f"hook error (non-blocking): {hook.label} — {detail}")
-        logger.warning(f"Hook error ({hook.event}/{hook.matcher}) exit {proc.returncode}: {detail}")
-        return None
+        notices.append(
+            f"hook error ({'blocked' if hook.on_failure == 'block' else 'non-blocking'}): {hook.label} — {detail}"
+        )
+        logger.warning(
+            f"Hook error ({hook.event}/{hook.matcher}) exit {proc.returncode}: {detail}"
+        )
+        return failed(notices[-1])
 
     verdict = _parse_stdout(stdout)
+    if (
+        hook.on_failure == "block"
+        and stdout
+        and (not verdict or verdict.get("decision") not in ("allow", "deny"))
+    ):
+        return failed(f"Required hook returned an invalid verdict: {hook.label}")
     if verdict is None:
         # Plain output: the user's, not the model's. Silence stays silent — a
         # formatter that runs on every write should not narrate itself.
@@ -392,7 +433,11 @@ def _run_one(
         return None
 
     if verdict.get("decision") == "deny":
-        notices.append(f"hook blocked {hook.event}: {verdict.get('reason', '')}"[:_MAX_NOTICE_CHARS])
+        notices.append(
+            f"hook blocked {hook.event}: {verdict.get('reason', '')}"[
+                :_MAX_NOTICE_CHARS
+            ]
+        )
     elif verdict.get("decision") == "allow":
         notices.append(f"hook approved this call: {hook.label}")
     if verdict.get("context"):
@@ -446,7 +491,10 @@ def render(registry: Optional[Registry] = None) -> str:
                 continue
             lines += ["", f"  {event}"]
             for hook in group:
-                lines.append(f"    {hook.matcher:<20} {hook.label}  ({hook.timeout:g}s)")
+                policy = ", required" if hook.on_failure == "block" else ""
+                lines.append(
+                    f"    {hook.matcher:<20} {hook.label}  ({hook.timeout:g}s{policy})"
+                )
         lines += [
             "",
             f"  {len(reg.hooks)} hook(s), read at startup — restart to apply an edit.",

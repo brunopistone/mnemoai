@@ -5,6 +5,7 @@ import datetime as _dt
 import os
 import re
 import shutil
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -23,6 +24,7 @@ from mnemoai.client import (
     review,
 )
 from mnemoai.client.agent import auto_approve, mid_turn
+from mnemoai.client.agent.reasoning_utils import extract_visible_text
 from mnemoai.client.memory.episodic_memory import (
     extract_tools_from_messages,
     is_task_successful,
@@ -161,6 +163,16 @@ class ChatInterface:
             ],
         ),
         (
+            "Tasks",
+            [
+                ("/task", "Start, inspect, or recover a durable task"),
+                ("/checkpoints", "Preview or restore built-in file edits"),
+                ("/open", "View project source at PATH:LINE"),
+                ("/worktree", "List worktrees or create an isolated branch"),
+                ("/budget", "Set a session budget in reported tokens"),
+            ],
+        ),
+        (
             "Sessions",
             [
                 ("/save [path]", "Save conversation (optional file/dir path)"),
@@ -224,6 +236,11 @@ class ChatInterface:
     # Slash commands for autocomplete — the actual insertable tokens (the
     # welcome-box labels carry arg hints / alternates instead).
     _COMMANDS = [
+        ("/task", "Start or recover a durable task"),
+        ("/checkpoints", "Preview and restore built-in file edits"),
+        ("/open", "Show a project file at PATH:LINE"),
+        ("/worktree", "List worktrees or create an isolated branch"),
+        ("/budget", "Set a session budget in reported tokens"),
         ("/config", "Full setup (/config search|playbook|review)"),
         ("/model", "Override one model (LLM, vision, embeddings, router, …)"),
         ("/params", "Tune model inference params (temperature, top_p, …)"),
@@ -609,6 +626,11 @@ class ChatInterface:
             getattr(self.client, "mcp_client", None), "startup_status", None
         )
         tools = getattr(self.client, "tools", None) or []
+        if getattr(self.client, "_external_catalog", None) is not None:
+            tools = [
+                *self.client._external_catalog.builtins,
+                *self.client.mcp_client.catalog_tools(wait=False),
+            ]
         print(
             "\n"
             + render_mcp_status(
@@ -1096,7 +1118,11 @@ class ChatInterface:
             # only time the current step.
             status.begin_turn()
             try:
-                if first in dialog_cmds and not self._is_review_control(line):
+                if (
+                    first in dialog_cmds
+                    or line.strip().startswith("/checkpoints restore ")
+                    or line.strip() == "/diff --side"
+                ) and not self._is_review_control(line):
 
                     def in_dialog():
                         result = self._dispatch(line)
@@ -1463,6 +1489,104 @@ class ChatInterface:
         :data:`_EXIT` to end the loop, else ``None``. Shared by both loops."""
         if query.lower() in ["/exit", "/quit"]:
             return self._EXIT
+        if query.lower() == "/params show":
+            from mnemoai.client.provider_status import parameters
+
+            print(parameters(config.get("MODEL_ID", {}) or {}))
+            return None
+        if query == "/model list":
+            from mnemoai.client.provider_status import models
+
+            try:
+                print(models(config.get("MODEL_ID", {}) or {}))
+            except Exception as exc:
+                print_error(f"Model catalog unavailable ({type(exc).__name__}).")
+            return None
+        if query == "/budget" or query.startswith("/budget "):
+            value = query[7:].strip()
+            tracker = self.client.agent.usage
+            if value == "off":
+                tracker.token_budget = 0
+            elif (
+                value.isascii()
+                and value.isdigit()
+                and 0 < len(value) <= 12
+                and int(value) > 0
+            ):
+                tracker.token_budget = int(value)
+            elif value:
+                print_error("Usage: /budget NUMBER_OF_TOKENS or /budget off")
+                return None
+            print(f"Session token budget: {tracker.token_budget or 'off'}")
+            return None
+        if (
+            query.startswith("/open ")
+            or query == "/worktree"
+            or query.startswith("/worktree ")
+        ):
+            from mnemoai.client import workspace_ui
+
+            try:
+                print(
+                    workspace_ui.source_view(query[6:])
+                    if query.startswith("/open ")
+                    else workspace_ui.worktree(query[len("/worktree") :].strip())
+                )
+            except (OSError, ValueError, subprocess.SubprocessError) as exc:
+                print_error(str(exc))
+            return None
+        if query == "/diff --side":
+            from mnemoai.client import workspace_ui
+
+            recent = self.client.agent.messages[-24:]
+            workspace_ui.diff_pane(
+                "\n\n".join(
+                    extract_visible_text(m.content)
+                    for m in recent
+                    if getattr(m, "type", "") in ("ai", "human")
+                ),
+                self.client.diff_report(),
+            )
+            return None
+        if query == "/checkpoints" or query.startswith("/checkpoints "):
+            from mnemoai.client.file_checkpoints import Checkpoints
+
+            store = Checkpoints(Path.cwd())
+            op, _, ident = query[len("/checkpoints") :].strip().partition(" ")
+            try:
+                if op in ("on", "off"):
+                    local = self.client.mcp_client._members[0][1]
+                    local.checkpoints = store if op == "on" else None
+                    if getattr(local, "_local_state", None) is not None:
+                        local._local_state.checkpoints = local.checkpoints
+                    print(f"Built-in file checkpoints: {op}")
+                elif op in ("preview", "restore"):
+                    print(store.preview(ident))
+                    if op == "restore" and confirm_dialog(
+                        "Apply this file checkpoint?"
+                    ):
+                        store.restore(ident)
+                        print("File restored.")
+                elif not op or op == "list":
+                    for key, path in store.list():
+                        print(f"{key}  {path}")
+                    print("/checkpoints on|off|list|preview ID|restore ID")
+                else:
+                    print_error("Usage: /checkpoints on|off|list|preview ID|restore ID")
+            except (OSError, ValueError) as exc:
+                print_error(str(exc))
+            return None
+        if query == "/task" or query.startswith("/task "):
+            from mnemoai.client.durable_task import command
+
+            try:
+                prompt = command(self.client, query[5:].strip())
+            except (ValueError, OSError) as exc:
+                print_error(f"Task unavailable: {exc}")
+                return None
+            if prompt:
+                self.client.query(prompt)
+            return None
 
         refresh = getattr(self.client, "refresh_steering", None)
         if refresh is not None:
@@ -1663,6 +1787,39 @@ class ChatInterface:
             return None
 
         if query.lower() == "/mcp" or query.lower().startswith("/mcp "):
+            if query.startswith("/mcp login "):
+                try:
+                    self.client.mcp_client.login(query[len("/mcp login ") :].strip())
+                    print("MCP sign-in connection verified.")
+                except Exception as exc:
+                    print_error(f"MCP sign-in failed ({type(exc).__name__}).")
+                return None
+            if query == "/mcp tasks":
+                from mnemoai.client.mcp_inventory import task_handles
+
+                for server, wrapper in self.client.mcp_client._members[1:]:
+                    saved = task_handles(getattr(wrapper, "identity", None))
+                    for ident, status in {
+                        **getattr(wrapper, "task_handles", {}),
+                        **saved,
+                    }.items():
+                        print(f"{server}  {ident}  {status}")
+                return None
+            if query.startswith("/mcp task "):
+                parts = query.split()
+                if len(parts) != 4:
+                    print_error("Usage: /mcp task SERVER TASK_ID")
+                    return None
+                server = dict(self.client.mcp_client._members[1:]).get(parts[2])
+                if server is None:
+                    print_error("Unknown external server.")
+                else:
+                    try:
+                        self.client.mcp_client.catalog_tools(server=parts[2], wait=True)
+                        print(server.follow_task(parts[3]))
+                    except Exception as exc:
+                        print_error(str(exc))
+                return None
             option = query[len("/mcp") :].strip().lower()
             if option not in ("", "verbose"):
                 print_error("Usage: /mcp [verbose]")

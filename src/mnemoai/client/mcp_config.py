@@ -30,6 +30,7 @@ from typing import List, NamedTuple, Optional
 
 from mcp import StdioServerParameters
 
+from mnemoai.client.remote_mcp import RemoteServer
 from mnemoai.utils.console import print_error
 from mnemoai.utils.logger import logger
 from mnemoai.utils.paths import legacy_mcp_config_path, mcp_config_path
@@ -39,7 +40,11 @@ class ExternalServer(NamedTuple):
     """A named external MCP server to launch as a stdio subprocess."""
 
     name: str
-    params: StdioServerParameters
+    params: StdioServerParameters | RemoteServer
+    permissions: tuple = ()
+    descriptor: object = None
+    default_permission: str = "allow"
+    file_transfers: tuple = ()
 
 
 def _parse_entry(name: str, entry: dict) -> Optional[ExternalServer]:
@@ -53,6 +58,46 @@ def _parse_entry(name: str, entry: dict) -> Optional[ExternalServer]:
         print_error(f"MCP server '{name}': entry must be an object; skipping.")
         return None
 
+    rules = entry.get("permissions", [])
+    default = entry.get("default_permission", "ask" if "url" in entry else "allow")
+    transfers = entry.get("file_transfers", [])
+    if (
+        default not in ("ask", "deny", "allow")
+        or not isinstance(transfers, list)
+        or not all(isinstance(pattern, str) and pattern for pattern in transfers)
+    ):
+        print_error(f"MCP server '{name}': invalid permission settings; skipping.")
+        return None
+    from mnemoai.client.mcp_inventory import descriptor_path
+
+    descriptor = descriptor_path(name, entry)
+    if not isinstance(rules, list) or any(
+        not isinstance(rule, dict)
+        or not isinstance(rule.get("tool"), str)
+        or rule.get("decision") not in ("deny", "ask", "allow")
+        or not isinstance(rule.get("arguments", {}), dict)
+        or not all(isinstance(v, str) for v in rule.get("arguments", {}).values())
+        for rule in rules
+    ):
+        print_error(f"MCP server '{name}': invalid tool permission rule; skipping.")
+        return None
+    if "url" in entry:
+        try:
+            if "command" in entry:
+                raise ValueError("Specify url or command")
+            return ExternalServer(
+                name,
+                RemoteServer.parse(entry),
+                tuple(rules),
+                descriptor,
+                default,
+                tuple(transfers),
+            )
+        except (TypeError, ValueError, KeyError):
+            print_error(
+                f"MCP server '{name}': invalid HTTP or OAuth configuration; skipping."
+            )
+            return None
     command = entry.get("command")
     if not command or not isinstance(command, str):
         print_error(f"MCP server '{name}': missing/invalid 'command'; skipping.")
@@ -76,6 +121,10 @@ def _parse_entry(name: str, entry: dict) -> Optional[ExternalServer]:
     return ExternalServer(
         name=name,
         params=StdioServerParameters(command=command, args=args, env=env),
+        permissions=tuple(rules),
+        descriptor=descriptor,
+        default_permission=default,
+        file_transfers=tuple(transfers),
     )
 
 

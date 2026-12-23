@@ -314,7 +314,8 @@ For live source edits without reinstalling, keep using:
 PYTHONPATH=src python -m mnemoai
 ```
 
-You can also use the wrapper under `bash/system-command-app/` if you want a `mnemoai` command that runs your working tree directly.
+To run the checkout while working in another directory, use
+`uv run --project /path/to/mnemoai mnemoai`.
 
 ## 9. Next steps
 

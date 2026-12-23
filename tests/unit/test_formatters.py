@@ -322,6 +322,29 @@ class TestMarkdownRendering:
         assert "`explore`" not in self._plain(out)  # no raw backticks
 
 
+    def test_partial_list_marker_does_not_drop_the_rest_of_an_open_list(self):
+        text = (
+            "### Dense\n\n*   **Pro:**\n    *   First advantage\n"
+            "*   **Contro:**\n    *   First drawback\n    *   Another drawback\n\n"
+            "### MoE\n\n*   **Pro:**\n    *   Second advantage\n"
+            "*   **Contro:**\n    *   Second drawback\n\nSummary.\n"
+        )
+        expected = CodeFormatter.render_to_string(text)
+        for width in (1, 2, 3, 4, 9, 21):
+            rendered = self._render(*(text[i:i + width] for i in range(0, len(text), width)))
+            assert rendered == expected
+            for label in ("First drawback", "Another drawback", "Second drawback"):
+                assert rendered.count(label) == 1
+
+    def test_answer_marker_does_not_change_first_markdown_block(self, capsys):
+        formatter = CodeFormatter(prefix="● ")
+        formatter.process_chunk("---\n\n### Heading\n")
+        formatter.flush()
+        assert self._plain(capsys.readouterr().out).splitlines()[:3] == [
+            "● ────────────────────", "", "Heading"
+        ]
+
+
 class TestParserFailureFallback:
     """When markdown-it itself raises, ``_render_pending`` falls back to emitting
     the unrendered tail. That fallback called ``self._render_text_block()``, a

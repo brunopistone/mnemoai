@@ -9,6 +9,28 @@ from 1.0.0 on, breaking changes to the public surface (config keys, the
 
 ## [Unreleased]
 
+## [1.36.0] — 2026-12-23
+
+### Added
+
+- On-demand MCP discovery, request budgeting, recoverable tasks, searchable
+  session archives, opt-in file checkpoints and scoped workspace commands.
+- Read-only `exec`, branch review and labelled evaluations, sandboxed batch
+  writes, required pre-tool hooks, remote MCP authentication and task progress.
+  See the automation and workspace tools guide for commands and limits.
+
+### Fixed
+
+- Streamed Markdown preserves nested list items when a chunk ends inside a bullet marker.
+- Verbose terminal output places the completed reasoning block before the final answer,
+  including when a provider interleaves the two channels.
+
+### Removed
+
+- Remove the optional shell helpers for Ollama startup, VRAM cleanup and
+  launching a checkout. Use `ollama ps` and `ollama stop` to manage loaded
+  models, and `uv run --project /path/to/mnemoai mnemoai` to launch a checkout.
+
 ### Security
 
 - Require pypdf 7.4.2 or later for PDF parsing, filelock 4.3.0 or later for
@@ -5687,7 +5709,10 @@ all]`), the full command/plan echoes to scrollback above it just once, and the
   memory, ACE playbook, user-profile learning, RAG, web search/crawl, vision,
   and a `prompt_toolkit` chat UI with `/config` / `/model` configurators.
 
-[Unreleased]: https://github.com/brunopistone/mnemoai/compare/v1.33.0...HEAD
+[Unreleased]: https://github.com/brunopistone/mnemoai/compare/v1.36.0...HEAD
+[1.36.0]: https://github.com/brunopistone/mnemoai/compare/v1.35.0...v1.36.0
+[1.35.0]: https://github.com/brunopistone/mnemoai/compare/v1.34.0...v1.35.0
+[1.34.0]: https://github.com/brunopistone/mnemoai/compare/v1.33.0...v1.34.0
 [1.33.0]: https://github.com/brunopistone/mnemoai/compare/v1.32.1...v1.33.0
 [1.32.1]: https://github.com/brunopistone/mnemoai/compare/v1.32.0...v1.32.1
 [1.32.0]: https://github.com/brunopistone/mnemoai/compare/v1.31.3...v1.32.0

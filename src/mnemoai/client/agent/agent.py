@@ -446,6 +446,8 @@ class LangGraphAgent:
         self.tools_by_route = tools_by_route
         self.models_by_route = models_by_route
         self._last_input_tokens = None  # new schemas change the next request size
+        if getattr(self, "_request_budget", None) is not None:
+            self._request_budget.schemas.clear()
 
     def _bind_tools(self, model: BaseChatModel, tools: Optional[Sequence[BaseTool]]):
         """Bind a tool subset plus this provider's prompt-cache breakpoint.
@@ -705,6 +707,9 @@ class LangGraphAgent:
         compact = getattr(self, "_compact_provider", None)
         if compact is not None:
             compact(force=True) if force else compact()
+            task = vars(self).get("_task_context")
+            if isinstance(task, task_continuation.TaskContext):
+                task.remember_reads(turn_log)
         fresh = list(self._messages)
         if self.system_prompt:
             fresh = [self._system_message()] + fresh
@@ -803,6 +808,8 @@ class LangGraphAgent:
 
     def _classify(self, state: AgentState) -> Dict[str, Any]:
         """Classify the query and set the route in state."""
+        if self._greeting_only():
+            return {"route": "simple_qa"}
         messages = state["messages"]
         if not messages:
             return {"route": "full"}
@@ -1411,6 +1418,7 @@ class LangGraphAgent:
         progress_ledger = task_continuation.ProgressLedger()
         progress_start = _seed_len
         worker_task = task_continuation.TaskContext(prompt)
+        file_refs = task_continuation.WorkerFileReferences(prompt)
         worker_guard = tool_progress.ToolProgressGuard()
         compacted_context = None
         overflow_retried = False
@@ -1423,15 +1431,20 @@ class LangGraphAgent:
 
         def outgoing_messages():
             messages = request_messages()
-            return (
-                worker_task.apply(messages)
-                if getattr(self, "_auto_continue_tasks", False)
-                else messages
-            )
+            if getattr(self, "_auto_continue_tasks", False):
+                messages = worker_task.restore_reads(worker_task.apply(messages))
+                if iteration and iteration % max(1, max_iterations) == 0:
+                    messages = [*messages, HumanMessage(
+                        content="Continue the original assignment. Reuse completed reads and "
+                        "copy any required identifiers directly from tool results. "
+                        "Finish any remaining operations before returning your report.",
+                        additional_kwargs={"mnemoai_control": True},
+                    )]
+            return file_refs.present(task_continuation.compact_read_repetitions(messages))
 
         def compact_worker_context(force):
             try:
-                return task_continuation.compact_worker(
+                fresh = task_continuation.compact_worker(
                     getattr(self, "_worker_compact_provider", None),
                     request_messages(),
                     force=force,
@@ -1439,6 +1452,9 @@ class LangGraphAgent:
                     or (activity is not None and activity.is_cancelled()),
                     timeout=getattr(self, "_stream_first_token_timeout", 600) or 600,
                 )
+                if fresh is not None:
+                    worker_task.remember_reads(worker_messages[_seed_len:])
+                return fresh
             except KeyboardInterrupt:
                 if (
                     activity is not None
@@ -1495,6 +1511,26 @@ class LangGraphAgent:
                 response, _ = self._stream_response(
                     outgoing_messages(), config, **stream_options
                 )
+                if (
+                    response is not None and not response.tool_calls and quiet
+                    and getattr(self, "_auto_continue_tasks", False)
+                    and review_budget is None and iteration >= max_iterations
+                    and any(isinstance(m, ToolMessage) for m in worker_messages[_seed_len:])
+                ):
+                    # Crossing a worker checkpoint does not establish completion.
+                    # Let the worker test its draft against its original stopping
+                    # condition, with the actual tool evidence still in context.
+                    self._record_usage(response, model=worker_model)
+                    verify = HumanMessage(content=(
+                        "Check your tentative report against this assignment:\n" + prompt
+                        + "\nCompare the most recent tool result with the requested stopping "
+                        "condition. If it points to remaining work, use the permitted tool "
+                        "now. Copy identifiers exactly from the result. If the condition "
+                        "has been met, return the complete report. Explain any genuine blocker."
+                    ), additional_kwargs={"mnemoai_control": True})
+                    response, _ = self._stream_response(
+                        [*outgoing_messages(), response, verify], config, **stream_options
+                    )
             except KeyboardInterrupt:
                 if (
                     activity is not None
@@ -1558,6 +1594,8 @@ class LangGraphAgent:
                 self._record_usage(response, model=worker_model)
 
             overflow_retried = False
+            if isinstance(response, AIMessage) and response.tool_calls:
+                response = file_refs.resolve(response)
             worker_messages.append(response)
 
             # No tool calls → worker is done.
@@ -1791,6 +1829,8 @@ class LangGraphAgent:
 
     def _get_route_model(self, state: AgentState):
         """The model binding for the current route (falls back to all tools)."""
+        if self._greeting_only():
+            return self.model
         route = self._effective_route(state)
         if route and self.models_by_route:
             return self.models_by_route.get(route, self.model_with_tools)
@@ -1798,10 +1838,19 @@ class LangGraphAgent:
 
     def _get_route_tools(self, state: AgentState) -> List[BaseTool]:
         """The tool list for the current route (falls back to all tools)."""
+        if self._greeting_only():
+            return []
         route = self._effective_route(state)
         if route and self.tools_by_route:
             return self.tools_by_route.get(route, self.tools)
         return self.tools
+
+    def _greeting_only(self):
+        task = vars(self).get("_task_context")
+        return bool(task and task.request and not task.guidance and
+                    len(getattr(self, "_messages", ())) == 1
+                    and not getattr(self, "_execute_plan_route", False)
+                    and task_continuation.obvious_conversation(task.request))
 
     @staticmethod
     def _sanitize_tool_pairs(messages: List[BaseMessage]) -> List[BaseMessage]:
@@ -1935,6 +1984,28 @@ class LangGraphAgent:
         self._start_spinner()
 
         active_model = self._get_route_model(state)
+        budget = getattr(self, "_request_budget", None)
+        if budget is not None:
+            def measure(pending):
+                assembled = subagent_runner.with_background_status(
+                    self, task_continuation.request_messages(self, pending)
+                )
+                return budget.measure(assembled, self._get_route_tools(state))
+
+            measured = measure(messages)
+            if (
+                len(messages) > 2
+                and measured["estimated_input"] + measured["reserved_output"]
+                > measured["window"]
+                and getattr(self, "_task_turn_log", None) is not None
+                and supervised_turn.budget_for(self) is None
+            ):
+                messages = self._checkpoint_context(
+                    state, self._task_turn_log, force=True
+                )
+                measure(messages)
+            # Token estimates can exceed the provider's actual count. The
+            # existing overflow handler handles an irreducible first input.
         try:
             response, had_reasoning = self._stream_response(
                 messages, config, model=active_model, mark_answer=True
@@ -2385,7 +2456,7 @@ class LangGraphAgent:
                 request_messages = (
                     subagent_runner.with_background_status(
                         self,
-                        task_continuation.task_messages(self, messages),
+                        task_continuation.request_messages(self, messages),
                     )
                     if mark_answer and not quiet
                     else messages
@@ -2413,6 +2484,16 @@ class LangGraphAgent:
                 # Context overflow is the caller's to handle — never retry it here.
                 if isinstance(e, _ContextOverflow):
                     raise
+                if attempt == 0 and attempts > 1 and "prediction aborted, token repeat limit reached" in str(e).lower():
+                    # Ollama discarded this generation. No tool from its partial
+                    # response has been dispatched. Retry only the model step.
+                    messages = [*messages, HumanMessage(
+                        content="The previous generation stopped while repeating tokens. "
+                        "Continue from the last confirmed tool result. Produce the next "
+                        "required tool call or give a concise final answer.",
+                        additional_kwargs={"mnemoai_control": True},
+                    )]
+                    continue
                 retriable = isinstance(e, _StreamIdleTimeout) or (
                     self._is_transient_network_error(e)
                 )
@@ -2814,18 +2895,33 @@ class LangGraphAgent:
                     else {}
                 ),
             )
-        self._code_formatter = CodeFormatter()
         first_token = True
         had_reasoning = False
-        answer_marker_printed = False
         building_tool_args = False
         response = None
-        # Styled-turn-view (pinned UI): buffer reasoning; also feed a live sink
-        # (if wired) so it streams in the transient region, then commits.
         styled = getattr(self, "styled_turn_view", False)
         sink = getattr(self, "reasoning_sink", None) if styled else None
+        preview_answer = getattr(sink, "preview_answer", None)
+        # Providers may interleave answer and reasoning deltas in either order.
+        # Scrollback is append-only. Preview the answer in the mutable pinned
+        # region while the reasoning channel is open, then commit it once.
+        show_reasoning = self.verbose and print_reasoning
+        pending_answer: List[str] = []
         reasoning_buf: List[str] = []
         reasoning_started = None
+        reasoning_seconds = 0.0
+        formatter = None
+
+        def write_answer(text):
+            nonlocal formatter
+            if formatter is None:
+                formatter = CodeFormatter(
+                    prefix=self._answer_prefix() if mark_answer else ""
+                )
+                self._code_formatter = formatter
+            formatter.process_chunk(text)
+            if text.strip():
+                self._answer_displayed = True
 
         try:
             for chunk in self._iter_stream_with_idle_timeout(
@@ -2840,15 +2936,8 @@ class LangGraphAgent:
             ):
                 chunk_content, reasoning_content = self._extract_content(chunk)
 
-                # Stop the spinner only for what's displayed NOW. Styled mode
-                # buffers reasoning (nothing shows until the answer), so reasoning
-                # there must keep the spinner running — else a dead pause.
-                will_show_reasoning = bool(
-                    reasoning_content
-                    and self.verbose
-                    and print_reasoning
-                    and not styled
-                )
+                # The pinned spinner stays active during the reasoning preview.
+                will_show_reasoning = reasoning_content and show_reasoning and not styled
                 if (
                     first_token
                     and (chunk_content or will_show_reasoning)
@@ -2857,13 +2946,13 @@ class LangGraphAgent:
                     first_token = False
                     self._stop_spinner()
 
-                if reasoning_content and self.verbose and print_reasoning:
+                if reasoning_content and show_reasoning:
                     if styled:
                         # Buffer for the final block; also feed the live sink.
                         if reasoning_started is None:
-                            reasoning_started = time.time()
-                            if sink is not None:
-                                sink.start(time.monotonic())
+                            reasoning_started = time.monotonic()
+                            if sink is not None and not reasoning_buf:
+                                sink.start(reasoning_started)
                         reasoning_buf.append(reasoning_content)
                         if sink is not None:
                             sink.append(reasoning_content)
@@ -2889,48 +2978,36 @@ class LangGraphAgent:
                     if building_tool_args:
                         building_tool_args = False
                         self._stop_spinner()
-                    if not answer_marker_printed:
-                        if styled and reasoning_buf:
-                            self._flush_reasoning_block(
-                                reasoning_buf, reasoning_started
-                            )
-                            reasoning_buf = []
-                            had_reasoning = False
-                            print("", flush=True)
-                            chunk_content = chunk_content.lstrip("\n")
-                        elif had_reasoning:
-                            # Separate gray reasoning above from the answer.
-                            print("\n\n", end="", flush=True)
-                            had_reasoning = False
-                            chunk_content = chunk_content.lstrip("\n")
-                        if mark_answer:
-                            # Prepend the marker to the first answer chunk so it's
-                            # part of the SAME committed line — a separate flushed
-                            # marker write is a lone partial line the pinned UI
-                            # repaint erases before the answer joins it.
-                            chunk_content = self._answer_prefix() + chunk_content
-                        answer_marker_printed = True
-                        # Record that this turn has shown a visible answer, so the
-                        # invoke() safety net doesn't re-emit it.
-                        self._answer_displayed = True
-                    self._code_formatter.process_chunk(chunk_content)
+                    if show_reasoning:
+                        if reasoning_started is not None:
+                            reasoning_seconds += time.monotonic() - reasoning_started
+                            reasoning_started = None
+                        pending_answer.append(chunk_content)
+                        if preview_answer is not None:
+                            preview_answer(chunk_content)
+                    else:
+                        write_answer(chunk_content)
 
                 response = chunk if response is None else response + chunk
 
-            # Flush the formatter so a trailing backtick / unclosed code fence is
-            # still emitted and the terminal color is reset.
-            if answer_marker_printed:
-                self._code_formatter.flush()
-                # Terminate the answer line NOW. patch_stdout only commits a line
-                # on a newline; without this the streamed answer sits uncommitted
-                # in the buffer and a pinned-UI repaint (during the post-turn work
-                # before [Context]) erases it. Styled/pinned mode only.
+            if sink is not None:
+                sink.stop()
+            if reasoning_buf:
+                if reasoning_started is not None:
+                    reasoning_seconds += time.monotonic() - reasoning_started
+                self._flush_reasoning_block(reasoning_buf, reasoning_seconds)
+            if pending_answer:
+                text = "".join(pending_answer)
+                if text.strip():
+                    if had_reasoning:
+                        print("\n" if styled else "\n\n", end="", flush=True)
+                        text = text.lstrip("\n")
+                    write_answer(text)
+                    had_reasoning = False
+            if formatter is not None:
+                formatter.flush()
                 if styled:
                     print(flush=True)
-            # Reasoning with no following content (model went straight to a tool
-            # call): still show the block so the thinking isn't lost.
-            if styled and reasoning_buf:
-                self._flush_reasoning_block(reasoning_buf, reasoning_started)
         except (KeyboardInterrupt, ReviewStopped):
             raise
         except Exception as e:
@@ -3003,8 +3080,8 @@ class LangGraphAgent:
         if not text or self._answer_displayed:
             return
         self._stop_spinner()
-        fmt = CodeFormatter()
-        fmt.process_chunk(self._answer_prefix() + text)
+        fmt = CodeFormatter(prefix=self._answer_prefix())
+        fmt.process_chunk(text)
         fmt.flush()
         # Commit the final line to scrollback (patch_stdout only commits on a
         # newline; the pinned UI would otherwise erase an uncommitted tail).
@@ -3012,17 +3089,9 @@ class LangGraphAgent:
             print(flush=True)
         self._answer_displayed = True
 
-    def _flush_reasoning_block(self, parts: list, started: Optional[float]) -> None:
-        """Commit the collapsed 'Thought for Ns…' block to scrollback and clear
-        the live sink; no-op if empty."""
-        sink = getattr(self, "reasoning_sink", None)
-        if sink is not None:
-            sink.stop()  # clear the transient view before the block commits
-        text = "".join(parts).strip()
-        if not text:
-            return
-        seconds = (time.time() - started) if started is not None else 0.0
-        block = turn_view.render_reasoning_block(text, seconds)
+    def _flush_reasoning_block(self, parts: list, seconds: float) -> None:
+        """Commit the completed reasoning channel before the visible answer."""
+        block = turn_view.render_reasoning_block("".join(parts), seconds)
         if block:
             print(block, flush=True)
 
@@ -3196,7 +3265,8 @@ class LangGraphAgent:
             tool_name,
             tool_args,
             plan_active=self._plan_mode_provider(),
-            readonly_hint=any(
+            readonly_hint=tool_name == "discover_external_tools"
+            or any(
                 t.name == tool_name
                 and getattr(
                     getattr(getattr(t, "mcp_tool", None), "annotations", None),
@@ -3421,13 +3491,14 @@ class LangGraphAgent:
         introduce — so anything a hook decides, blocks, or prints is echoed.
         """
         log = getattr(self, "session_log", None)
+        workspace = execution_context.for_agent(self)
         outcome = hooks.run_event(
             event,
             tool_name,
             tool_input,
             tool_response=tool_response,
             session_id=getattr(log, "session_id", "") or "",
-            cwd=os.getcwd(),
+            cwd=workspace.cwd if workspace is not None else os.getcwd(),
         )
         if not quiet:
             for notice in outcome.notices:
@@ -3568,7 +3639,11 @@ class LangGraphAgent:
             )
         ]
         spawn_results = (
-            {} if review_budget is not None else self._run_spawn_batch(spawn_calls)
+            {}
+            if review_budget is not None or vars(self).get("_execution_policy") or self._greeting_only()
+            or (any(c["name"] == "spawn_agent" for c in spawn_calls)
+                and hooks.matching(hooks.active(), hooks.PRE_TOOL_USE, "spawn_agent"))
+            else self._run_spawn_batch(spawn_calls)
         )
 
         tool_results: List[BaseMessage] = []

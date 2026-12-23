@@ -8,7 +8,7 @@ build-backend = "hatchling.build"
 # "mnemoai-assistant" — but the import package and CLI command stay "mnemoai"
 # (pip install mnemoai-assistant → import mnemoai / run `mnemoai`).
 name = "mnemoai-assistant"
-version = "1.35.0"
+version = "1.36.0"
 description = "Mnemo AI — a local agentic AI assistant (LangGraph + MCP) that learns and remembers, with multi-provider model support."
 readme = "README.md"
 requires-python = ">=3.11.5"
@@ -43,6 +43,8 @@ dependencies = [
     "faiss-cpu>=1.13.2",
     "filelock>=4.3.0",
     "httpx>=0.28.1",
+    "jsonschema>=4.18",
+    "referencing>=0.30",
     "langchain-anthropic>=1.4.4",
     "langchain-aws>=1.4.1",
     "langchain-core>=1.2.23",
@@ -97,7 +99,7 @@ Issues = "https://github.com/brunopistone/mnemoai/issues"
 
 [project.scripts]
 # Installs the `mnemoai` terminal command (uv tool install . / pipx install .)
-mnemoai = "mnemoai.main:cli"
+mnemoai = "mnemoai.entry:cli"
 
 [tool.hatch.build.targets.wheel]
 # src layout: the single package `mnemoai` lives under src/. hatch
