@@ -70,7 +70,7 @@ dependencies = [
     "Pygments>=2.20.0",
     # Transitive security floors also protect pip installs, which ignore uv.lock.
     "PyJWT>=2.15.0",
-    "pypdf>=6.21.4",
+    "pypdf>=7.4.2",
     "python-docx>=1.2.0",
     "qdrant-client>=1.17.1",
     "soupsieve>=4.0.0",

@@ -19,7 +19,9 @@ SECURITY_FLOORS = [
     ("langgraph", "1.2.14", ("1.2.3", "1.2.9", "1.2.13")),
     # GHSA-5849-834g-hvw5 / GHSA-cggf-277g-3q54 / GHSA-mfr5-77xh-9j7h:
     # EOF xref loop, shared page-tree memory amplification, cyclic cloning.
-    ("pypdf", "6.21.4", ("6.18.1", "6.19.0", "6.20.1", "6.21.1", "6.21.2", "6.21.3")),
+    # CVE-2026-150312: crafted PDF memory exhaustion via CMap, fixed in 7.2.0;
+    # floor at 7.4.2 for later security fixes.
+    ("pypdf", "7.4.2", ("6.18.1", "6.19.0", "6.20.1", "6.21.1", "6.21.2", "6.21.3", "6.21.4", "7.2.0", "7.4.1")),
     ("pyjwt", "2.15.0", ("2.13.0", "2.14.0")),
     ("urllib3", "2.8.0", ("2.6.3", "2.7.0")),
     ("certifi", "2026.10.19", ("2026.7.22", "2026.10.17")),
