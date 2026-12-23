@@ -24,7 +24,9 @@ _client: Optional[Any] = None
 
 
 def main(
-    verbose: bool = False, resume: Optional[str] = None, auto: bool = False,
+    verbose: bool = False,
+    resume: Optional[str] = None,
+    auto: bool = False,
     restart_path: Optional[str] = None,
 ) -> None:
     """Initialize the application and start the chat loop.
@@ -49,7 +51,9 @@ def main(
         try:
             handoff = restart_state.read(restart_path)
         except Exception as error:
-            print_error(f"Could not read restart state: {error}. Choose a session to recover.")
+            print_error(
+                f"Could not read restart state: {error}. Choose a session to recover."
+            )
             resume = "pick"
 
     loader = StartupLoader().start("Loading libraries")
@@ -109,7 +113,9 @@ def main(
                 except OSError:
                     pass  # restoration succeeded; do not undo it over cleanup
                 if continued:
-                    print("\n\033[90m• Conversation continued with the updated configuration.\033[0m")
+                    print(
+                        "\n\033[90m• Conversation continued with the updated configuration.\033[0m"
+                    )
             resumed = True
         elif resume:
             outcome = _resume_session(_client, resume, chat_interface)
@@ -129,6 +135,13 @@ def main(
 
 def _shutdown_client(client: Any) -> None:
     """Close pending and connected servers on exit, including the resume picker."""
+    agent = getattr(client, "agent", None)
+    journal = getattr(agent, "__dict__", {}).get("_durable_task")
+    if journal is not None and not journal.owner.closed:
+        journal.stop("paused")
+    lease = getattr(client, "__dict__", {}).get("_session_lease")
+    if lease is not None:
+        lease.close()
     shutdown = getattr(getattr(client, "mcp_client", None), "shutdown", None)
     if shutdown is not None:
         try:
@@ -177,32 +190,77 @@ def _format_session_label(entry: dict) -> str:
     else:
         tag = ""
     title = (entry.get("label") or "").strip() or entry.get("preview", "")
-    return (
-        f"{when:>8}  {count:>3} turn{'s' if count != 1 else ''}  {title}{tag}"
-    )
+    return f"{when:>8}  {count:>3} turn{'s' if count != 1 else ''}  {title}{tag}"
 
 
 def _pick_session(sessions: list[dict]) -> Optional[dict]:
-    from mnemoai.client.session_log import delete_session, list_sessions
+    from prompt_toolkit.shortcuts import input_dialog
+
+    from mnemoai.client.session_log import (
+        archive_session,
+        delete_session,
+        list_sessions,
+    )
     from mnemoai.client.ui.tui import _DELETE, confirm_dialog, select_from_list
 
+    archived = bool(sessions and sessions[0].get("archived"))
+    search = ""
     while sessions:
         rows = {s["path"]: s for s in sessions}
         choice = select_from_list(
-            "Resume a session in this directory",
+            ("Archived sessions" if archived else "Resume a session in this directory")
+            + (f" — {search}" if search else ""),
             [(path, _format_session_label(row)) for path, row in rows.items()],
             allow_delete=True,
+            actions=(
+                "Search",
+                "Restore" if archived else "Archive",
+                "Active" if archived else "Archived",
+            ),
         )
         if not isinstance(choice, tuple):
             return rows.get(choice)
         action, path = choice
-        if action is not _DELETE or path not in rows:
+        if path not in rows:
             return None
         row = rows[path]
         history = row["delete_files"]
         count = len(history)
         title = row["label"] or row["preview"]
-        if confirm_dialog(
+        if action == "Search":
+            value = input_dialog(
+                title="Search session titles and opening prompts",
+                text="Search (blank to show all)",
+                default=search,
+            ).run()
+            if value is None:
+                continue
+            found = list_sessions(
+                limit=None,
+                include_delete_plan=True,
+                archived=archived,
+                search=value.strip(),
+            )
+            if found:
+                search, sessions = value.strip(), found
+            else:
+                print("No matching sessions.")
+            continue
+        if action in ("Active", "Archived"):
+            found = list_sessions(
+                include_delete_plan=True, archived=action == "Archived"
+            )
+            if found:
+                archived, search, sessions = action == "Archived", "", found
+            else:
+                print(f"No {action.lower()} sessions.")
+            continue
+        if action in ("Archive", "Restore"):
+            try:
+                archive_session(history, action == "Archive")
+            except (OSError, ValueError) as exc:
+                print_error(str(exc))
+        elif action is _DELETE and confirm_dialog(
             f"Permanently delete this conversation?\n\n{title}\n"
             f"Session {row['session_id']}\n\n"
             f"This removes {count} session transcript{'s' if count != 1 else ''}."
@@ -211,7 +269,18 @@ def _pick_session(sessions: list[dict]) -> Optional[dict]:
                 delete_session(history)
             except (OSError, ValueError) as exc:
                 print_error(f"Could not finish deleting the conversation. {exc}")
-        sessions = list_sessions(include_delete_plan=True)
+        sessions = list_sessions(
+            include_delete_plan=True,
+            archived=archived,
+            search=search,
+            limit=None if search else 20,
+        )
+        if not sessions:
+            search = ""
+            sessions = list_sessions(include_delete_plan=True, archived=archived)
+        if not sessions:
+            archived = not archived
+            sessions = list_sessions(include_delete_plan=True, archived=archived)
 
     print("No sessions left to resume in this directory.")
     return None
@@ -234,12 +303,20 @@ def _resume_session(client: Any, resume: str, chat_interface: Any = None) -> str
     * ``"fresh"`` — nothing to resume (no sessions yet); carry on normally and
       let the caller print the banner.
     """
-    from mnemoai.client.session_log import list_sessions
+    from mnemoai.client.session_log import list_sessions, session_lease
     from mnemoai.client.ui import turn_view
 
     sessions = list_sessions(include_delete_plan=resume == "pick")
+    if not sessions and resume == "pick":
+        sessions = list_sessions(include_delete_plan=True, archived=True)
+    if not sessions and resume not in ("pick", "latest"):
+        sessions = list_sessions(limit=1, archived=None)
     if not sessions:
         print_error("No previous sessions found for this directory.")
+        if resume == "pick":
+            from mnemoai.client.durable_task import offer_recovery
+
+            offer_recovery(client)
         return "fresh"  # nothing to resume, but a fresh session is still useful
 
     target = None
@@ -255,7 +332,7 @@ def _resume_session(client: Any, resume: str, chat_interface: Any = None) -> str
         # sessions, including links the menu collapses away: naming an id asks for
         # that exact point in a resume chain, so hiding a row from the picker must
         # not make it unreachable.
-        candidates = list_sessions(limit=10_000, collapse_chains=False)
+        candidates = list_sessions(limit=None, collapse_chains=False, archived=None)
         target = next(
             (s for s in candidates if resume in (s["session_id"], s["path"])), None
         ) or next((s for s in candidates if s["session_id"].endswith(resume)), None)
@@ -269,10 +346,17 @@ def _resume_session(client: Any, resume: str, chat_interface: Any = None) -> str
     if chat_interface is not None:
         chat_interface.show_welcome()
 
+    if target and session_lease(target["path"], probe=True):
+        print(
+            "This conversation is open in another terminal. Resuming creates a separate continuation."
+        )
     if target and client.resume_session(target["path"]):
         # Full id, not a prefix: `--resume <id>` matches by suffix, so this line is
         # also how you copy the id of the session you're now in.
         print(turn_view.render_session_notice(f"resumed  {target['session_id']}"))
+        from mnemoai.client.durable_task import offer_recovery
+
+        offer_recovery(client, target["session_id"])
         return "resumed"
     print_error("Could not restore the selected session.")
     return "exit"
@@ -284,8 +368,15 @@ def cli() -> None:
     Parses CLI args and starts the app. Kept zero-arg so it can be referenced
     as ``main:cli`` in pyproject's [project.scripts].
     """
+    if sys.argv[1:2] in (["exec"], ["review"]):
+        from mnemoai.client.batch import cli as batch_cli
+
+        raise SystemExit(batch_cli(sys.argv[1], sys.argv[2:]))
+
     parser = argparse.ArgumentParser(
-        prog="mnemoai", description="Mnemo AI — local agentic AI assistant"
+        prog="mnemoai",
+        description="Mnemo AI — local agentic AI assistant",
+        epilog="Subcommands: exec (scripts), review (Git branch), eval (provider checks), review-eval (labelled review comparison). Use COMMAND --help.",
     )
     parser.add_argument(
         "--no-verbose",
@@ -340,7 +431,9 @@ def cli() -> None:
     # an explicit --resume value wins if both are given.
     resume = args.resume or ("latest" if args.continue_latest else None)
     if args.restart_state:
-        main(verbose=verbose, resume=resume, auto=False, restart_path=args.restart_state)
+        main(
+            verbose=verbose, resume=resume, auto=False, restart_path=args.restart_state
+        )
     else:
         main(verbose=verbose, resume=resume, auto=args.auto)
 

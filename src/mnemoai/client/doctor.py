@@ -839,6 +839,20 @@ def collect(client: Any = None) -> List[Check]:
     checks.extend(_install_checks())
     checks.extend(_config_checks())
     checks.extend(_provider_checks())
+    usage = getattr(getattr(client, "agent", None), "usage", None)
+    if usage is not None and hasattr(usage, "reported_limits"):
+        limits = usage.reported_limits()
+        if isinstance(limits, dict):
+            for name, fields in limits.items():
+                checks.append(
+                    Check(
+                        "Provider",
+                        "reported limits",
+                        INFO,
+                        f"{name}: "
+                        + ", ".join(f"{key}={val}" for key, val in fields.items()),
+                    )
+                )
     checks.extend(_tool_checks(client))
     checks.extend(_feature_checks())
     checks.extend(_state_checks(client))

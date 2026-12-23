@@ -54,6 +54,7 @@ nav:
           - Sessions and history: features/sessions.md
           - Queue, steer, and cancel: features/queue.md
           - Long-running work: features/long-running-work.md
+          - Automation and workspace tools: features/automation.md
           - Sub-agents and orchestration: guides/orchestration.md
           - Peer review: guides/peer-review.md
       - Capabilities:
@@ -119,7 +120,7 @@ nav:
       - Get help:
           - Check your installation: resources/diagnostics.md
           - Troubleshooting: development/troubleshooting.md
-          - Ollama utilities: development/ollama-utilities.md
+          - Managing local Ollama models: development/ollama-utilities.md
       - Project:
           - Releases and project links: resources/releases.md
 

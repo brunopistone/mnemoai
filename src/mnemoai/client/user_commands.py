@@ -41,10 +41,41 @@ _NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
 # (``/doctor`` counts commands too); a test pins the two lists together, so adding
 # a built-in without reserving it fails the suite.
 BUILTIN_COMMANDS = (
-    "auto", "branch", "clear", "compact", "config", "context", "copy", "diff",
-    "doctor", "exit", "export", "features", "files", "help", "hooks", "learned", "load", "mcp",
-    "memory", "model", "params", "plan", "quit", "rename", "review", "rewind", "save", "skills",
-    "usage", "why",
+    "auto",
+    "branch",
+    "clear",
+    "compact",
+    "config",
+    "context",
+    "copy",
+    "diff",
+    "doctor",
+    "exit",
+    "export",
+    "features",
+    "files",
+    "help",
+    "hooks",
+    "learned",
+    "load",
+    "mcp",
+    "memory",
+    "model",
+    "params",
+    "plan",
+    "quit",
+    "rename",
+    "review",
+    "rewind",
+    "save",
+    "skills",
+    "usage",
+    "why",
+    "task",
+    "checkpoints",
+    "open",
+    "worktree",
+    "budget",
 )
 
 # A leading `_` marks a file in the commands dir that is NOT a command (notes, a
@@ -240,7 +271,9 @@ class UserCommandStore:
             try:
                 front, body = _parse_frontmatter(text)
             except yaml.YAMLError as e:
-                issues.append(CommandIssue(entry.name, f"invalid YAML frontmatter ({e})"))
+                issues.append(
+                    CommandIssue(entry.name, f"invalid YAML frontmatter ({e})")
+                )
                 continue
             body = body.strip()
             if not body:
@@ -250,7 +283,9 @@ class UserCommandStore:
                 UserCommand(
                     name=name,
                     description=_describe(front, body),
-                    argument_hint=_clip(front.get("argument_hint", ""), _MAX_HINT_CHARS),
+                    argument_hint=_clip(
+                        front.get("argument_hint", ""), _MAX_HINT_CHARS
+                    ),
                     body=body,
                     path=entry,
                 )
@@ -312,7 +347,11 @@ class UserCommandStore:
         return [
             (
                 f"/{c.name}",
-                f"{c.description} · {c.argument_hint}" if c.argument_hint else c.description,
+                (
+                    f"{c.description} · {c.argument_hint}"
+                    if c.argument_hint
+                    else c.description
+                ),
             )
             for c in self.list_commands()
         ]

@@ -61,6 +61,7 @@ from mnemoai.client.session_log import (
     branch_session,
     first_user_prompt,
     read_session,
+    session_lease,
     turn_summaries,
 )
 from mnemoai.client.ui import clipboard, review_view, turn_view
@@ -440,6 +441,19 @@ class LangGraphClient:
                     if orchestrator_enabled:
                         logger.info("Orchestrator enabled for complex tasks")
 
+                    self._external_catalog = None
+                    startup = getattr(self.mcp_client, "_startup", None)
+                    members = getattr(startup, "members", ())
+                    for _, wrapper in members[1:]:
+                        wrapper.on_task_progress = lambda ident, status: self.spinner.set_label(
+                            f"MCP task {ident[:32]}: {status}")
+                    if len(members) > 1 and config.get("MCP_TOOL_DISCOVERY", True):
+                        from mnemoai.client.tool_catalog import ExternalToolCatalog
+
+                        self._external_catalog = ExternalToolCatalog(
+                            self, self.tools, [name for name, _ in members[1:]]
+                        )
+                        self.tools = self._external_catalog.binding()
                     self.agent = LangGraphAgent(
                         model=self.model,
                         tools=self.tools,
@@ -457,6 +471,8 @@ class LangGraphClient:
                     # model call when history exceeds its high-water mark, reusing the
                     # same manager as the post-turn /compact path.
                     self.agent._compact_provider = self._compact_now
+                    from mnemoai.client.request_budget import RequestBudget
+                    self.agent._request_budget = RequestBudget()
                     self._worker_compaction_slot = threading.BoundedSemaphore(1)
                     self.agent._worker_compact_provider = self._compact_worker_context
                     # Attribute usage to the configured model, and let the router
@@ -506,6 +522,11 @@ class LangGraphClient:
             return
         if self.mcp_client._startup is None:
             return
+        if getattr(self, "_external_catalog", None) is not None:
+            # Status refreshes may discover schemas, but never change the tools
+            # published for the current turn.
+            self.mcp_client.finish_startup(wait=wait)
+            return
         if wait and any(
             s.state == "connecting" for s in self.mcp_client.startup_status()
         ):
@@ -522,6 +543,12 @@ class LangGraphClient:
         user_request = prompt
         if not self.agent:
             raise RuntimeError("Client not started. Call start() first.")
+        budget = getattr(getattr(self.agent, "usage", None), "token_budget", 0)
+        if isinstance(budget, int) and budget > 0 and self.agent.usage.totals()["total_tokens"] >= budget:
+            self.agent._last_turn_stopped = True
+            message = "Reported session token budget reached. Use /budget to change it."
+            print(message)
+            return message
         if isinstance(self.agent, LangGraphAgent):
             self.agent._last_turn_stopped = False
 
@@ -534,6 +561,7 @@ class LangGraphClient:
         # injections (episodic/plan/steering) — there's no user prompt to frame —
         # and let the agent run on the drained completion messages alone.
         delivery_only = not (prompt or "").strip()
+        journal = vars(self.agent).get("_durable_task")
         review_capture = None
         review_work = None
         review_context = []
@@ -544,7 +572,11 @@ class LangGraphClient:
             if isinstance(self.agent, LangGraphAgent):
                 # invoke() normally resets this, but discovery precedes invoke.
                 self.agent._cancel_event.clear()
-                self.refresh_tools(wait=True)
+                catalog = getattr(self, "_external_catalog", None)
+                if catalog is None:
+                    self.refresh_tools(wait=True)
+                else:
+                    catalog.prepare(user_request)
             reviewer = getattr(self, "reviewer", None)
             if reviewer is not None and reviewer.enabled:
                 if not delivery_only and not work_review.obvious_conversation(prompt):
@@ -651,6 +683,10 @@ class LangGraphClient:
                             }
                         )
 
+            if journal is not None and not delivery_only:
+                prompt = ("<task-journal>Local execution history. Reuse completed work; "
+                          "verify interrupted work before retrying.\n" + journal.context()
+                          + "\n</task-journal>\n" + prompt)
             with self.mcp_client:
                 before = list(self.agent.messages)
                 if getattr(self, "playbook", None):
@@ -761,9 +797,22 @@ class LangGraphClient:
                     self.previous_response = response
                     self.previous_messages = self.agent.messages.copy()
 
+                if journal is not None:
+                    if self.agent._last_turn_stopped:
+                        journal.stop("paused")
+                    else:
+                        journal.finish(response, pending=any(self.agent.background_status()))
+                    if journal.owner.closed:
+                        if journal.data["status"] == "paused":
+                            self.agent._last_turn_stopped = True
+                            print(f"Task {journal.data['id']} paused with unresolved work. Use /task status.")
+                        self.agent._durable_task = None
                 return response
 
         except KeyboardInterrupt:
+            if journal is not None and not journal.owner.closed:
+                journal.stop("cancelled")
+                self.agent._durable_task = None
             if isinstance(self.agent, LangGraphAgent):
                 self.agent._last_turn_stopped = True
             with self.spinner_lock:
@@ -783,6 +832,9 @@ class LangGraphClient:
 
         except Exception as e:
             # Clean user-facing message for any model/MCP/runtime failure.
+            if journal is not None and not journal.owner.closed:
+                journal.stop("paused")
+                self.agent._durable_task = None
             if isinstance(self.agent, LangGraphAgent):
                 self.agent._last_turn_stopped = True
             with self.spinner_lock:
@@ -1179,6 +1231,8 @@ class LangGraphClient:
         compactions so each worker cannot independently fan out a full map pool.
         No memory learning, tool execution or parent history mutation occurs.
         """
+        from mnemoai.client.agent.task_continuation import compact_read_repetitions
+
         manager = AgentConversationManager(
             max_tokens=self.conversation_manager.max_tokens
         )
@@ -1229,7 +1283,7 @@ class LangGraphClient:
 
             summary = asyncio.run(
                 manager.generate_summary(
-                    messages_to_dict_list(body[:split]),
+                    messages_to_dict_list(compact_read_repetitions(body[:split])),
                     CheckedModel(),
                     "Preserve the worker's task, constraints, completed actions, failures, "
                     "remaining work and next action. This is a continuation, not task completion.",
@@ -1704,6 +1758,10 @@ class LangGraphClient:
         """
         self._playbook_task = ""
         if self.agent:
+            journal = vars(self.agent).get("_durable_task")
+            if journal and not journal.owner.closed:
+                journal.stop("paused")
+            self.agent._durable_task = None
             self.agent.clear_messages()
             if start_new_session:
                 self._reset_session_recording()
@@ -2075,6 +2133,7 @@ class LangGraphClient:
             self.agent.session_log = SessionLog(
                 cwd=self._session_log_cwd, model=self.model_name_for_log()
             )
+            self._session_lease = session_lease(self.agent.session_log.path)
         except Exception as e:  # noqa: BLE001 — never block startup
             logger.debug(f"Session log unavailable: {e}")
         try:
@@ -2192,11 +2251,17 @@ class LangGraphClient:
         tracker = getattr(self.agent, "usage", None) if self.agent else None
         if tracker is None:
             return "Usage tracking is unavailable (no agent running)."
-        return usage_tracker.render(
+        report = usage_tracker.render(
             tracker,
             self._count_context_tokens(),
             estimated=not bool(context_report.reported_input_tokens(self)),
         )
+        if getattr(tracker, "token_budget", 0):
+            total = tracker.totals()["total_tokens"]
+            report += f"\nSession token budget: {total:,}/{tracker.token_budget:,} reported"
+        for model, limits in tracker.reported_limits().items():
+            report += f"\nProvider limits ({model}): " + ", ".join(f"{k}={v}" for k,v in limits.items())
+        return report
 
     def files_report(self) -> str:
         """The ``/files`` report: which files this session read, changed, attached."""
@@ -2330,6 +2395,7 @@ class LangGraphClient:
                 self, self.agent, data["summary"]
             )
             self.agent.session_log = SessionLog.reopen(new_path)
+            self._session_lease = session_lease(new_path)
             # A branch is not the open /save file — a bare /save must not
             # overwrite the conversation this was forked from.
             self.current_conversation_path = None

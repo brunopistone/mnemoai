@@ -38,6 +38,7 @@ an override on a bare ``__new__`` test stub still intercepts — the
 """
 
 import json
+import sys
 from typing import Any, Dict, List, Optional, Sequence
 
 from langchain_core.messages import BaseMessage, ToolMessage
@@ -72,7 +73,13 @@ def run_tool_calls(
         tool_id = call["id"]
         args = agent._normalize_tool_args(call["args"])
         workspace = execution_context.for_agent(agent)
-        if workspace is not None and name in {"fs_read", "fs_write", "file_edit", "glob_search", "grep_search"}:
+        if workspace is not None and name in {
+            "fs_read",
+            "fs_write",
+            "file_edit",
+            "glob_search",
+            "grep_search",
+        }:
             key = "file_path" if name == "file_edit" else "path"
             if isinstance(args.get(key), str):
                 args = {**args, key: workspace.resolve(args[key])}
@@ -84,16 +91,30 @@ def run_tool_calls(
                     content = _with_progress(content, notice)
             _reply(messages, tool_id, name, content, status)
             if capture is not None:
-                capture.record(name, args, content if evidence is None else evidence, status)
+                capture.record(
+                    name, args, content if evidence is None else evidence, status
+                )
 
         def stopped():
-            return (
-                getattr(agent, "_cancelled", lambda: False)()
-                or (activity is not None and activity.is_cancelled())
+            return getattr(agent, "_cancelled", lambda: False)() or (
+                activity is not None and activity.is_cancelled()
             )
 
         if stopped():
             reply("Cancelled: this tool was not started.", "cancelled")
+            continue
+        policy = vars(agent).get("_execution_policy")
+        if getattr(type(agent), "_greeting_only", None) and agent._greeting_only():
+            reply("A greeting needs no tools. Reply directly.", "blocked")
+            continue
+        if policy and (reason := policy(name, args)):
+            reply("Blocked: " + reason, "blocked")
+            continue
+        if strict_tools and name == "discover_external_tools":
+            reply(
+                "External tools must be selected by the parent before delegation.",
+                "blocked",
+            )
             continue
 
         budget = supervised_turn.budget_for(agent)
@@ -104,17 +125,28 @@ def run_tool_calls(
                 reply(f"Blocked: {exc}. No new tool was started.")
                 continue
             if name == "start_background_task" or (
-                name in {"spawn_agent", "resume_agent"} and args.get("run_in_background", True)
+                name in {"spawn_agent", "resume_agent"}
+                and args.get("run_in_background", True)
             ):
-                reply("Blocked: automatic review corrections cannot launch detached work. "
-                      "Use foreground tools or a foreground sub-agent within the same budget.")
+                reply(
+                    "Blocked: automatic review corrections cannot launch detached work. "
+                    "Use foreground tools or a foreground sub-agent within the same budget."
+                )
                 continue
 
         # Batched workers may already have completed before an earlier call in
         # this reply loop exhausts the guard. Preserve their results without
         # executing anything again or claiming that they were never started.
-        precomputed = name == "spawn_agent" and spawn_results is not None and tool_id in spawn_results
-        if not precomputed and guard is not None and (guard.exhausted or guard.repeated(name, args)):
+        precomputed = (
+            name == "spawn_agent"
+            and spawn_results is not None
+            and tool_id in spawn_results
+        )
+        if (
+            not precomputed
+            and guard is not None
+            and (guard.exhausted or guard.repeated(name, args))
+        ):
             reply(guard.refuse(name), "stalled")
             continue
 
@@ -135,14 +167,37 @@ def run_tool_calls(
 
         # exit_plan_mode / spawn_agent / resume_agent / ask_user_question are
         # handled client-side, not via MCP, so they're never looked up below.
+        client_side = name in {
+            "exit_plan_mode",
+            "spawn_agent",
+            "resume_agent",
+            "ask_user_question",
+        }
+        if (
+            client_side
+            and not precomputed
+            and hooks.matching(hooks.active(), hooks.PRE_TOOL_USE, name)
+        ):
+            pre = agent._run_hooks(hooks.PRE_TOOL_USE, name, args, quiet=quiet)
+            if pre.denied:
+                reply(agent._hook_deny_message(name, pre.reason))
+                continue
+            if stopped():
+                reply("Cancelled: this tool was not started.", "cancelled")
+                continue
         client_msg = agent._client_side_tool_message(name, args, tool_id, spawn_results)
         if client_msg is not None:
             if guard is not None:
                 notice = guard.observe(
-                    name, args, client_msg.content, "failed" if client_msg.status == "error" else "client_result",
+                    name,
+                    args,
+                    client_msg.content,
+                    "failed" if client_msg.status == "error" else "client_result",
                 )
                 if notice:
-                    client_msg = client_msg.model_copy(update={"content": _with_progress(client_msg.content, notice)})
+                    client_msg = client_msg.model_copy(
+                        update={"content": _with_progress(client_msg.content, notice)}
+                    )
             messages.append(client_msg)
             if capture is not None:
                 capture.record(name, args, client_msg.content, "client_result")
@@ -166,6 +221,21 @@ def run_tool_calls(
             reply(agent._plan_mode_block_message(name))
             continue
 
+        from mnemoai.client.remote_mcp import permission
+
+        rule = permission(tool, args)
+        if rule == "deny" or (
+            rule == "ask"
+            and (
+                confirmation_gate.is_unattended(agent)
+                or not sys.stdin.isatty()
+                or not agent._prompt_confirm(
+                    "Allow external tool?", f"{name}: {str(args)[:400]}", "external"
+                )
+            )
+        ):
+            reply("Blocked by the configured external tool permission.", "blocked")
+            continue
         # User hooks, BELOW plan mode and ABOVE the prompt: a deny is final, but an
         # allow only satisfies the confirmation gate — it can't reach past the
         # block above it or the server-side floors.
@@ -187,7 +257,8 @@ def run_tool_calls(
                 "Blocked: this unattended action was not pre-approved. No human "
                 "confirmation was requested. Use an approved plan, session trust, "
                 "or an applicable /auto tier."
-                if unattended else "User declined to run this command."
+                if unattended
+                else "User declined to run this command."
             )
             reply(notice)
             continue
@@ -199,8 +270,30 @@ def run_tool_calls(
             if budget is not None:
                 budget.check()  # approval/hook waits do not extend the shared deadline
             logger.debug(f"{log_label}: {name} with args: {args}")
+            from mnemoai.client.durable_task import effect, worker_task
+
+            journal = worker_task.get() or vars(agent).get("_durable_task")
             with execution_context.use(workspace):
-                result = agent._invoke_tool(tool, name, args, quiet=quiet)
+                token, retained = (
+                    journal.before(name, args, getattr(workspace, "cwd", None))
+                    if journal
+                    else (None, None)
+                )
+                if retained is not None:
+                    reply(retained, "completed")
+                    continue
+
+                scope = effect.set((journal, token) if token else None)
+                try:
+                    result = agent._invoke_tool(tool, name, args, quiet=quiet)
+                except BaseException:
+                    if journal and not journal.owner.closed:
+                        journal.after(token, "No confirmed outcome", uncertain=True)
+                    raise
+                finally:
+                    effect.reset(scope)
+                if journal and not journal.owner.closed:
+                    journal.after(token, result, uncertain=is_error_result(result))
             if workspace is not None and name == "execute_bash":
                 workspace.observe(result)
             # Note the file this call touched, for /files and /diff. AFTER the
@@ -209,9 +302,15 @@ def run_tool_calls(
             if not failed_result and not is_unchanged_result(result):
                 agent._record_file_activity(name, args)
             content = agent._truncate_tool_result(str(result))
-            event = hooks.POST_TOOL_USE_FAILURE if failed_result else hooks.POST_TOOL_USE
+            event = (
+                hooks.POST_TOOL_USE_FAILURE if failed_result else hooks.POST_TOOL_USE
+            )
             post = agent._run_hooks(event, name, args, str(result), quiet=quiet)
-            reply(_with_context(content, post), "failed" if failed_result else "completed", result)
+            reply(
+                _with_context(content, post),
+                "failed" if failed_result else "completed",
+                result,
+            )
             if activity is not None:
                 if failed_result:
                     activity.tool_error(name, str(result))
@@ -249,12 +348,20 @@ def _with_context(content: str, outcome) -> str:
 
 
 def _reply(
-    messages: List[BaseMessage], tool_id: str, name: str, content: str, outcome: str = "completed"
+    messages: List[BaseMessage],
+    tool_id: str,
+    name: str,
+    content: str,
+    outcome: str = "completed",
 ) -> None:
     """Answer one tool call. Every branch above goes through here — an
     unanswered tool_call_id makes the provider reject the next turn."""
-    messages.append(ToolMessage(
-        content=content, tool_call_id=tool_id, name=name,
-        status="success" if outcome == "completed" else "error",
-        additional_kwargs={"execution_outcome": outcome},
-    ))
+    messages.append(
+        ToolMessage(
+            content=content,
+            tool_call_id=tool_id,
+            name=name,
+            status="success" if outcome == "completed" else "error",
+            additional_kwargs={"execution_outcome": outcome},
+        )
+    )

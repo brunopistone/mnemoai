@@ -101,34 +101,50 @@ def render_live_reasoning(reasoning: str, seconds: float) -> str:
 
 
 class ReasoningStatus:
-    """Thread-safe live-reasoning buffer shared between the agent (worker thread,
-    appends chunks) and the pinned UI (renders the transient block)."""
+    """Transient reasoning or answer preview, written by the worker and read by the UI."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._parts: list = []
         self._started: float = 0.0
+        self._answer_tail = ""
+        self._show_answer = False
         self.active = False
 
     def start(self, now: float) -> None:
         with self._lock:
             self._parts = []
             self._started = now
+            self._show_answer = False
             self.active = True
 
     def append(self, text: str) -> None:
         with self._lock:
             self._parts.append(text)
+            self._show_answer = False
+
+    def preview_answer(self, text: str) -> None:
+        """Show the latest lines while the stream can still deliver reasoning."""
+        with self._lock:
+            tail = (self._answer_tail + text)[-1600:]
+            self._answer_tail = "\n".join(tail.split("\n")[-8:])
+            self._show_answer = True
+            self.active = True
 
     def stop(self) -> None:
         with self._lock:
             self.active = False
+            self._answer_tail = ""
+            self._show_answer = False
+            self._parts.clear()
 
     def render(self, now: float) -> str:
         """The live block to show now, or "" when idle/empty."""
         with self._lock:
             if not self.active:
                 return ""
+            if self._show_answer:
+                return f"{_GRAY}Responding…{_RESET}\n{self._answer_tail}"
             text = "".join(self._parts)
             elapsed = now - self._started
         return render_live_reasoning(text, elapsed)

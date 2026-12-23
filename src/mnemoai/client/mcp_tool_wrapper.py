@@ -8,6 +8,7 @@ import copy
 import json
 import threading
 import time
+from contextvars import ContextVar
 from typing import Any, Dict, List, Optional
 
 from langchain_core.callbacks import CallbackManagerForToolRun
@@ -28,6 +29,7 @@ from mnemoai.utils.paths import open_mcp_log
 # deadline above it (see _call_deadline), because a transport that gives up while
 # the tool is still legitimately working can never let that call succeed.
 MCP_CALL_TIMEOUT = config.get("LLM", {}).get("MCP_CALL_TIMEOUT", 300)
+_bound_schema = ContextVar("mnemoai_bound_mcp_schema", default=None)
 
 # Tool arguments that state how long the TOOL intends to run. The transport
 # deadline is derived from these plus headroom, so `wait_for_task(1500)` isn't
@@ -102,6 +104,7 @@ class MCPToolWrapper(BaseTool):
     description: str = ""
     mcp_tool: Any = None
     mcp_client: Any = None
+    external_server: str = ""
     args_schema: Optional[dict] = None
 
     class Config:
@@ -145,6 +148,7 @@ class MCPToolWrapper(BaseTool):
         Returns:
             Tool execution result as string
         """
+        token = _bound_schema.set(self.mcp_tool)
         try:
             # Call by the server-side tool name (mcp_tool.name), which is stable
             # even when `.name` is namespaced for collisions (e.g. server__tool).
@@ -156,6 +160,8 @@ class MCPToolWrapper(BaseTool):
             detail = str(e) or repr(e)
             logger.error(f"Tool execution error: {detail}")
             raise ToolException(f"Error executing tool {self.name}: {detail}")
+        finally:
+            _bound_schema.reset(token)
 
     async def _arun(
         self,
@@ -171,12 +177,15 @@ class MCPToolWrapper(BaseTool):
         Returns:
             Tool execution result as string
         """
+        token = _bound_schema.set(self.mcp_tool)
         try:
             return await self.mcp_client.call_tool(self.mcp_tool.name, kwargs)
         except Exception as e:
             detail = str(e) or repr(e)  # see _run: some exceptions stringify to ""
             logger.error(f"Async tool execution error: {detail}")
             raise ToolException(f"Error executing tool {self.name}: {detail}")
+        finally:
+            _bound_schema.reset(token)
 
 
 class MCPClientWrapper:
@@ -338,6 +347,12 @@ class MCPClientWrapper:
     @contextlib.asynccontextmanager
     async def _open_session(self):
         """Own a stdio transport and an initialized MCP session."""
+        from mnemoai.client.remote_mcp import RemoteServer
+
+        if isinstance(self.server_params, RemoteServer):
+            async with self.server_params.connect() as session:
+                yield session
+            return
         errlog = None
         try:
             try:
@@ -583,6 +598,11 @@ class MCPClientWrapper:
         if not self._session:
             await self._reconnect_current(None)
 
+        expected = _bound_schema.get()
+        if expected is not None and getattr(self, "server_name", None) and not any(
+            tool.mcp_tool == expected for tool in self._tools
+        ):
+            raise ToolException(f"The schema for '{name}' changed. Discover the tool again.")
         logger.debug(f"Executing MCP tool: {name} with args: {arguments}")
         session = self._session
         try:
@@ -610,7 +630,56 @@ class MCPClientWrapper:
         return self._parse_tool_result(result)
 
     async def _request_tool(self, session, name, arguments, metadata):
+        from mnemoai.client.remote_mcp import follow, task_caps
+
+        tool = next(
+            (t.mcp_tool for t in getattr(self, "_tools", ()) if t.name == name), None
+        )
+        caps = task_caps(session, tool)
+        if caps is not None:
+            accepted = await session.experimental.call_tool_as_task(
+                name, arguments, **metadata
+            )
+            task = accepted.task
+            self.last_task = (task.taskId, task.status, "")
+            from mnemoai.client.durable_task import effect
+
+            active = effect.get()
+            if active:
+                active[0].accept_remote(
+                    active[1], self.server_name, task.taskId, str(self.identity)
+                )
+            return await follow(
+                session, task.taskId, caps, self._task_progress, initial=task
+            )
         return await session.call_tool(name, arguments, **metadata)
+
+    def _task_progress(self, ident, status, detail):
+        from mnemoai.client.mcp_inventory import task_handles
+
+        self.last_task = (ident, status, detail)
+        handles = getattr(self, "task_handles", {})
+        if getattr(self, "identity", None) is not None and handles.get(ident) != status:
+            handles = task_handles(self.identity, update=(ident, status))
+        self.task_handles = {**dict(list(handles.items())[-99:]), ident: status}
+        callback = getattr(self, "on_task_progress", None)
+        if callback:
+            callback(ident, status)
+
+    def follow_task(self, ident):
+        from mnemoai.client.remote_mcp import follow
+
+        async def resume():
+            if self._session is None:
+                await self._reconnect_current(None)
+            caps = self._session.get_server_capabilities().tasks
+            if caps is None:
+                raise ValueError("Server does not advertise task support")
+            return self._parse_tool_result(
+                await follow(self._session, ident, caps, self._task_progress)
+            )
+
+        return self._run_coroutine(resume(), timeout=MCP_CALL_TIMEOUT)
 
     @staticmethod
     def _parse_tool_result(result: Any) -> str:
@@ -760,7 +829,18 @@ class MultiMCPClient:
         self._members = [("builtin", builtin)]
         self._members[0][1]._builtin = True
         for server in external_servers or []:
-            self._members.append((server.name, MCPClientWrapper(server.params)))
+            wrapper = MCPClientWrapper(server.params)
+            wrapper.server_name = server.name
+            wrapper.identity = getattr(server, "descriptor", None)
+            wrapper.descriptor = (
+                wrapper.identity
+                if config.get("MCP_TOOL_DISCOVERY", True)
+                else None
+            )
+            wrapper.permission_rules = getattr(server, "permissions", ())
+            wrapper.default_permission = getattr(server, "default_permission", "allow")
+            wrapper.file_transfers = getattr(server, "file_transfers", ())
+            self._members.append((server.name, wrapper))
         self._tools: List[MCPToolWrapper] = []
         self._cancel_probe = None
         self._startup = None
@@ -803,6 +883,73 @@ class MultiMCPClient:
         self.set_cancel_probe(self._cancel_probe)
         return self._tools
 
+    def catalog_tools(self, *, query="", server="", wait=False):
+        """Wait for requested connectors only. Return live wrappers, never cached schemas."""
+        from mnemoai.client import hooks, mcp_inventory
+
+        startup = self._startup
+        if startup.closed.is_set():
+            raise RuntimeError("MCP startup was closed")
+        # Existing hooks may match historical collision names. Preserve that
+        # namespace and its deterministic declaration-order merge in this case.
+        if hooks.active():
+            return [
+                t
+                for t in self.finish_startup(wait=wait)
+                if getattr(t, "external_server", "")
+                and (not server or t.external_server == server)
+            ]
+        members = [(i, n, w) for i, (n, w) in enumerate(startup.members) if i]
+        if server:
+            members = [(i, n, w) for i, n, w in members if n == server]
+        elif query:
+            matches = [
+                (i, n, w)
+                for i, n, w in members
+                if query.casefold() == n.casefold()
+                or any(
+                    query.casefold()
+                    in (raw.casefold(), mcp_inventory.qualified(n, raw).casefold())
+                    for raw in (startup.hints.get(i) or ())
+                )
+            ]
+            if matches:
+                members = matches
+        if wait:
+            startup.wait(self._cancel_probe, [i for i, _, _ in members])
+        out = []
+        for i, n, w in members:
+            future = startup.results[i]
+            if future.done() and future.exception() is None:
+                w._cancel_probe = self._cancel_probe
+                for raw in getattr(w, "_tools", future.result()):
+                    tool = copy.copy(raw)
+                    tool.external_server = n
+                    tool.name = mcp_inventory.qualified(n, raw.name)
+                    out.append(tool)
+        return out
+
+    def login(self, name):
+        from mnemoai.client.remote_mcp import RemoteServer
+
+        for index, (server, wrapper) in enumerate(self._members[1:], start=1):
+            if name != server:
+                continue
+            params = wrapper.server_params
+            if not isinstance(params, RemoteServer) or not params.redirect_port:
+                raise ValueError("Server does not use browser OAuth")
+
+            async def authorize():
+                async with params.connect(interactive=True) as session:
+                    await session.list_tools()
+
+            asyncio.run(authorize())
+            if self._startup:
+                self._startup.retry_failed(index)
+                self._startup_merged = False
+            return
+        raise ValueError("Unknown external server")
+
     def set_cancel_probe(self, probe) -> None:
         """Route the UI's cancel signal to every member wrapper.
 
@@ -810,12 +957,13 @@ class MultiMCPClient:
         deadline — a member wrapper has no other way to learn about it.
         """
         self._cancel_probe = probe
-        for _, wrapper in self._members:
+        for index, (_, wrapper) in enumerate(self._members):
             # Discovery outlives a cancelled first turn; tool calls become
             # cancellable once the schemas have been published.
             wrapper._cancel_probe = (
                 None
-                if getattr(self, "_startup", None) is not None
+                if index
+                and getattr(self, "_startup", None) is not None
                 and not self._startup_merged
                 else probe
             )
@@ -891,8 +1039,8 @@ class MultiMCPClient:
     def _merge_tools(self, results):
         """Keep provider definitions immutable and resolve even prefixed collisions."""
         merged: List[MCPToolWrapper] = []
-        seen = set()
-        for (name, _wrapper), tools, exc in results:
+        seen = {"discover_external_tools"}
+        for index, ((name, _wrapper), tools, exc) in enumerate(results):
             if exc is not None:
                 self._report_member_failure(
                     f"MCP server '{name}': could not list tools", exc
@@ -915,6 +1063,8 @@ class MultiMCPClient:
                     )
                 tool = copy.copy(tool)
                 tool.name = display
+                if index and isinstance(tool, MCPToolWrapper):
+                    tool.external_server = name
                 seen.add(display)
                 merged.append(tool)
         return merged

@@ -36,4 +36,4 @@ Find an exact command, diagnose a problem, or follow the project.
 </div>
 
 Start with [`/doctor`](diagnostics.md) if you are unsure what is wrong.
-For optional local-model helpers, see [Ollama utilities](../development/ollama-utilities.md).
+To inspect or unload models, see [Managing local Ollama models](../development/ollama-utilities.md).

@@ -47,6 +47,11 @@ the session ID and how many transcript files it will permanently remove. This
 includes earlier continuations exclusive to that row. Other branches, history
 shared with another continuation, and separate `/save` copies are preserved.
 The picker refreshes after deletion and closes when you delete its last row.
+Choose **Search** to find a title, opening prompt or session ID across the
+current project's history, including rows beyond the initial twenty.
+**Archive** hides a row from the active picker. Open **Archived** and select
+**Restore** to bring it back. If a selected transcript has a live writer,
+MnemoAI warns before continuing it in another terminal.
 If the conversation is still open in another terminal, further turns there
 will no longer be written to the deleted transcript.
 

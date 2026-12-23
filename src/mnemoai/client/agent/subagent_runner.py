@@ -55,7 +55,12 @@ def subagent_tools(agent, subagent) -> List[BaseTool]:
     deny_all = "*" in denied  # the deny-everything sentinel
     subset = []
     for t in agent.tools:
-        if t.name in ("spawn_agent", "resume_agent", "exit_plan_mode", "ask_user_question"):
+        if t.name in (
+            "spawn_agent",
+            "resume_agent",
+            "exit_plan_mode",
+            "ask_user_question",
+        ):
             continue  # no nested spawning; no user to ask
         if deny_all or t.name in denied:
             continue  # per-agent denylist, applied AFTER the allowlist
@@ -78,7 +83,8 @@ def run_spawn_batch(agent, tool_calls: list) -> Dict[str, str]:
     # explicit run_in_background=false spawns wait here (background is now the
     # default, so an omitted arg means background → excluded from the batch).
     spawns = [
-        tc for tc in tool_calls
+        tc
+        for tc in tool_calls
         if tc.get("name") == "spawn_agent"
         and (tc.get("args") or {}).get("run_in_background", True) is False
     ]
@@ -104,9 +110,7 @@ def run_spawn_batch(agent, tool_calls: list) -> Dict[str, str]:
     agent._start_spinner(f"{len(spawns)} sub-agents running…")
     results: Dict[str, str] = {}
     try:
-        with ThreadPoolExecutor(
-            max_workers=min(max_workers, len(spawns))
-        ) as pool:
+        with ThreadPoolExecutor(max_workers=min(max_workers, len(spawns))) as pool:
             for tool_id, content in pool.map(_one, spawns):
                 results[tool_id] = content
     finally:
@@ -115,8 +119,12 @@ def run_spawn_batch(agent, tool_calls: list) -> Dict[str, str]:
 
 
 def handle_spawn_agent(
-    agent, agent_type: str, prompt: str, description: str = "",
-    in_batch: bool = False, run_in_background: bool = False,
+    agent,
+    agent_type: str,
+    prompt: str,
+    description: str = "",
+    in_batch: bool = False,
+    run_in_background: bool = False,
 ) -> str:
     """Run a spawned sub-agent to completion and return only its final report.
 
@@ -137,14 +145,18 @@ def handle_spawn_agent(
     subagent = subagents.get_subagent(agent_type)
     if subagent is None:
         available = ", ".join(a.name for a in subagents.list_subagents())
-        return (
-            f"Unknown agent_type '{agent_type}'. Available types: {available}."
-        )
+        return f"Unknown agent_type '{agent_type}'. Available types: {available}."
     prompt = (prompt or "").strip()
     if not prompt:
         return "spawn_agent needs a non-empty prompt describing the task."
 
     label = description.strip() or subagent.name
+    journal = vars(agent).get("_durable_task")
+    request_key = subagent.name + "\n" + prompt
+    if journal:
+        retained = journal.previous_worker(request_key)
+        if retained is not None:
+            return wrap_subagent_result(subagent.name, retained)
 
     if run_in_background:
         return agent._launch_background_subagent(subagent, prompt, label)
@@ -159,7 +171,27 @@ def handle_spawn_agent(
     # owned by _run_spawn_batch and shared across pool threads, so a single
     # sub-agent must NOT drive its own per-tool spinner (it would race the
     # others and clobber the aggregate label). Solo spawns own the spinner.
-    result = agent._run_one_subagent(subagent, prompt, label, drive_spinner=not in_batch)
+    if journal:
+        import uuid
+
+        journal_id = uuid.uuid4().hex
+        journal.worker(journal_id, "running", request_key)
+    try:
+        result = agent._run_one_subagent(
+            subagent, prompt, label, drive_spinner=not in_batch
+        )
+    except BaseException:
+        if journal:
+            journal.worker(
+                journal_id, "failed", "Worker stopped before returning a report."
+            )
+        raise
+    if journal:
+        journal.worker(
+            journal_id,
+            "failed" if isinstance(result, IncompleteResult) else "done",
+            result,
+        )
     return agent._wrap_subagent_result(subagent.name, result)
 
 
@@ -182,15 +214,24 @@ def launch_background_subagent(agent, subagent, prompt: str, label: str) -> str:
     on completion, and never raises into the parent. Returns an ack string
     with the agent id the parent can reference."""
     rec = agent._bg_agents.register(subagent.name, label, prompt)
+    rec.journal = vars(agent).get("_durable_task")
+    if rec.journal:
+        rec.journal.worker(rec.agent_id, "running", subagent.name + "\n" + prompt)
     activity_store = getattr(agent, "_activity", None)
     activity = (
         activity_store.open_run(subagent.name, label, "background", cancel=rec.cancel)
-        if activity_store is not None else None
+        if activity_store is not None
+        else None
     )
     parent_workspace = execution_context.for_agent(agent)
-    workspace = execution_context.Workspace(parent_workspace.cwd) if parent_workspace else None
+    workspace = (
+        execution_context.Workspace(parent_workspace.cwd) if parent_workspace else None
+    )
 
     def _run() -> None:
+        from mnemoai.client.durable_task import worker_task
+
+        worker_task.set(rec.journal)
         _background_cancel.set(rec.cancel)
         _background_activity.set(activity)
         agent._set_headless(True)
@@ -205,14 +246,17 @@ def launch_background_subagent(agent, subagent, prompt: str, label: str) -> str:
                 result = agent._run_one_subagent(
                     subagent, prompt, label, drive_spinner=False, kind="background"
                 )
-            agent._bg_agents.complete(rec.agent_id, result, failed=isinstance(result, IncompleteResult))
+            agent._bg_agents.complete(
+                rec.agent_id, result, failed=isinstance(result, IncompleteResult)
+            )
             if activity is not None:
                 activity.finish_if_running("done")
         except KeyboardInterrupt:
             if activity is not None:
                 activity.finish_if_running("stopped")
             agent._bg_agents.complete(
-                rec.agent_id, f"The {subagent.name} sub-agent was stopped; completed work is retained.",
+                rec.agent_id,
+                f"The {subagent.name} sub-agent was stopped; completed work is retained.",
                 failed=True,
             )
         except BaseException as e:  # never strand this record or the queue
@@ -220,7 +264,8 @@ def launch_background_subagent(agent, subagent, prompt: str, label: str) -> str:
                 activity.finish_if_running("failed")
             logger.error(f"Background sub-agent {rec.agent_id} failed: {e}")
             agent._bg_agents.complete(
-                rec.agent_id, f"The {subagent.name} sub-agent failed: {e}",
+                rec.agent_id,
+                f"The {subagent.name} sub-agent failed: {e}",
                 failed=True,
             )
         # Wake the UI so it can auto-deliver this completion when idle (or
@@ -241,15 +286,19 @@ def launch_background_subagent(agent, subagent, prompt: str, label: str) -> str:
 
     try:
         agent._bg_agents.submit(
-            _run, getattr(agent, "_max_subagent_concurrency", 4),
-            cancelled=lambda: rec.cancel.is_set() or getattr(agent, "_cancelled", lambda: False)(),
+            _run,
+            getattr(agent, "_max_subagent_concurrency", 4),
+            cancelled=lambda: rec.cancel.is_set()
+            or getattr(agent, "_cancelled", lambda: False)(),
             on_cancel=cancel_queued,
         )
     except BaseException:
         rec.cancel.set()
         if activity is not None:
             activity.finish_if_running("failed")
-        agent._bg_agents.complete(rec.agent_id, "The background worker could not start.", failed=True)
+        agent._bg_agents.complete(
+            rec.agent_id, "The background worker could not start.", failed=True
+        )
         raise
     return (
         f"Started background sub-agent '{rec.agent_id}' ({subagent.name}: {label}). "
@@ -276,6 +325,27 @@ def handle_resume_agent(
     prompt = (prompt or "").strip()
     if not prompt:
         return "resume_agent needs a non-empty follow-up prompt."
+    journal = vars(agent).get("_durable_task")
+    if journal:
+        with journal.lock:
+            saved = journal.data["workers"].get(agent_id, {}).copy()
+        if saved.get("state") in ("interrupted", "failed") and saved.get("request"):
+            kind, _, request = saved["request"].partition("\n")
+            if not request or subagents.get_subagent(kind) is None:
+                return "The saved worker type is unavailable."
+            # Keep the original assignment for receipt matching. The parent can
+            # supply updated instructions without losing the predecessor ID.
+            from mnemoai.client.durable_task import resuming_worker
+
+            token = resuming_worker.set(agent_id)
+            try:
+                return agent._handle_spawn_agent(
+                    kind,
+                    request + "\n\nFollow-up instruction:\n" + prompt,
+                    run_in_background=run_in_background,
+                )
+            finally:
+                resuming_worker.reset(token)
     rec = agent._bg_agents.get(agent_id)
     if rec is None:
         # Not in this session's registry — fall back to the persisted record
@@ -309,6 +379,10 @@ def handle_resume_agent(
     resume_prompt = "\n\n".join(parts)
     label = f"{rec.description} (resumed)" if rec.description else "resumed"
 
+    if journal:
+        return agent._handle_spawn_agent(
+            subagent.name, resume_prompt, label, run_in_background=run_in_background
+        )
     if run_in_background:
         # Launch detached — same as a background spawn (returns immediately,
         # report delivered on completion). This is the default so resuming a
@@ -349,7 +423,7 @@ def drain_background_completions(agent) -> List[BaseMessage]:
                     "are still running, give an interim update; otherwise consolidate "
                     "the results for the original request. Report failures or missing "
                     "evidence honestly; do not repeat completed work."
-                )
+                ),
             )
         )
     return msgs
@@ -366,17 +440,21 @@ def with_background_status(agent, messages: list) -> list:
     running, ready = background_status(agent)
     if not (running or ready):
         return messages
-    return list(messages) + [HumanMessage(content=(
-        "<background-agent-status>\n"
-        f"{running} delegated agents are running or queued; "
-        f"{ready} completed reports await delivery. "
-        "Continue independent work without duplicating delegated work or polling. "
-        "If you reply before the required reports arrive, explicitly call it an "
-        "interim update and state what is outstanding. Do not claim the original "
-        "task is complete or present a final conclusion that depends on those "
-        "reports. They will be delivered automatically for you to consolidate.\n"
-        "</background-agent-status>"
-    ))]
+    return list(messages) + [
+        HumanMessage(
+            content=(
+                "<background-agent-status>\n"
+                f"{running} delegated agents are running or queued; "
+                f"{ready} completed reports await delivery. "
+                "Continue independent work without duplicating delegated work or polling. "
+                "If you reply before the required reports arrive, explicitly call it an "
+                "interim update and state what is outstanding. Do not claim the original "
+                "task is complete or present a final conclusion that depends on those "
+                "reports. They will be delivered automatically for you to consolidate.\n"
+                "</background-agent-status>"
+            )
+        )
+    ]
 
 
 def has_undelivered_background(agent) -> bool:
@@ -420,7 +498,11 @@ def subagent_base_model(agent, subagent):
 
 
 def run_one_subagent(
-    agent, subagent, prompt: str, label: str, drive_spinner: bool = True,
+    agent,
+    subagent,
+    prompt: str,
+    label: str,
+    drive_spinner: bool = True,
     kind: str = "spawn",
 ) -> str:
     """Run a single spawned sub-agent to completion (quiet) and return its
@@ -454,6 +536,7 @@ def run_one_subagent(
 
         def _progress(note: str) -> None:
             agent._start_spinner(f"{subagent.name} ({label}): {note}")
+
     else:
         _progress = None  # batch owns the shared "N running…" spinner
 
@@ -462,7 +545,10 @@ def run_one_subagent(
     sink = _background_activity.get() if kind == "background" else None
     if sink is None:
         sink = agent._activity.open_run(
-            subagent.name, label, kind, cancel=_background_cancel.get(),
+            subagent.name,
+            label,
+            kind,
+            cancel=_background_cancel.get(),
         )
 
     agent._spawn_depth += 1
@@ -480,6 +566,8 @@ def run_one_subagent(
             )
         if kind == "background" and (sink.is_cancelled() or agent._cancelled()):
             raise KeyboardInterrupt
+        if sink.is_cancelled() and vars(agent).get("_durable_task"):
+            result = IncompleteResult(result)
         # A stopped agent returns cleanly via the loop's cancel path; finish_ok
         # marks it "stopped" vs. "done" and records the final answer.
         sink.finish_ok(result)
@@ -492,7 +580,7 @@ def run_one_subagent(
         if kind == "background":
             raise  # the background registry must report failure, not a successful error string
         logger.error(f"spawn_agent ({subagent.name}) failed: {e}")
-        return f"The {subagent.name} sub-agent failed: {e}"
+        return IncompleteResult(f"The {subagent.name} sub-agent failed: {e}")
     finally:
         agent._spawn_depth -= 1
         if drive_spinner:

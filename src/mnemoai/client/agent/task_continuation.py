@@ -3,6 +3,7 @@
 import hashlib
 import json
 import queue
+import re
 import threading
 import time
 from collections import OrderedDict
@@ -20,6 +21,145 @@ class IncompleteResult(str):
     incomplete = True
 
 
+class WorkerFileReferences:
+    """Short, task-local fs_read arguments for exact paths observed in evidence."""
+
+    _paths = re.compile(r"""(?:["'](/[^"'\n]+)["']|(?<![\w:/])(/[^\s"'<>\[\]{}`]+))""")
+
+    def __init__(self, prompt):
+        self.prompt = prompt
+        self.by_path = {}
+        self.by_ref = {}
+        self.initial = self._register(prompt)
+
+    def _register(self, text):
+        found = {}
+        for quoted, plain in self._paths.findall(text):
+            path = quoted or plain.rstrip(".,;:!?)]")
+            if len(path) < 40 or len(path) > 4096:
+                continue
+            if path not in self.by_path:
+                if len(self.by_ref) >= 64:
+                    continue
+                ref = f"@file/{len(self.by_ref) + 1}"
+                self.by_path[path] = ref
+                self.by_ref[ref] = path
+            found[self.by_path[path]] = path
+        return found
+
+    def present(self, messages):
+        result = list(messages)
+        for i, msg in enumerate(result):
+            if (
+                isinstance(msg, HumanMessage)
+                and self.initial
+                and msg.content == self.prompt
+            ):
+                result[i] = msg.model_copy(
+                    update={
+                        "content": self.prompt
+                        + "\nFor a referenced file you need to read, use its short reference as the "
+                        "fs_read path. It expands to the exact path. Read results also list "
+                        "references. Only follow paths relevant to this assignment.\n"
+                        + json.dumps(self.initial, ensure_ascii=False)
+                    }
+                )
+            elif (
+                isinstance(msg, ToolMessage)
+                and msg.name == "fs_read"
+                and msg.status != "error"
+            ):
+                try:
+                    data = json.loads(msg.content)
+                except (TypeError, ValueError):
+                    continue
+                if isinstance(data, dict) and isinstance(data.get("content"), str):
+                    refs = self._register(data["content"])
+                    if refs:
+                        result[i] = msg.model_copy(
+                            update={
+                                "content": json.dumps(
+                                    {**data, "fs_read_path_references": refs},
+                                    ensure_ascii=False,
+                                )
+                            }
+                        )
+        return result
+
+    def resolve(self, response):
+        calls = []
+        changed = False
+        for call in response.tool_calls:
+            args = call["args"]
+            path = args.get("path")
+            if (
+                call["name"] == "fs_read"
+                and isinstance(path, str)
+                and path in self.by_ref
+            ):
+                call = {**call, "args": {**args, "path": self.by_ref[path]}}
+                changed = True
+            calls.append(call)
+        return (
+            response.model_copy(update={"tool_calls": calls}) if changed else response
+        )
+
+
+def compact_read_repetitions(messages):
+    """Represent long runs of identical numbered file lines once on model egress.
+
+    Keep the stored tool result and all distinct lines. Repeated log lines,
+    generated files and table padding otherwise crowd the next action out of
+    a small model's attention even when the request fits its context window.
+    """
+    result = list(messages)
+    for i, msg in enumerate(result):
+        if (
+            not isinstance(msg, ToolMessage)
+            or msg.name != "fs_read"
+            or not isinstance(msg.content, str)
+            or len(msg.content) < 1400
+        ):
+            continue
+        try:
+            data = json.loads(msg.content)
+        except ValueError:
+            continue
+        if not isinstance(data, dict) or not isinstance(data.get("content"), str):
+            continue
+        lines = data["content"].splitlines(keepends=True)
+        shortened = []
+        start = 0
+        while start < len(lines):
+            first = re.match(r"^ *(\d+)\t(.*)$", lines[start].rstrip("\r\n"))
+            end = start + 1
+            if first:
+                while end < len(lines) and lines[end].lstrip(" ") == (
+                    f"{int(first[1]) + end - start}\t" + lines[start].split("\t", 1)[1]
+                ):
+                    end += 1
+            if end - start >= 8:
+                shortened.extend(
+                    [
+                        lines[start],
+                        f"[preceding line repeated {end - start - 1} times through line {int(first[1]) + end - start - 1}]\n",
+                    ]
+                )
+            else:
+                shortened.extend(lines[start:end])
+            start = end
+        content = "".join(shortened)
+        if content != data["content"]:
+            result[i] = msg.model_copy(
+                update={
+                    "content": json.dumps(
+                        {**data, "content": content}, ensure_ascii=False
+                    )
+                }
+            )
+    return result
+
+
 def compact_worker(compactor, messages, *, force, cancelled, timeout):
     """Allow a stopped worker to abandon a summary without mutating any history."""
     if compactor is None:
@@ -34,9 +174,12 @@ def compact_worker(compactor, messages, *, force, cancelled, timeout):
         try:
             if stopped():
                 return
-            result.put((compactor(list(messages), force=force, cancelled=stopped), None))
+            result.put(
+                (compactor(list(messages), force=force, cancelled=stopped), None)
+            )
         except BaseException as error:
             result.put((None, error))
+
     threading.Thread(target=run, daemon=True).start()
     deadline = time.monotonic() + timeout
     try:
@@ -46,7 +189,9 @@ def compact_worker(compactor, messages, *, force, cancelled, timeout):
             if time.monotonic() >= deadline:
                 return None
             try:
-                value, error = result.get(timeout=min(0.1, max(0.001, deadline - time.monotonic())))
+                value, error = result.get(
+                    timeout=min(0.1, max(0.001, deadline - time.monotonic()))
+                )
             except queue.Empty:
                 continue
             if error is not None:
@@ -69,6 +214,72 @@ class TaskContext:
     needs_follow_through: bool = False
     context: str = ""
     explicit_request: bool = False
+    exact_reads: dict = field(default_factory=dict)
+
+    def remember_reads(self, turn):
+        """Retain a bounded set of short read results through a task checkpoint."""
+        calls = {}
+        for message in turn:
+            if isinstance(message, AIMessage):
+                calls.update(
+                    (c["id"], c) for c in message.tool_calls if c["name"] == "fs_read"
+                )
+            elif isinstance(message, ToolMessage) and message.tool_call_id in calls:
+                call = calls[message.tool_call_id]
+                if (
+                    not isinstance(message.content, str)
+                    or len(str(call["args"])) > 512
+                    or message.status == "error"
+                ):
+                    continue
+                if len(message.content) > 1400:
+                    content = message.content
+                    try:
+                        parsed = json.loads(content)
+                        if isinstance(parsed, dict) and isinstance(
+                            parsed.get("content"), str
+                        ):
+                            content = parsed["content"]
+                    except ValueError:
+                        pass
+                    excerpt = (
+                        content
+                        if len(content) <= 1200
+                        else content[:900] + "\n[…]\n" + content[-300:]
+                    )
+                    message = ToolMessage(
+                        content="Retained file excerpt:\n" + excerpt,
+                        name="fs_read",
+                        tool_call_id=message.tool_call_id,
+                    )
+                self.exact_reads[message.tool_call_id] = (call, message)
+                if len(self.exact_reads) > 6:
+                    self.exact_reads.pop(next(iter(self.exact_reads)))
+
+    def restore_reads(self, messages):
+        if not self.exact_reads:
+            return messages
+        retained = {m.tool_call_id for m in messages if isinstance(m, ToolMessage)}
+        retained.update(
+            c["id"] for m in messages if isinstance(m, AIMessage) for c in m.tool_calls
+        )
+        missing = [
+            (call, reply)
+            for ident, (call, reply) in self.exact_reads.items()
+            if ident not in retained
+        ]
+        if not missing:
+            return messages
+        # Preserve tool provenance; never splice file content into system instructions.
+        prefix = [
+            HumanMessage(
+                content="Previously completed reads from this task. Copy exact identifiers from these results."
+            ),
+            AIMessage(content="", tool_calls=[call for call, _ in missing]),
+            *(reply for _, reply in missing),
+        ]
+        index = 1 if messages and isinstance(messages[0], SystemMessage) else 0
+        return [*messages[:index], *prefix, *messages[index:]]
 
     def add_guidance(self, texts):
         self.guidance += tuple(texts)
@@ -84,23 +295,29 @@ class TaskContext:
         # A new input event is required after an assistant status reply by
         # providers that forbid assistant prefilling. This is control traffic,
         # never a new user goal and never stored as a user message.
-        return HumanMessage(content=(
-            "<task-continuation>\n"
-            "You have addressed a message sent during ongoing work. Now finish the "
-            "active task under the latest user instructions; a status answer alone "
-            "does not complete it. Do not repeat the status answer or completed "
-            "actions. If the user cancelled/replaced the task, honor that instead. "
-            "If the work is already complete or genuinely blocked, conclude with "
-            "that result; otherwise continue executing it.\n"
-            "</task-continuation>"
-        ), additional_kwargs={"mnemoai_control": True})
+        return HumanMessage(
+            content=(
+                "<task-continuation>\n"
+                "You have addressed a message sent during ongoing work. Now finish the "
+                "active task under the latest user instructions; a status answer alone "
+                "does not complete it. Do not repeat the status answer or completed "
+                "actions. If the user cancelled/replaced the task, honor that instead. "
+                "If the work is already complete or genuinely blocked, conclude with "
+                "that result; otherwise continue executing it.\n"
+                "</task-continuation>"
+            ),
+            additional_kwargs={"mnemoai_control": True},
+        )
 
     def reminder(self, messages):
         if obvious_conversation(self.request):
             return ""
         humans = [
-            m.content for m in messages if isinstance(m, HumanMessage)
-            and isinstance(m.content, str) and not m.additional_kwargs.get("mnemoai_control")
+            m.content
+            for m in messages
+            if isinstance(m, HumanMessage)
+            and isinstance(m.content, str)
+            and not m.additional_kwargs.get("mnemoai_control")
         ]
         missing = []
         if not any(self.request in text for text in humans):
@@ -129,10 +346,17 @@ class TaskContext:
         if not additions:
             return messages
         result = list(messages)
-        index = next((i for i, m in enumerate(result) if isinstance(m, SystemMessage)), None)
+        index = next(
+            (i for i, m in enumerate(result) if isinstance(m, SystemMessage)), None
+        )
         content = result[index].content if index is not None else ""
-        existing = content if isinstance(content, str) else "\n".join(
-            block if isinstance(block, str) else str(block.get("text", "")) for block in content
+        existing = (
+            content
+            if isinstance(content, str)
+            else "\n".join(
+                block if isinstance(block, str) else str(block.get("text", ""))
+                for block in content
+            )
         )
         additions = [text for text in additions if text not in existing]
         if not additions:
@@ -141,9 +365,14 @@ class TaskContext:
         if index is None:
             result.insert(0, SystemMessage(content=extra))
         else:
-            updated = content + "\n\n" + extra if isinstance(content, str) else [
-                *content, {"type": "text", "text": extra},
-            ]
+            updated = (
+                content + "\n\n" + extra
+                if isinstance(content, str)
+                else [
+                    *content,
+                    {"type": "text", "text": extra},
+                ]
+            )
             result[index] = result[index].model_copy(update={"content": updated})
         return result
 
@@ -169,21 +398,37 @@ class ProgressLedger:
                 call = calls.get(message.tool_call_id)
                 if call is None:
                     continue
-                outcome = message.additional_kwargs.get("execution_outcome", "completed")
-                if (outcome != "completed" or message.status == "error"
-                        or is_error_result(message.content) or is_unchanged_result(message.content)):
+                outcome = message.additional_kwargs.get(
+                    "execution_outcome", "completed"
+                )
+                if (
+                    outcome != "completed"
+                    or message.status == "error"
+                    or is_error_result(message.content)
+                    or is_unchanged_result(message.content)
+                ):
                     continue
                 name, args = call["name"], call["args"]
                 # Fresh job IDs alone must not make repeated spawning look new.
-                result = None if name in {"spawn_agent", "resume_agent", "start_background_task"} else message.content
+                result = (
+                    None
+                    if name in {"spawn_agent", "resume_agent", "start_background_task"}
+                    else message.content
+                )
                 if isinstance(result, str):
                     try:
                         decoded = json.loads(result)
                         if isinstance(decoded, dict):
-                            result = {k: v for k, v in decoded.items() if k != "progress_notice"}
+                            result = {
+                                k: v
+                                for k, v in decoded.items()
+                                if k != "progress_notice"
+                            }
                     except (TypeError, ValueError):
                         pass
-                encoded = json.dumps([name, args, result], sort_keys=True, default=str).encode()
+                encoded = json.dumps(
+                    [name, args, result], sort_keys=True, default=str
+                ).encode()
                 key = hashlib.sha256(encoded).digest()
                 if key not in self.seen:
                     self.advanced = True
@@ -200,3 +445,13 @@ class ProgressLedger:
 def task_messages(agent, messages):
     task = getattr(agent, "_task_context", None)
     return task.apply(messages) if isinstance(task, TaskContext) else messages
+
+
+def request_messages(agent, messages):
+    task = vars(agent).get("_task_context")
+    result = task_messages(agent, messages)
+    return (
+        compact_read_repetitions(task.restore_reads(result))
+        if isinstance(task, TaskContext)
+        else result
+    )

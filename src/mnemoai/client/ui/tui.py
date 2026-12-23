@@ -156,6 +156,21 @@ class SlashCommandCompleter(Completer):
 
     def get_completions(self, document, complete_event) -> Iterable[Completion]:
         text = document.text_before_cursor
+        if text.startswith("/") and " " in text:
+            command, _, argument = text.partition(" ")
+            options = {
+                "/config": ("search", "review", "playbook"), "/mcp": ("verbose", "task", "tasks", "login"),
+                "/params": ("show",),
+                "/task": ("list","start","resume","status","resolve","cancel"),
+                "/checkpoints": ("list","preview","restore","on","off"),
+                "/worktree": ("list","create"), "/model": ("list",), "/diff": ("--side",),
+                "/review": ("on","off","last"), "/auto": ("off","edits","writes","all"),
+                "/export": ("md","txt"), "/budget": ("off",),
+            }
+            for arg in options.get(command, ()):
+                if arg.startswith(argument):
+                    yield Completion(arg, start_position=-len(argument))
+            return
         if not text.startswith("/") or " " in text:
             return
         commands = self._commands() if callable(self._commands) else self._commands
@@ -856,8 +871,8 @@ class PinnedPromptReader:
                 self._confirm_pending or self._queue_nav or self._nav_mode or self._review_expanded
             )),
         )
-        # Live reasoning (styled block) shown transiently above the status line;
-        # the final block commits to scrollback when the answer starts.
+        # Live reasoning and answer previews share this transient region. The
+        # completed stream commits to scrollback in reasoning/answer order.
         reasoning_window = ConditionalContainer(
             Window(
                 FormattedTextControl(lambda: ANSI(self._reasoning_text())),
@@ -1968,6 +1983,7 @@ def select_from_list(
     *,
     cancel_text: str = "Cancel",
     allow_delete: bool = False,
+    actions: tuple = (),
 ) -> Optional[Any]:
     """Pick one value from ``options`` (``[(value, label), …]``) via a full-screen
     menu; returns the chosen value or None. TTY: ↑/↓ move, Enter confirms, Esc
@@ -1981,7 +1997,7 @@ def select_from_list(
         return None
 
     if _dialog_is_tty():
-        result = _radio_pick(title, options, allow_delete=allow_delete)
+        result = _radio_pick(title, options, allow_delete=allow_delete, **({"actions": actions} if actions else {}))
         return None if result is _CANCEL else result
 
     # Non-TTY fallback: numbered list + input().
@@ -2182,7 +2198,7 @@ def _run_detail_app(ansi_text: str) -> None:
     app.run()
 
 
-def _radio_pick(title: str, options: List[tuple], *, allow_delete: bool = False):
+def _radio_pick(title: str, options: List[tuple], *, allow_delete: bool = False, actions=()):
     """Full-screen single-pick menu (↑/↓ move, Enter confirms, Esc cancels);
     returns the chosen value or ``_CANCEL``. Enter is bound on the RadioList so it
     confirms the highlighted row directly (no Tab-to-button step).
@@ -2226,6 +2242,10 @@ def _radio_pick(title: str, options: List[tuple], *, allow_delete: bool = False)
         hint += " · Delete to remove"
         buttons.append(Button(text="Delete", handler=_delete))
     buttons.append(Button(text="Cancel", handler=_cancel))
+    for action in actions:
+        def choose(label=action):
+            get_app().exit(result=(label, highlighted_value(radio)))
+        buttons.append(Button(text=action, handler=choose))
 
     dialog = Dialog(
         title=title,

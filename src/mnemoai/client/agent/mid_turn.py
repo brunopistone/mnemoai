@@ -172,6 +172,9 @@ def drain(agent) -> List[BaseMessage]:
     task = getattr(agent, "_task_context", None)
     if task is not None:
         task.add_guidance(texts)
+    journal = vars(agent).get("_durable_task")
+    if journal:
+        journal.guidance(texts)
     guard = getattr(agent, "_tool_loop_guard", None)
     if guard is not None:
         guard.reset()

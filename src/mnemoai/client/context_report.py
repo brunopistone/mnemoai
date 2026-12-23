@@ -77,7 +77,7 @@ def _find_block(text: str, marker: str, start: int) -> int:
     everything after it wrongly.
     """
     idx = text.find(marker, start)
-    while idx > 0 and text[idx - 2:idx] != "\n\n":
+    while idx > 0 and text[idx - 2 : idx] != "\n\n":
         idx = text.find(marker, idx + len(marker))
     return idx
 
@@ -144,12 +144,15 @@ def _message_text(msg: Any) -> str:
             if isinstance(block, dict):
                 call = call_by_id.get(block.get("id"))
                 if (
-                    block.get("type") == "tool_use" and call is not None
+                    block.get("type") == "tool_use"
+                    and call is not None
                     and block.get("name") == call.get("name")
                     and block.get("input") == call.get("args")
                 ):
                     continue  # native and normalized copies describe one tool call
-                pieces.append(str(block.get("text", "")) or json.dumps(block, default=str))
+                pieces.append(
+                    str(block.get("text", "")) or json.dumps(block, default=str)
+                )
             else:
                 pieces.append(str(block))
     elif content:
@@ -192,7 +195,7 @@ def _short(path: str) -> str:
     """Home-relative path for display (``~/…``)."""
     text = str(path or "")
     home = os.path.expanduser("~")
-    return "~" + text[len(home):] if home and text.startswith(home) else text
+    return "~" + text[len(home) :] if home and text.startswith(home) else text
 
 
 def _steering_part(client: Any) -> List[Part]:
@@ -211,7 +214,9 @@ def _steering_part(client: Any) -> List[Part]:
     if not injected and not snapshot.notices:
         return []
     files = len(snapshot.files)
-    label = f"Steering: {files} file{'s' if files != 1 else ''}" if files else "Steering"
+    label = (
+        f"Steering: {files} file{'s' if files != 1 else ''}" if files else "Steering"
+    )
     detail = []
     for row in snapshot.files:
         name = _short(str(row.path))
@@ -279,16 +284,24 @@ def collect(client: Any) -> List[Part]:
         parts[0] = parts[0]._replace(tokens=parts[0].tokens + 4)
     parts.extend(_steering_part(client))
     if getattr(client, "plan_mode_active", False) is True:
-        parts.append(Part("Plan-mode instructions", count_tokens(
-            context_injection.plan_mode_reminder(client),
-        ), group="steering"))
+        parts.append(
+            Part(
+                "Plan-mode instructions",
+                count_tokens(
+                    context_injection.plan_mode_reminder(client),
+                ),
+                group="steering",
+            )
+        )
     parts.extend(_tools_part(client))
     parts.extend(_history_part(client))
     task = getattr(agent, "_task_context", None)
     if task is not None:
         reminder = task.reminder(list(getattr(agent, "messages", ()) or ()))
         if reminder:
-            parts.append(Part("Active task", count_tokens(reminder) + 4, group="prompt"))
+            parts.append(
+                Part("Active task", count_tokens(reminder) + 4, group="prompt")
+            )
     return parts
 
 
@@ -319,6 +332,7 @@ def estimate_cache_key(client: Any) -> tuple:
     restore/eviction and in-place message edits must invalidate the estimate.
     No file reads, model calls or tokenization belong on this repaint path.
     """
+
     def freeze(value):
         if isinstance(value, dict):
             return tuple((key, freeze(item)) for key, item in tuple(value.items()))
@@ -340,16 +354,23 @@ def estimate_cache_key(client: Any) -> tuple:
         getattr(client, "_steering_revision", 0),
         freeze(config.get("MODEL_ID", {})),
         freeze((config.get("LLM", {}) or {}).get("TOKEN_COUNTING", {})),
-        tuple((
-            getattr(message, "type", ""),
-            freeze(getattr(message, "content", "")),
-            freeze(getattr(message, "tool_calls", None)),
-            freeze(getattr(message, "additional_kwargs", None)),
-        ) for message in list(messages)),
-        tuple((
-            getattr(tool, "name", ""), getattr(tool, "description", ""),
-            freeze(getattr(tool, "args_schema", None)),
-        ) for tool in list(tools)),
+        tuple(
+            (
+                getattr(message, "type", ""),
+                freeze(getattr(message, "content", "")),
+                freeze(getattr(message, "tool_calls", None)),
+                freeze(getattr(message, "additional_kwargs", None)),
+            )
+            for message in list(messages)
+        ),
+        tuple(
+            (
+                getattr(tool, "name", ""),
+                getattr(tool, "description", ""),
+                freeze(getattr(tool, "args_schema", None)),
+            )
+            for tool in list(tools)
+        ),
     )
 
 
@@ -390,7 +411,7 @@ def _clip(label: str, width: int) -> str:
     Paths are the only labels that get long here, and their end (the filename) is
     the part that identifies them.
     """
-    return label if len(label) <= width else "…" + label[-(width - 1):]
+    return label if len(label) <= width else "…" + label[-(width - 1) :]
 
 
 def _bar(used: int, limit: int, width: int = 24) -> str:
@@ -463,8 +484,12 @@ def render(
         out.append("  The total is the provider's exact count for the last turn;")
         out.append("  the split is estimated and scaled to it.")
     else:
-        out.append("  No current provider measurement is available; every number here is an estimate")
-        out.append("  — a later request with reported usage replaces it with the measured count.")
+        out.append(
+            "  No current provider measurement is available; every number here is an estimate"
+        )
+        out.append(
+            "  — a later request with reported usage replaces it with the measured count."
+        )
     out.append("  Steering files and tool schemas are re-sent in full every turn and")
     out.append("  compaction can never reclaim them; the conversation is what")
     out.append("  /compact shrinks.")
@@ -486,16 +511,23 @@ def report(client: Any) -> str:
     if limit > 0:
         try:
             high_water = int(
-                config.get("LLM", {}).get(
-                    "COMPACT_HIGH_WATER_TOKENS", int(limit * 0.8)
-                )
+                config.get("LLM", {}).get("COMPACT_HIGH_WATER_TOKENS", int(limit * 0.8))
             )
         except (AttributeError, TypeError, ValueError):
             high_water = int(limit * 0.8)
-    return render(
+    rendered = render(
         scale(parts, exact),
         total,
         limit=limit,
         high_water=high_water,
         measured=bool(exact),
     )
+    budget = getattr(getattr(client, "agent", None), "_request_budget", None)
+    if budget and isinstance(budget.last, dict):
+        b = budget.last
+        rendered += (
+            f"\nLast assembled model request: ~{b['estimated_input']:,} input, "
+            f"{b['tools']} bound tools (~{b['schema_tokens']:,}), "
+            f"{b['reserved_output']:,} tokens reserved for the reply."
+        )
+    return rendered

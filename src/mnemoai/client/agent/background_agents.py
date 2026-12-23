@@ -38,6 +38,7 @@ class BackgroundAgent:
     # True once a completion notification has been surfaced to the parent, so it
     # isn't injected twice.
     notified: bool = False
+    journal: object = field(default=None, repr=False)
     cancel: threading.Event = field(default_factory=threading.Event, repr=False)
 
 
@@ -56,11 +57,15 @@ class BackgroundAgentRegistry:
         self._namespace = uuid.uuid4().hex[:12]
         self._worker_slots = None
 
-    def submit(self, work, max_workers: int, cancelled=lambda: False, on_cancel=None) -> None:
+    def submit(
+        self, work, max_workers: int, cancelled=lambda: False, on_cancel=None
+    ) -> None:
         """Bound active background work; waiting/cancelled jobs never call a model."""
         with self._lock:
             if self._worker_slots is None:
-                self._worker_slots = threading.BoundedSemaphore(max(1, int(max_workers)))
+                self._worker_slots = threading.BoundedSemaphore(
+                    max(1, int(max_workers))
+                )
             slots = self._worker_slots
 
         def run():
@@ -87,7 +92,9 @@ class BackgroundAgentRegistry:
         safe_type = "".join(c if c.isalnum() or c in "-_" else "_" for c in agent_type)
         return f"{safe_type}-{self._counter}-{self._namespace}"
 
-    def register(self, agent_type: str, description: str, prompt: str) -> BackgroundAgent:
+    def register(
+        self, agent_type: str, description: str, prompt: str
+    ) -> BackgroundAgent:
         """Create and store a new running background agent; returns it."""
         with self._lock:
             agent_id = self._next_id(agent_type)
@@ -102,7 +109,10 @@ class BackgroundAgentRegistry:
         return rec
 
     def complete(
-        self, agent_id: str, result: str, transcript: Optional[List[dict]] = None,
+        self,
+        agent_id: str,
+        result: str,
+        transcript: Optional[List[dict]] = None,
         failed: bool = False,
     ) -> None:
         """Mark a background agent done (or failed) with its final result."""
@@ -112,6 +122,8 @@ class BackgroundAgentRegistry:
                 return
             rec.status = "failed" if failed else "done"
             rec.result = result
+            if rec.journal is not None:
+                rec.journal.worker(agent_id, rec.status, result)
             if transcript is not None:
                 rec.transcript = transcript
         self._persist(rec)
@@ -130,7 +142,8 @@ class BackgroundAgentRegistry:
         each newly-finished background agent exactly once."""
         with self._lock:
             ready = [
-                r for r in self._agents.values()
+                r
+                for r in self._agents.values()
                 if r.status in ("done", "failed") and not r.notified
             ]
             for r in ready:
@@ -179,12 +192,12 @@ class BackgroundAgentRegistry:
             atomic_write_json(
                 str(path),
                 {
-                        "agent_id": rec.agent_id,
-                        "agent_type": rec.agent_type,
-                        "description": rec.description,
-                        "prompt": rec.prompt,
-                        "status": rec.status,
-                        "result": rec.result,
+                    "agent_id": rec.agent_id,
+                    "agent_type": rec.agent_type,
+                    "description": rec.description,
+                    "prompt": rec.prompt,
+                    "status": rec.status,
+                    "result": rec.result,
                 },
             )
         except OSError as e:
@@ -198,7 +211,10 @@ class BackgroundAgentRegistry:
         agent_id = (agent_id or "").strip()
         if not agent_id:
             return None
-        if any(c not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_" for c in agent_id):
+        if any(
+            c not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_"
+            for c in agent_id
+        ):
             return None
         try:
             path = tasks_dir() / f"subagent_{agent_id}.json"

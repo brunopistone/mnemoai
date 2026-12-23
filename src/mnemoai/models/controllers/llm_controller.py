@@ -352,6 +352,8 @@ class LangChainLLMController(BaseModelController):
         }
 
         # API_BASE (canonical) or ENDPOINT_URL (alias) → OpenAI-compatible server.
+        if config.get("LLM", {}).get("REPORT_RATE_LIMITS", False):
+            kwargs["include_response_headers"] = True
         base_url = self.model_id.get("API_BASE") or self.endpoint_url
         if base_url:
             kwargs["base_url"] = base_url

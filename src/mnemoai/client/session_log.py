@@ -85,6 +85,7 @@ _PREVIEW_CHARS = 100
 # short enough that a picker row still fits one line next to its metadata.
 _LABEL_CHARS = 80
 
+
 def _message_text(message: Dict[str, Any]) -> str:
     """First text block of a strands message ("" for a tool-result-only message)."""
     content = message.get("content")
@@ -111,7 +112,9 @@ def _is_user_prompt(message: Dict[str, Any]) -> bool:
     return bool(turn_view.user_prompt_text(_message_text(message)))
 
 
-def first_user_prompt(messages: List[Dict[str, Any]], max_len: int = _PREVIEW_CHARS) -> str:
+def first_user_prompt(
+    messages: List[Dict[str, Any]], max_len: int = _PREVIEW_CHARS
+) -> str:
     """The first thing the USER actually typed, flattened and clipped.
 
     Skips every kind of injected/synthetic content, because none of it
@@ -300,7 +303,9 @@ class SessionLog:
 
     def log_review(self, record) -> None:
         """Keep a bounded advisory record, never replay it as chat instructions."""
-        self._append({"t": "review", "n": self._turn, "ts": time.time(), "review": record})
+        self._append(
+            {"t": "review", "n": self._turn, "ts": time.time(), "review": record}
+        )
 
     def log_compaction(
         self, summary: str = "", kept: Optional[List[Any]] = None, seeded: bool = False
@@ -343,7 +348,10 @@ class SessionLog:
                         # Long tasks checkpoint completed work from the same
                         # unlogged turn. Do not copy its entire trace at every
                         # checkpoint: the final turn record already retains it.
-                        included.update(prefix_count=len(prefix), prefix_sha256=_prefix_digest(prefix))
+                        included.update(
+                            prefix_count=len(prefix),
+                            prefix_sha256=_prefix_digest(prefix),
+                        )
                     else:
                         included["prefix"] = prefix
                     record["included_turn"] = included
@@ -365,7 +373,9 @@ class SessionLog:
         """
         if self.path is None:
             return False
-        self._append({"t": "label", "ts": time.time(), "title": str(title)[:_LABEL_CHARS]})
+        self._append(
+            {"t": "label", "ts": time.time(), "title": str(title)[:_LABEL_CHARS]}
+        )
         return True
 
     def log_rewind(
@@ -502,11 +512,17 @@ def _checkpoint_indices(records: List[Dict[str, Any]]) -> set:
 def _active_conversation_records(records):
     """A load replaces the active conversation; older records remain an audit trail."""
     start = next(
-        (i for i in range(len(records) - 1, -1, -1) if records[i].get("t") == "restore"),
+        (
+            i
+            for i in range(len(records) - 1, -1, -1)
+            if records[i].get("t") == "restore"
+        ),
         0,
     )
     if start:
-        return [record for record in records[:start] if record.get("t") == "meta"] + records[start:]
+        return [
+            record for record in records[:start] if record.get("t") == "meta"
+        ] + records[start:]
     return records
 
 
@@ -520,14 +536,16 @@ def _after_checkpoint_prefix(messages, included_turn, number):
     if isinstance(included_turn, dict):
         prefix = included_turn.get("prefix")
         if (
-            included_turn.get("n") == number and isinstance(prefix, list)
-            and messages[:len(prefix)] == prefix
+            included_turn.get("n") == number
+            and isinstance(prefix, list)
+            and messages[: len(prefix)] == prefix
         ):
-            return messages[len(prefix):]
+            return messages[len(prefix) :]
         count = included_turn.get("prefix_count")
         if (
             included_turn.get("n") == number
-            and isinstance(count, int) and 0 < count <= len(messages)
+            and isinstance(count, int)
+            and 0 < count <= len(messages)
             and included_turn.get("prefix_sha256") == _prefix_digest(messages[:count])
         ):
             return messages[count:]
@@ -567,7 +585,11 @@ def last_live_turn(path) -> Optional[Dict[str, Any]]:
             break
     rec = records[last]
     msgs = rec.get("messages") if isinstance(rec.get("messages"), list) else []
-    return {"n": rec.get("n"), "preview": first_user_prompt(msgs), "compacted": compacted}
+    return {
+        "n": rec.get("n"),
+        "preview": first_user_prompt(msgs),
+        "compacted": compacted,
+    }
 
 
 def turn_summaries(path) -> List[Dict[str, Any]]:
@@ -601,7 +623,9 @@ def turn_summaries(path) -> List[Dict[str, Any]]:
     return out
 
 
-def branch_session(path, through_turn: int = None, cwd=None, profile: str = None) -> Optional[Path]:
+def branch_session(
+    path, through_turn: int = None, cwd=None, profile: str = None
+) -> Optional[Path]:
     """Copy a session's transcript up to ``through_turn`` into a NEW session file.
 
     Returns the new path, or None if there was nothing to copy. ``through_turn``
@@ -684,9 +708,7 @@ def branch_session(path, through_turn: int = None, cwd=None, profile: str = None
     if log.path is None:
         return None
     if log.path.parent != src.parent:
-        logger.debug(
-            f"Branch filed under {log.path.parent} (source: {src.parent})"
-        )
+        logger.debug(f"Branch filed under {log.path.parent} (source: {src.parent})")
     log._append(
         {
             "t": "restore",
@@ -779,6 +801,7 @@ def read_session(path) -> Dict[str, Any]:
     all_messages: List[Dict[str, Any]] = []
     branched_from: Dict[str, Any] = {}
     resumed_from = ""
+    archived = False
     label = ""
     summary = ""
     checkpoint = False
@@ -793,6 +816,8 @@ def read_session(path) -> Dict[str, Any]:
             continue
         if kind == "meta":
             meta = rec
+        elif kind == "archive":
+            archived = rec.get("archived") is True
         elif kind == "label":
             # Last one wins: /rename appends, it never rewrites the file.
             label = str(rec.get("title") or "").strip()
@@ -840,7 +865,9 @@ def read_session(path) -> Dict[str, Any]:
             if isinstance(msgs, list):
                 additions = msgs
                 if kind == "turn":
-                    additions = _after_checkpoint_prefix(msgs, included_turn, rec.get("n"))
+                    additions = _after_checkpoint_prefix(
+                        msgs, included_turn, rec.get("n")
+                    )
                     included_turn = None
                 messages.extend(additions)
                 all_messages.extend(msgs)
@@ -861,6 +888,7 @@ def read_session(path) -> Dict[str, Any]:
         "path": str(p),
         "branched_from": branched_from,
         "resumed_from": resumed_from,
+        "archived": archived,
         "label": label,
     }
 
@@ -892,6 +920,8 @@ def list_sessions(
     collapse_chains: bool = True,
     *,
     include_delete_plan: bool = False,
+    archived: Optional[bool] = False,
+    search: str = "",
 ) -> List[Dict[str, Any]]:
     """Resumable conversations for this directory, newest first, capped at ``limit``.
 
@@ -979,6 +1009,21 @@ def list_sessions(
         f = file.path
         if f.name in children:
             continue  # a later session resumed this one and contains all of it
+        if archived is not None and data["archived"] != archived:
+            continue
+        preview = _preview(data["all_messages"])
+        if (
+            search
+            and search.casefold()
+            not in (
+                data["label"]
+                + "\n"
+                + first_user_prompt(data["all_messages"], max_len=10000)
+                + "\n"
+                + f.stem
+            ).casefold()
+        ):
+            continue
         out.append(
             {
                 "path": str(f),
@@ -992,7 +1037,8 @@ def list_sessions(
                 # Sized and labelled from the full text: a compaction shrinks the
                 # live context, not the conversation — and the preview is the
                 # OPENING prompt, which a checkpoint's kept window no longer holds.
-                "preview": _preview(data["all_messages"]),
+                "preview": preview,
+                "archived": data["archived"],
                 # A name the user gave this session (/rename). Shown instead of the
                 # first-prompt preview, which is why it survives a resume.
                 "label": data.get("label", ""),
@@ -1021,7 +1067,9 @@ def delete_session(
     # Serialize pickers: deleting a sibling can change which ancestors belong
     # to the other row. It then needs a new confirmation for the larger set.
     with file_lock(sessions_dir(cwd, profile).parent / ".delete.lock"):
-        rows = list_sessions(cwd, profile, limit=None, include_delete_plan=True)
+        rows = list_sessions(
+            cwd, profile, limit=None, include_delete_plan=True, archived=None
+        )
         if not any(row["delete_files"] == history for row in rows):
             raise ValueError("The session list changed. Select the conversation again.")
         # If an unlink fails partway, the self-contained tip is still resumable
@@ -1032,6 +1080,46 @@ def delete_session(
                     "The transcript changed. Select the conversation again."
                 )
             file.path.unlink()
+
+
+def archive_session(history, archived: bool, *, cwd=None, profile=None):
+    """Record a reversible picker change after rechecking the selected lineage."""
+    with file_lock(sessions_dir(cwd, profile).parent / ".delete.lock"):
+        rows = list_sessions(
+            cwd, profile, limit=None, include_delete_plan=True, archived=None
+        )
+        if not any(row["delete_files"] == history for row in rows):
+            raise ValueError("The conversation changed. Select it again.")
+        with os.fdopen(
+            os.open(history[0].path, os.O_APPEND | os.O_WRONLY), "a"
+        ) as stream:
+            stream.write(json.dumps({"t": "archive", "archived": archived}) + "\n")
+
+
+def session_lease(path, *, probe=False):
+    """An advisory lock indicates a live attached writer. The OS releases it on exit."""
+    if not path:
+        return None
+    try:
+        import fcntl
+
+        stream = open(path, "rb")
+        try:
+            fcntl.flock(
+                stream, (fcntl.LOCK_EX if probe else fcntl.LOCK_SH) | fcntl.LOCK_NB
+            )
+        except BlockingIOError:
+            stream.close()
+            return True if probe else None
+        except BaseException:
+            stream.close()
+            raise
+        if probe:
+            stream.close()
+            return False
+        return stream
+    except (ImportError, OSError):
+        return None
 
 
 def latest_session(cwd=None, profile: str = None) -> Optional[Dict[str, Any]]:

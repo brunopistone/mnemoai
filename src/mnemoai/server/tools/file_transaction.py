@@ -21,13 +21,20 @@ _baseline = ContextVar("file_mutation_baseline", default=None)
 def _version(path):
     try:
         info = os.stat(path)
-        return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+        return (
+            info.st_dev,
+            info.st_ino,
+            info.st_size,
+            info.st_mtime_ns,
+            info.st_ctime_ns,
+        )
     except FileNotFoundError:
         return None
 
 
 def serialized_mutation(path_parameter, resolve=normalize_path):
     """Hold one canonical-path lock across the gate, read, transform and write."""
+
     def decorate(fn):
         signature = inspect.signature(fn)
 
@@ -47,15 +54,21 @@ def serialized_mutation(path_parameter, resolve=normalize_path):
                     return fn(*bound.args, **bound.kwargs)
                 finally:
                     _baseline.reset(token)
+
         return mutate
+
     return decorate
 
 
-def write_bytes(path, data):
+def write_bytes(path, data, *, checkpoint=True):
     """Encode upstream, stage bytes beside the target, then publish atomically."""
     target = os.path.realpath(path)  # follow symlinks, never replace the link itself
+    from mnemoai.server import tool_state
+
+    checkpoints = getattr(tool_state.current(), "checkpoints", None)
     expected = _baseline.get()
     before = _version(target)
+    entry = checkpoints.prepare(target, data) if checkpoint and checkpoints else None
     if expected is not None and expected != (target, before):
         raise OSError("File changed during this edit; read it again before retrying.")
     info = os.stat(target) if before is not None else None
@@ -80,8 +93,21 @@ def write_bytes(path, data):
                 os.fchmod(stream.fileno(), stat.S_IMODE(info.st_mode))
                 os.utime(temporary, None)  # a real edit gets a fresh mtime
         if _version(target) != before:
-            raise OSError("File changed during this edit; read it again before retrying.")
-        os.replace(temporary, target)
+            raise OSError(
+                "File changed during this edit; read it again before retrying."
+            )
+        if entry is not None:
+            # Preserve the inverse before publication so a checkpoint I/O
+            # failure cannot turn a successful file edit into a reported error.
+            checkpoints.record(entry)
+        try:
+            if _version(target) != before:
+                raise OSError("File changed while checkpointing; read it again.")
+            os.replace(temporary, target)
+        except BaseException:
+            if entry is not None:
+                checkpoints.discard(entry)
+            raise
     finally:
         if os.path.exists(temporary):
             os.unlink(temporary)
