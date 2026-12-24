@@ -427,7 +427,6 @@ def test_reasoning_sink_fed_live_then_stopped():
     import contextlib
     import io
 
-
     a = _AgentStreamHarness.make(retries=0)
     a.verbose = True
     a.styled_turn_view = True
@@ -462,12 +461,8 @@ def test_reasoning_sink_fed_live_then_stopped():
     assert sink.render(0) == ""
 
 
-@pytest.mark.parametrize(
-    "block_content", [False, True], ids=["reasoning-field", "content-blocks"]
-)
-def test_interleaved_reasoning_commits_before_the_complete_answer(
-    capsys, block_content
-):
+@pytest.mark.parametrize("protocol", ["ollama", "thinking", "bedrock", "responses"])
+def test_interleaved_reasoning_is_saved_after_answer_commit(capsys, protocol):
     from langchain_core.messages import AIMessageChunk
 
     from mnemoai.client.agent.response_parsing import extract_content
@@ -479,16 +474,31 @@ def test_interleaved_reasoning_commits_before_the_complete_answer(
     agent._extract_content = extract_content
 
     def delta(visible="", reasoning=""):
-        if block_content:
-            blocks = []
-            if visible:
-                blocks.append({"type": "text", "text": visible})
-            if reasoning:
-                blocks.append({"type": "thinking", "thinking": reasoning})
-            return AIMessageChunk(content=blocks)
-        return AIMessageChunk(
-            content=visible, additional_kwargs={"reasoning_content": reasoning}
+        if protocol == "ollama":
+            return AIMessageChunk(
+                content=visible, additional_kwargs={"reasoning_content": reasoning}
+            )
+        blocks: list[str | dict] = (
+            [{"type": "text", "text": visible}] if visible else []
         )
+        if reasoning:
+            if protocol == "thinking":
+                blocks.append({"type": "thinking", "thinking": reasoning})
+            elif protocol == "bedrock":
+                blocks.append(
+                    {
+                        "type": "reasoning_content",
+                        "reasoning_content": {"text": reasoning},
+                    }
+                )
+            else:
+                blocks.append(
+                    {
+                        "type": "reasoning",
+                        "summary": [{"type": "summary_text", "text": reasoning}],
+                    }
+                )
+        return AIMessageChunk(content=blocks)
 
     class Model:
         def stream(self, messages, config=None):
@@ -497,21 +507,19 @@ def test_interleaved_reasoning_commits_before_the_complete_answer(
             live = sink.render(0)
             assert live.index("phase one.") < live.index("●") < live.index("─")
             yield delta("first paragraph\n\n")
-            live = sink.render(0)
+            first = capsys.readouterr().out
             assert (
-                live.index("Thought for")
-                < live.index("phase one.")
-                < live.index("first paragraph")
+                first.index("Thought for")
+                < first.index("phase one.")
+                < first.index("●")
             )
+            assert first.index("●") < first.index("─") < first.index("first paragraph")
+            assert sink.render(0) == ""
             yield delta("last paragraph", "phase two. ")
             yield delta(reasoning="phase three.")
             live = sink.render(0)
-            assert live.index("phase one. phase two. phase three.") < live.index("●")
-            assert (
-                live.index("●")
-                < live.index("first paragraph")
-                < live.index("last paragraph")
-            )
+            assert "last paragraph" in live and "first paragraph" not in live
+            assert "phase" not in live and "●" not in live
 
     response, _ = agent._stream_response([], {}, model=Model(), mark_answer=True)
     assert (
@@ -519,9 +527,23 @@ def test_interleaved_reasoning_commits_before_the_complete_answer(
         == "---\nfirst paragraph\n\nlast paragraph"
     )
     output = capsys.readouterr().out
-    assert output.count("Thought for") == output.count("●") == 1
-    assert output.index("phase one. phase two. phase three.") < output.index("●")
-    assert output.count("first paragraph") == output.count("last paragraph") == 1
+    assert output.count("last paragraph") == 1
+    assert (
+        "phase" not in output and "first paragraph" not in output and "●" not in output
+    )
+    # Replay uses the full provider message, including reasoning received after commit.
+    from mnemoai.client.agent.message_codec import (
+        convert_langchain_messages_to_strands,
+        convert_strands_messages_to_langchain,
+    )
+
+    stored = convert_langchain_messages_to_strands([response])
+    restored = convert_strands_messages_to_langchain(stored)[0]
+    assert (
+        restored.additional_kwargs["reasoning_content"]
+        == "phase one. phase two. phase three."
+    )
+    assert restored.content == "---\nfirst paragraph\n\nlast paragraph"
     assert sink.render(0) == ""
 
 
@@ -546,6 +568,28 @@ def test_abandoned_preview_does_not_leak_into_next_answer(capsys, interrupted):
     output = capsys.readouterr().out
     assert "abandoned" not in output
     assert output.count("replacement") == output.count("●") == 1
+
+
+def test_interrupted_committed_lines_are_identified_before_the_next_attempt(capsys):
+    agent = _AgentStreamHarness.make(retries=0)
+    agent.verbose = agent.styled_turn_view = True
+    agent.reasoning_sink = ReasoningStatus()
+
+    class Broken:
+        def stream(self, messages, config=None):
+            yield _Chunk(content="Completed line\nunfinished tail")
+            raise ValueError("lost stream")
+
+    with pytest.raises(ValueError, match="lost stream"):
+        agent._stream_once(Broken(), [], {}, mark_answer=True)
+    agent._stream_once(_SeqModel(["Fresh answer"]), [], {}, mark_answer=True)
+    output = capsys.readouterr().out
+    assert (
+        output.index("Completed line")
+        < output.index("partial answer interrupted")
+        < output.index("Fresh answer")
+    )
+    assert "unfinished tail" not in output
 
 
 # --- Worker-loop (orchestrator) empty-turn salvage ---------------------------
@@ -673,7 +717,9 @@ def test_worker_salvage_falls_back_to_in_place_disable_when_untwinnable():
     # A model that can't be copied must still get reasoning disabled the old way.
     a = _salvage_agent()
     disabled = []
-    a._disable_reasoning = lambda model=None: disabled.append(True) or {"reasoning": True}
+    a._disable_reasoning = lambda model=None: disabled.append(True) or {
+        "reasoning": True
+    }
     restored = []
     a._restore_reasoning = lambda saved, model=None: restored.append(saved)
     a._stream_response = lambda *args, **kw: (AIMessage(content="RECOVERED"), False)

@@ -9,9 +9,12 @@ from 1.0.0 on, breaking changes to the public surface (config keys, the
 
 ## [Unreleased]
 
+## [1.36.2] — 2026-12-24
+
 ### Fixed
 
 - GitHub Actions automatically retries the macOS installer up to twice when GitHub cannot assign a hosted runner. The existing macOS install and update checks run on each acquired runner.
+- Long answers append to terminal scrollback during generation. Completed lines remain available to scroll back to, and the unfinished line updates above the input. Reasoning received after the first answer lines were printed is preserved in the saved conversation.
 
 ## [1.36.1] — 2026-12-24
 
@@ -5721,7 +5724,8 @@ all]`), the full command/plan echoes to scrollback above it just once, and the
   memory, ACE playbook, user-profile learning, RAG, web search/crawl, vision,
   and a `prompt_toolkit` chat UI with `/config` / `/model` configurators.
 
-[Unreleased]: https://github.com/brunopistone/mnemoai/compare/v1.36.1...HEAD
+[Unreleased]: https://github.com/brunopistone/mnemoai/compare/v1.36.2...HEAD
+[1.36.2]: https://github.com/brunopistone/mnemoai/compare/v1.36.1...v1.36.2
 [1.36.1]: https://github.com/brunopistone/mnemoai/compare/v1.36.0...v1.36.1
 [1.36.0]: https://github.com/brunopistone/mnemoai/compare/v1.35.0...v1.36.0
 [1.35.0]: https://github.com/brunopistone/mnemoai/compare/v1.34.0...v1.35.0

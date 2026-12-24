@@ -2939,15 +2939,15 @@ class LangGraphAgent:
         styled = getattr(self, "styled_turn_view", False)
         sink = getattr(self, "reasoning_sink", None) if styled else None
         answer_prefix = self._answer_prefix() if mark_answer else ""
-        # Providers may interleave answer and reasoning deltas in either order.
-        # Scrollback is append-only. Preview the answer in the mutable pinned
-        # region while the reasoning channel is open, then commit it once.
+        # The pinned UI appends complete lines. Providers can still send reasoning
+        # after that point; the aggregated response retains those deltas for replay.
         show_reasoning = self.verbose and print_reasoning
         pending_answer: List[str] = []
         reasoning_buf: List[str] = []
         reasoning_started = None
         reasoning_seconds = 0.0
         formatter = None
+        printed_partial = False
 
         def write_answer(text):
             nonlocal formatter
@@ -3018,32 +3018,32 @@ class LangGraphAgent:
                             reasoning_started = None
                         if sink is None:
                             pending_answer.append(chunk_content)
-                    else:
+                    elif sink is None:
                         write_answer(chunk_content)
 
-                if (
-                    sink is not None
-                    and show_reasoning
-                    and (chunk_content or reasoning_content)
-                ):
-                    sink.update(
-                        reasoning_content,
+                if sink is not None and (chunk_content or (show_reasoning and reasoning_content)):
+                    ready = sink.update(
+                        reasoning_content if show_reasoning else "",
                         chunk_content,
                         started=reasoning_started,
                         seconds=reasoning_seconds,
                         prefix=answer_prefix,
                     )
+                    if ready:
+                        sys.stdout.write(ready)
+                        sys.stdout.flush()
+                        printed_partial = True
                 response = chunk if response is None else response + chunk
 
-            if sink is not None and show_reasoning:
+            if sink is not None:
                 transcript, answered = sink.final_output(time.monotonic())
                 if transcript:
-                    # patch_stdout queues newline-terminated writes. Hand off the
-                    # complete turn before finally retires the live projection.
+                    # patch_stdout commits the final partial line on a newline.
                     sys.stdout.write(transcript + "\n")
                     sys.stdout.flush()
                 if answered:
                     self._answer_displayed = True
+                printed_partial = False
                 return response, had_reasoning and not answered
             if reasoning_buf:
                 if reasoning_started is not None:
@@ -3089,15 +3089,16 @@ class LangGraphAgent:
             # streaming connection with abortable backoff. We deliberately do NOT
             # fall back to a blocking `active_model.invoke()` here: that call can't
             # be cancelled (Esc/Ctrl+C can't preempt a C-level request), so it
-            # wedged the turn on exactly the errors seen in the field; retrying the
-            # STREAM keeps the turn interruptible and idle-timeout-protected. Any
-            # partial output is discarded — a mid-stream failure can't be resumed
-            # and partial reasoning would be invalid anyway.
+            # wedged the turn on exactly the errors seen in the field. A retry
+            # starts a fresh response. The pinned UI keeps any committed lines
+            # marked as partial and discards the unfinished tail.
             raise
         finally:
             # Never leave a lingering transient block (cancel / error / no flush).
             if sink is not None:
                 sink.stop()
+            if printed_partial:
+                print("\033[90m· partial answer interrupted\033[0m", flush=True)
 
         return response, had_reasoning
 

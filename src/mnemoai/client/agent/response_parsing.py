@@ -39,6 +39,18 @@ def reasoning_summary_text(block: dict) -> str:
     )
 
 
+def block_reasoning_text(block: dict) -> str | None:
+    """Return provider-supplied reasoning or summary text; None identifies other blocks."""
+    kind = block.get("type")
+    if kind == "thinking":
+        return block.get("thinking", "")
+    if kind == "reasoning_content":
+        return reasoning_content_text(block)
+    if kind == "reasoning":
+        return reasoning_summary_text(block)
+    return None
+
+
 def extract_thinking(response) -> Optional[str]:
     """Extract thinking/reasoning from a response, or None.
 
@@ -54,19 +66,11 @@ def extract_thinking(response) -> Optional[str]:
     # 2. Content blocks: Bedrock {"type":"thinking"} and OpenAI Responses
     #    {"type":"reasoning","summary":[…]}.
     if isinstance(response.content, list):
-        parts = []
-        for block in response.content:
-            if not isinstance(block, dict):
-                continue
-            if block.get("type") == "thinking":
-                parts.append(block.get("thinking", ""))
-            elif block.get("type") == "reasoning_content":
-                parts.append(reasoning_content_text(block))
-            elif block.get("type") == "reasoning":
-                parts.append(reasoning_summary_text(block))
-        parts = [p for p in parts if p]
-        if parts:
-            return "".join(parts)
+        text = "".join(
+            block_reasoning_text(block) or "" for block in response.content if isinstance(block, dict)
+        )
+        if text:
+            return text
 
     # 3. <think>/<thinking> tags in string content (Ollama raw).
     if isinstance(response.content, str):
@@ -126,12 +130,9 @@ def extract_content(chunk) -> tuple[str, str]:
         for block in raw_content:
             if isinstance(block, dict):
                 block_type = block.get("type", "")
-                if block_type == "thinking":
-                    reasoning_content += block.get("thinking", "")
-                elif block_type == "reasoning_content":
-                    reasoning_content += reasoning_content_text(block)
-                elif block_type == "reasoning":
-                    reasoning_content += reasoning_summary_text(block)
+                thought = block_reasoning_text(block)
+                if thought is not None:
+                    reasoning_content += thought
                 elif block_type == "text":
                     chunk_content += block.get("text", "")
                 elif "text" in block:
