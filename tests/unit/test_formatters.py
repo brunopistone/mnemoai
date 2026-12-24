@@ -1,6 +1,5 @@
 """Unit tests for URL and code formatters (utils/formatting/)."""
 
-
 from unittest.mock import Mock
 
 import pytest
@@ -61,9 +60,7 @@ class TestHighlightUrls:
 
 
 class TestMakeUrlsClickable:
-    def test_falls_back_to_highlight_without_hyperlink_support(
-        self, no_hyperlink_term
-    ):
+    def test_falls_back_to_highlight_without_hyperlink_support(self, no_hyperlink_term):
         out = make_urls_clickable("visit https://example.com")
         # Fallback path uses color codes, not OSC8 hyperlinks.
         assert "\033[36;4m" in out
@@ -323,7 +320,6 @@ class TestMarkdownRendering:
         assert "\033[1;36m" in out  # inline code styled
         assert "`explore`" not in self._plain(out)  # no raw backticks
 
-
     def test_partial_list_marker_does_not_drop_the_rest_of_an_open_list(self):
         text = (
             "### Dense\n\n*   **Pro:**\n    *   First advantage\n"
@@ -333,7 +329,9 @@ class TestMarkdownRendering:
         )
         expected = CodeFormatter.render_to_string(text)
         for width in (1, 2, 3, 4, 9, 21):
-            rendered = self._render(*(text[i:i + width] for i in range(0, len(text), width)))
+            rendered = self._render(
+                *(text[i : i + width] for i in range(0, len(text), width))
+            )
             assert rendered == expected
             for label in ("First drawback", "Another drawback", "Second drawback"):
                 assert rendered.count(label) == 1
@@ -343,8 +341,60 @@ class TestMarkdownRendering:
         formatter.process_chunk("---\n\n### Heading\n")
         formatter.flush()
         assert self._plain(capsys.readouterr().out).splitlines()[:3] == [
-            "● ────────────────────", "", "Heading"
+            "● ────────────────────",
+            "",
+            "Heading",
         ]
+
+    def test_completed_code_lines_are_available_before_the_closing_fence(self, capsys):
+        source = "```python\n  x = 1  \n\n  print(x)\n```\nAfter"
+        formatter = CodeFormatter(prefix="● ", stream_lines=True)
+        formatter.process_chunk("```python\n  x = 1  \n")
+        first = capsys.readouterr().out
+        assert self._plain(first) == "●   x = 1  \n"
+        formatter.process_chunk("\n  print(x)\n")
+        second = capsys.readouterr().out
+        assert self._plain(second) == "\n  print(x)\n"
+        formatter.process_chunk("```\nAfter")
+        assert formatter.preview() == "After"
+        formatter.flush()
+        assert (
+            first + second + capsys.readouterr().out
+            == CodeFormatter.render_to_string(source, prefix="● ")
+        )
+
+    @pytest.mark.parametrize("opening", ["Beginning", "* **Beginning**"])
+    def test_long_prose_enters_history_without_waiting_for_a_newline(
+        self, capsys, monkeypatch, opening
+    ):
+        import os
+
+        monkeypatch.setattr(
+            "shutil.get_terminal_size", lambda: os.terminal_size((40, 10))
+        )
+        formatter = CodeFormatter(prefix="● ", stream_lines=True)
+        source = opening + " " + "ordinary prose " * 35 + "end"
+        for word in source.split(" ")[:-1]:
+            formatter.process_chunk(word + " ")
+        history = capsys.readouterr().out
+        assert "Beginning" in history and history.count("\n") > 1
+        formatter.process_chunk("end")
+        assert "Beginning" not in formatter.preview() and "end" in formatter.preview()
+        formatter.flush()
+        assert (
+            self._plain(history + capsys.readouterr().out).split()
+            == self._plain(CodeFormatter.render_to_string(source, prefix="● ")).split()
+        )
+
+    def test_reference_definition_is_not_committed_as_prose(self, capsys):
+        formatter = CodeFormatter(prefix="● ", stream_lines=True)
+        source = "[guide]:\n  https://example.org\n\nAnswer."
+        for line in source.splitlines(keepends=True):
+            formatter.process_chunk(line)
+        formatter.flush()
+        assert capsys.readouterr().out == CodeFormatter.render_to_string(
+            source, prefix="● "
+        )
 
 
 class TestParserFailureFallback:

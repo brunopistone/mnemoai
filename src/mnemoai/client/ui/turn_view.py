@@ -8,7 +8,7 @@ import difflib
 import re
 import threading
 import time
-from functools import lru_cache
+from functools import partial
 from io import StringIO
 
 from mnemoai.utils.formatting.code_formatter import CodeFormatter
@@ -103,12 +103,10 @@ def render_live_reasoning(reasoning: str, seconds: float) -> str:
 
 
 class ReasoningStatus:
-    """One live turn, with the reasoning above the growing answer on every redraw."""
+    """Stream completed answer lines to scrollback and preview the unfinished tail."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
-        # The UI redraws on a timer, even when the provider hasn't sent a token.
-        self._render_answer = lru_cache(maxsize=1)(CodeFormatter.render_to_string)
         self.stop()
 
     def update(
@@ -119,62 +117,113 @@ class ReasoningStatus:
         started: float | None,
         seconds: float,
         prefix: str,
-    ) -> None:
-        """Publish both deltas together, using the stream's reasoning clock."""
+    ) -> str:
+        """Return the next append-only write. The worker retains all deltas in the message."""
         with self._lock:
-            if reasoning:
+            if reasoning and not self._committed:
                 self._reasoning.write(reasoning)
-            if answer:
-                self._answer.write(answer)
-            self._started = started
-            self._seconds = seconds
-            self._prefix = prefix
+            self._started, self._seconds = started, seconds
+            if not answer:
+                return ""
+            self._preview = None
+            if self._formatter is None:
+                self._prefix = prefix
+                self._leading += answer
+                # Some providers send a Markdown separator before their reasoning.
+                # Keep a decoration-only preamble editable until actual text arrives.
+                if not self._leading.strip() or (
+                    not self._leading.strip(" \t\r\n*_-")
+                    and "\n" not in self._leading.strip()
+                ):
+                    return ""
+                self._start_answer()
+            else:
+                self._formatter.process_chunk(answer)
+            return self._take_output(seconds)
+
+    def _start_answer(self) -> None:
+        self._formatter = CodeFormatter(
+            out=partial(print, file=self._output),
+            own_parser=True,
+            prefix=self._prefix,
+            stream_lines=True,
+        )
+        text = (
+            self._leading.lstrip("\n")
+            if self._reasoning.getvalue().strip()
+            else self._leading
+        )
+        self._leading = ""
+        self._formatter.process_chunk(text)
+
+    def _take_output(self, seconds: float) -> str:
+        text = self._output.getvalue()
+        if not text or (not self._committed and not text.strip()):
+            return ""
+        self._output.seek(0)
+        self._output.truncate()
+        if not self._committed:
+            thought = render_reasoning_block(self._reasoning.getvalue(), seconds)
+            if thought:
+                text = thought + "\n\n" + text
+            self._committed = True
+        return text
 
     def stop(self) -> None:
         with self._lock:
             self._reasoning = StringIO()
-            self._answer = StringIO()
+            self._output = StringIO()
+            self._formatter: CodeFormatter | None = None
+            self._leading = ""
+            self._prefix = ""
+            self._preview: str | None = None
+            self._committed = False
             self._started = None
             self._seconds = 0.0
-            self._prefix = ""
-            self._render_answer.cache_clear()
 
     def render(self, now: float) -> str:
-        """The live block to show now, or "" when idle/empty."""
         return "\n\n".join(filter(None, self.live_blocks(now)))
 
     def live_blocks(self, now: float) -> tuple[str, str]:
-        """Reasoning and answer share one snapshot even if a delta contains both."""
-        return self._snapshot(now, finished=False)
+        """Only text which has yet to enter native scrollback belongs in the pinned pane."""
+        with self._lock:
+            thought = ""
+            if not self._committed:
+                reasoning = self._reasoning.getvalue()
+                if self._started is None:
+                    thought = render_reasoning_block(reasoning, self._seconds)
+                else:
+                    thought = render_live_reasoning(
+                        reasoning, self._seconds + now - self._started
+                    )
+            if self._preview is None:
+                if self._formatter is not None:
+                    self._preview = self._output.getvalue() + self._formatter.preview()
+                elif self._leading.strip():
+                    body = CodeFormatter.render_to_string(
+                        self._leading, prefix=self._prefix
+                    )
+                    self._preview = body.removesuffix(_RESET).removesuffix("\n")
+                else:
+                    self._preview = ""
+            return thought, self._preview
 
     def final_output(self, now: float) -> tuple[str, bool]:
-        """Return the scrollback text and whether the stream had a visible answer."""
-        thought, answer = self._snapshot(now, finished=True)
-        return "\n\n".join(filter(None, (thought, answer))), bool(answer)
-
-    def _snapshot(self, now: float, *, finished: bool) -> tuple[str, str]:
+        """Flush only the remainder, including a final line without a newline."""
         with self._lock:
-            reasoning = self._reasoning.getvalue()
-            answer = self._answer.getvalue()
-            started, seconds, prefix = self._started, self._seconds, self._prefix
-        if started is not None:
-            seconds += now - started
-        renderer = (
-            render_reasoning_block
-            if finished or started is None
-            else render_live_reasoning
-        )
-        thought = renderer(reasoning, seconds)
-        if not answer.strip():
-            return thought, ""
-        if thought:
-            answer = answer.lstrip("\n")
-        # flush() terminates the final line and resets stdout's color. The pinned
-        # window supplies its own line boundary.
-        body = self._render_answer(answer, prefix=prefix)
-        if not finished:
-            body = body.removesuffix(_RESET).removesuffix("\n")
-        return thought, body
+            seconds = self._seconds
+            if self._started is not None:
+                seconds += now - self._started
+            if self._formatter is None:
+                if not self._leading.strip():
+                    return (
+                        render_reasoning_block(self._reasoning.getvalue(), seconds),
+                        False,
+                    )
+                self._start_answer()
+            assert self._formatter is not None
+            self._formatter.flush()
+            return self._take_output(seconds), True
 
 
 def _wrap(text: str, width: int) -> list:

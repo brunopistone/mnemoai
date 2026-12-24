@@ -550,24 +550,31 @@ class TestReasoningStatus:
         assert "draft" not in out
         assert "2s" in out
 
-    def test_thought_stays_above_every_line_of_formatted_answer(self):
+    def test_completed_lines_leave_the_preview_and_append_to_scrollback(self):
         s = ReasoningStatus()
         s.update("checked the result", "", started=0.0, seconds=0, prefix="● ")
-        s.update("", "### **Comparison**\n", started=None, seconds=2, prefix="● ")
+        history = s.update(
+            "", "### **Comparison**\n", started=None, seconds=2, prefix="● "
+        )
+        assert (
+            history.index("Thought for 2s")
+            < history.index("checked the result")
+            < history.index("●")
+        )
+        assert "Comparison" in history and "###" not in history
         for i in range(20):
-            s.update(
+            text = s.update(
                 "", f"* **row {i}** {'x' * 90}\n", started=None, seconds=2, prefix="● "
             )
-            live = s.render(now=60.0)
-            assert live.count("●") == 1
-            assert (
-                live.index("Thought for 2s")
-                < live.index("checked the result")
-                < live.index("●")
-            )
-            assert "Responding" not in live and "###" not in live and "**" not in live
-            assert "Comparison" in live and "• " in live
-            assert all(f"row {j}\x1b" in live for j in range(i + 1))
+            assert len(text.splitlines()) == 1 and "• " in text and "**" not in text
+            history += text
+            assert s.live_blocks(now=60) == ("", "")
+        assert history.count("●") == 1
+        assert all(history.count(f"row {i}\x1b") == 1 for i in range(20))
+        assert s.update("", "last", started=None, seconds=2, prefix="● ") == ""
+        assert s.live_blocks(now=61) == ("", "last")
+        final, answered = s.final_output(62)
+        assert answered and "last" in final and "row" not in final and "●" not in final
 
 
 # Duck-typed message stubs: render_conversation reads by class NAME + attributes

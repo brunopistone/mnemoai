@@ -1,23 +1,21 @@
 """Streamed terminal rendering of Markdown + code, using a real parser.
 
-Robustness is architectural, not hand-rolled: instead of a ``split("```")``
-state machine fed streaming deltas (which desyncs on adjacent fences, a bare
-language label, half-finished spans, etc.), this **buffers the full response and
-re-tokenizes it with a real Markdown parser** (``markdown-it-py``) as it streams.
-
-Streaming model: keep a "stable prefix" of the text whose top-level blocks are
-complete. When a source line finishes, re-parse the completed lines, render any newly-completed
-blocks exactly once, and hold back the trailing (still-growing) block — it gets
-re-parsed cleanly on the next chunk. Because the parser always re-reads the whole
-tail, an unterminated code fence or an open ``**bold`` simply resolves on the
-next delta; there is no fence bookkeeping to get out of sync. Fenced code becomes
-a single token whose language is consumed by the parser, so a language label can
-never leak as visible text.
+MarkdownIt parses complete source lines as they arrive. The block-buffered
+formatter waits for a successor before committing the last block. The pinned
+terminal also commits completed lines within an open list, paragraph or code
+fence and previews the unfinished tail. Both paths flush the remaining source
+at end of stream.
 
 Fenced code blocks are syntax-highlighted with Pygments; everything else is
 rendered with a small token→ANSI pass (headers, lists, blockquotes, rules,
 **bold**, *italic*, inline ``code``, links). No ``rich`` dependency.
 """
+
+import re
+import shutil
+from copy import copy
+from functools import partial
+from io import StringIO
 
 from markdown_it import MarkdownIt
 from pygments import highlight
@@ -41,22 +39,35 @@ class CodeFormatter:
     # for "approximately", so leave it literal). block+inline tokens, no HTML.
     _md = MarkdownIt("commonmark").enable("table")
 
-    def __init__(self, out=None, own_parser: bool = False, *, prefix: str = "") -> None:
+    def __init__(
+        self,
+        out=None,
+        own_parser: bool = False,
+        *,
+        prefix: str = "",
+        stream_lines: bool = False,
+    ) -> None:
         """Initialize the formatter.
 
         ``out`` is the sink (defaults to the builtin ``print``, i.e. live stdout
         streaming). ``prefix`` decorates the first rendered line. ``own_parser``
-        selects a separate Markdown parser. :meth:`render_to_string` uses a
+        selects a separate Markdown parser. ``stream_lines`` commits complete
+        lines inside a growing block and leaves the incomplete line for preview.
+        :meth:`render_to_string` uses a
         private sink and parser so UI-thread replay can run during a live turn.
         """
         self._sink = out if out is not None else print
         self._prefix = prefix
+        self._stream_lines = stream_lines
+        # A growing code block is highlighted with its full lexical context.
+        # Only newly rendered lines of that block should reach scrollback.
+        self._code_progress: tuple[int, int] | None = None
         self._md_inst = (
             MarkdownIt("commonmark").enable("table") if own_parser else self._md
         )
         # Full accumulated response text.
         self._buffer = ""
-        # The first source line whose block has yet to be committed.
+        # The first source line that has yet to be committed.
         self._rendered_lines = 0
         # Back-compat flag some callers/tests read: is the tail an open fence?
         self._in_code_block = False
@@ -76,8 +87,42 @@ class CodeFormatter:
         if not data:
             return
         self._buffer += data
-        if "\n" in data:
+        wrapped = (
+            self._stream_lines and not data.endswith("\n") and self._wrap_long_prose()
+        )
+        if "\n" in data or wrapped:
             self._render_pending(final=False)
+
+    def _wrap_long_prose(self) -> bool:
+        """Give an oversized unfinished paragraph a display-only break between words."""
+        columns, rows = shutil.get_terminal_size()
+        start = self._buffer.rfind("\n") + 1
+        if len(self._buffer) - start <= columns * max(1, (rows - 6) // 2):
+            return False
+        line = self._buffer[start:]
+        cut = line.rfind(" ", 0, max(0, len(line) - columns))
+        if cut <= 0 or not line[cut + 1].isalpha():
+            return False
+        # A display break must preserve inline formatting, including a span
+        # that has yet to close. History, /copy and /export use the raw message.
+        before = self._render_line(line[:cut])
+        plain_before = re.sub(r"\x1b\[[0-9;]*m", "", before)
+        if any(c in plain_before for c in "`*[]<>|\\"):
+            return False
+        if self._render_line(line) != before + " " + self._render_line(line[cut + 1 :]):
+            return False
+        try:
+            tokens = self._md_inst.parse(self._buffer)
+        except Exception:
+            return False
+        # A list item's inline prose can wrap too. Fenced and indented code
+        # have separate tokens and must keep their original line boundaries.
+        tail = next((t for t in reversed(tokens) if t.map), None)
+        if tail is None or tail.type != "inline":
+            return False
+        at = start + cut
+        self._buffer = self._buffer[:at] + "\n" + self._buffer[at + 1 :]
+        return True
 
     def flush(self) -> None:
         """Render everything still buffered at end-of-stream, then reset color.
@@ -88,6 +133,16 @@ class CodeFormatter:
         """
         self._render_pending(final=True)
         self._out(self._RESET, end="", flush=True)
+
+    def preview(self) -> str:
+        """Render the unfinished line without advancing the stream."""
+        if not self._buffer:
+            return ""
+        out = StringIO()
+        preview = copy(self)
+        preview._sink = partial(print, file=out)
+        preview._render_pending(final=True)
+        return out.getvalue().removesuffix("\n")
 
     @classmethod
     def render_to_string(cls, text: str, *, prefix: str = "") -> str:
@@ -116,15 +171,7 @@ class CodeFormatter:
     # --- core: re-parse the buffer, render newly-finalized blocks ------------
 
     def _render_pending(self, final: bool) -> None:
-        """Render top-level blocks that are complete (or, on ``final``, all).
-
-        Re-tokenizes the WHOLE buffer every call (the parser handles unterminated
-        fences / half-finished spans by re-reading them each time — no state
-        machine to desync). Renders each top-level token whose block starts at a
-        line ``>= self._rendered_lines``. While streaming, the LAST top-level
-        block is held back (it may still be growing) and re-rendered next chunk;
-        on ``final`` it's rendered too.
-        """
+        """Render newly completed source, resuming inside a block in line-streaming mode."""
         # An incomplete line can temporarily be a *different* top-level block.
         # For example, "*   **" is a rule until the rest of "**Cons:**" arrives
         # and joins it to the preceding list. Only a complete line can establish
@@ -152,8 +199,9 @@ class CodeFormatter:
                 self._rendered_lines = len(lines)
             return
 
-        # The tail token is "unstable" while streaming — don't finalize it.
-        stop = len(tokens) if final else len(tokens) - 1
+        # The block-buffered path holds back the final token. In the pinned UI
+        # we can append the completed source lines of an open block instead.
+        stop = len(tokens) if final or self._stream_lines else len(tokens) - 1
         self._in_code_block = (
             not final
             and tokens[-1].type == "fence"
@@ -165,8 +213,18 @@ class CodeFormatter:
             if tok.map is None:
                 continue
             l0, l1 = tok.map
-            if l0 < self._rendered_lines:
-                continue  # already rendered in a prior chunk
+            if l1 <= self._rendered_lines:
+                continue
+            if (
+                not final
+                and self._stream_lines
+                and idx == len(tokens) - 1
+                and tok.type == "paragraph_open"
+            ):
+                # A link definition may acquire its destination on a later
+                # line and disappear from the rendered Markdown.
+                if re.match(r"^ {0,3}\[(?:[^\]\\]|\\.)*\](?::\s*)?$", lines[l0]):
+                    continue
             # Emit blank lines between this block and the previously rendered one
             # (preserves paragraph spacing) then render the block.
             if l0 > self._rendered_lines:
@@ -189,43 +247,46 @@ class CodeFormatter:
         (heading, paragraph, list, blockquote, rule) is rendered from its SOURCE
         lines through the lightweight line renderer, which handles ``#``/``-``/
         ``>`` prefixes and inline spans."""
-        if tok.type == "fence":
-            self._print_code(tok.info.strip(), tok.content)
-            return
-        if tok.type == "code_block":
-            self._print_code("", tok.content)
+        l0, l1 = tok.map
+        if tok.type in ("fence", "code_block"):
+            rendered = self._highlight_code(tok.info.strip(), tok.content)
+            if self._stream_lines:
+                lines_of_code = rendered.splitlines(keepends=True)
+                previous = self._code_progress
+                skip = previous[1] if previous and previous[0] == l0 else 0
+                self._code_progress = (l0, len(lines_of_code))
+                rendered = "".join(lines_of_code[skip:])
+            if rendered:
+                self._out(rendered, end="", flush=True)
             return
         if tok.type == "hr":
             self._out(f"{self._DIM}────────────────────{self._RESET}", flush=True)
             return
         # Heading / paragraph / list / blockquote / table → render source lines.
-        l0, l1 = tok.map
-        for line in lines[l0:l1]:
+        for line in lines[max(l0, self._rendered_lines) : l1]:
             self._out(self._render_line(line), flush=True)
 
-    def _print_code(self, lang: str, body: str) -> None:
-        """Print a code body syntax-highlighted (language already separated out by
-        the parser, so it's never rendered as text)."""
+    def _highlight_code(self, lang: str, body: str) -> str:
+        """Render a code body with its full lexical context."""
         body = body.rstrip("\n")
         if not body:
-            return
+            return ""
         try:
             lexer = None
             if lang:
                 try:
-                    lexer = get_lexer_by_name(lang, stripall=True)
+                    lexer = get_lexer_by_name(lang, stripnl=False)
                 except Exception:
                     lexer = None
             if lexer is None:
                 try:
-                    lexer = guess_lexer(body)
+                    lexer = guess_lexer(body, stripnl=False)
                 except Exception:
                     lexer = TextLexer()
-            highlighted = highlight(body, lexer, Terminal256Formatter(style="monokai"))
-            self._out(highlighted, end="", flush=True)
+            return highlight(body, lexer, Terminal256Formatter(style="monokai"))
         except Exception:
             # Highlighter failure: plain cyan so the code still shows.
-            self._out(f"\033[36m{body}\033[0m", end="", flush=True)
+            return f"\033[36m{body}\033[0m\n"
 
     # --- Markdown line rendering (block prefix + inline spans) ---------------
 

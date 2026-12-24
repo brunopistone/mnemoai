@@ -22,6 +22,8 @@ from langchain_core.messages import (
     ToolMessage,
 )
 
+from mnemoai.client.agent.response_parsing import block_reasoning_text
+
 # Head of a tool result whose text is itself a serialized ``[{'text': …}]`` block
 # list — matched on the head so a megabyte payload isn't scanned in full.
 _WRAPPED_BLOCKS_RE = re.compile(r"^\[\s*\{\s*['\"]text['\"]\s*:")
@@ -215,9 +217,8 @@ def convert_langchain_messages_to_strands(
                     for block in msg.content:
                         if isinstance(block, dict):
                             block_type = block.get("type", "")
-                            if block_type == "thinking":
-                                # Preserve reasoning as reasoningContent block
-                                thinking_text = block.get("thinking", "")
+                            thinking_text = block_reasoning_text(block)
+                            if thinking_text is not None:
                                 if thinking_text:
                                     content_blocks.append(
                                         {
