@@ -9,8 +9,8 @@ from unittest.mock import Mock
 
 import pytest
 from langchain_core.language_models.chat_models import BaseChatModel
-from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
-from mcp import StdioServerParameters
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
+from mcp.client.stdio import StdioServerParameters
 
 from mnemoai.client.client import LangGraphClient
 from mnemoai.client.mcp_tool_wrapper import MultiMCPClient
@@ -24,7 +24,7 @@ from mnemoai.utils.config import config
 
 
 def trace(calls):
-    messages = [HumanMessage(content="Fix tensor parallel weight storage")]
+    messages: list[BaseMessage] = [HumanMessage(content="Fix tensor parallel weight storage")]
     for i, (name, args, result) in enumerate(calls):
         messages.extend([
             AIMessage(content="", tool_calls=[{"id": str(i), "name": name, "args": args}]),
@@ -155,7 +155,7 @@ def test_client_never_builds_a_learning_model_and_preserves_usage(tmp_path, monk
     client = LangGraphClient.__new__(LangGraphClient)
     client.reflector = Reflector(str(tmp_path))
     client.playbook = PlaybookStore(str(tmp_path))
-    client.agent = SimpleNamespace(messages=[], usage=UsageTracker())
+    client.agent = Mock(spec=["messages", "usage"], messages=[], usage=UsageTracker())
     client._area_model = Mock(side_effect=AssertionError("local learning must not build a model"))
     client._reflection_messages = recovery()
     client._reflection_source = {"session_id": "s1", "turn": 1}
@@ -170,7 +170,7 @@ def test_client_never_builds_a_learning_model_and_preserves_usage(tmp_path, monk
 
 def test_learning_is_default_on_and_explicit_false_prevents_storage(tmp_path, monkeypatch):
     monkeypatch.setenv("MNEMOAI_HOME", str(tmp_path))
-    values = {"MODEL_ID": {"NAME": "fixture", "TYPE": "ollama"}}
+    values: dict = {"MODEL_ID": {"NAME": "fixture", "TYPE": "ollama"}}
     monkeypatch.setattr(config, "get", lambda key, default=None: values.get(key, default))
     enabled = LangGraphClient()
     assert enabled.playbook is not None and enabled.reflector is not None
@@ -179,7 +179,7 @@ def test_learning_is_default_on_and_explicit_false_prevents_storage(tmp_path, mo
     disabled = LangGraphClient()
     assert disabled.playbook is disabled.reflector is None
     enabled._reflection_messages = recovery()
-    enabled.agent = SimpleNamespace(messages=[])
+    enabled.agent = Mock(spec=["messages"], messages=[])
     enabled.reflect_and_learn("test")
     assert enabled.playbook.snapshot() == []
 
@@ -188,7 +188,7 @@ def test_local_failure_is_file_only_and_visible_in_diagnostics(tmp_path, monkeyp
     client = LangGraphClient.__new__(LangGraphClient)
     client.reflector = Reflector()
     client.playbook = PlaybookStore(str(tmp_path))
-    client.agent = SimpleNamespace(messages=[])
+    client.agent = Mock(spec=["messages"], messages=[])
     client._reflection_messages = recovery()
     client.playbook.append_batch = Mock(side_effect=OSError("disk unavailable"))
     client.reflect_and_learn("test")
@@ -218,11 +218,12 @@ def test_task_relevance_beats_generic_legacy_confidence_and_updates_exposure(tmp
 def test_local_refinement_never_uses_an_embedding_provider(tmp_path):
     store = PlaybookStore(str(tmp_path), max_entries=1)
     # Even a legacy embedded caller carrying this obsolete attribute cannot invoke it.
-    store.embeddings = SimpleNamespace(embed=Mock(side_effect=AssertionError("no embeddings")))
+    embed = Mock(side_effect=AssertionError("no embeddings"))
+    setattr(store, "embeddings", SimpleNamespace(embed=embed))
     store.append(PlaybookEntry("first", "first observation", "local"))
     store.append(PlaybookEntry("second", "second observation", "local"))
     assert len([e for e in store.snapshot() if e["status"] == "active"]) == 1
-    store.embeddings.embed.assert_not_called()
+    embed.assert_not_called()
 
 
 def test_real_context_injection_uses_the_current_task(tmp_path, monkeypatch):
@@ -287,9 +288,10 @@ def test_disable_and_reenable_preserve_notes_model_and_conversation(tmp_path, mo
     client._model_scoped_dir = lambda: str(tmp_path)
     client._open_playbook()
     client.system_prompt = "base"
-    client.model = object()
+    client.model = Mock()
     original_model = client.model
-    client.agent = SimpleNamespace(system_prompt="base", messages=[HumanMessage(content="work")])
+    client.agent = Mock(spec=["system_prompt", "messages"], system_prompt="base", messages=[HumanMessage(content="work")])
+    assert client.playbook is not None
     client.playbook.append(PlaybookEntry("work", "keep existing note", "old"))
     path = Path(client.playbook.playbook_file)
     original = path.read_bytes()
@@ -309,8 +311,10 @@ def test_real_mcp_fail_recover_learn_reuse_without_model_or_embedding_calls(tmp_
 
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("MNEMOAI_HOME", str(tmp_path / "home"))
-    monkeypatch.setattr(BaseChatModel, "invoke", Mock(side_effect=AssertionError("no LLM invocation")))
-    monkeypatch.setattr(EmbeddingsController, "embed", Mock(side_effect=AssertionError("no embeddings")))
+    invoke = Mock(side_effect=AssertionError("no LLM invocation"))
+    monkeypatch.setattr(BaseChatModel, "invoke", invoke)
+    embed = Mock(side_effect=AssertionError("no embeddings"))
+    monkeypatch.setattr(EmbeddingsController, "embed", embed)
     source = tmp_path / "weights.py"
     source.write_text("# first\nVALUE = 1\n# second\nVALUE = 1\n")
     env = {**os.environ, "MNEMOAI_CONFIG": "/dev/null",
@@ -336,16 +340,17 @@ def test_real_mcp_fail_recover_learn_reuse_without_model_or_embedding_calls(tmp_
     client = LangGraphClient.__new__(LangGraphClient)
     client._model_scoped_dir = lambda: str(tmp_path / "memory")
     client._open_playbook()
-    client.agent = SimpleNamespace(messages=[], usage=UsageTracker())
+    client.agent = Mock(spec=["messages", "usage"], messages=[], usage=UsageTracker())
     client._area_model = Mock(side_effect=AssertionError("no model construction"))
     client._reflection_messages = trace(events)
     client._reflection_source = {"session_id": "real-tools", "turn": 1}
     client.reflect_and_learn("Update the first weights section")
+    assert client.playbook is not None
     stored = PlaybookStore(client.playbook.persist_path).snapshot()
     assert len(stored) == 1 and len(stored[0]["source_refs"]) == 2
     client._playbook_task = "Update the first weights section"
     assert stored[0]["strategy"] in context_injection.get_playbook_context(client)
     assert client.agent.usage.totals()["calls"] == 0
     client._area_model.assert_not_called()
-    BaseChatModel.invoke.assert_not_called()
-    EmbeddingsController.embed.assert_not_called()
+    invoke.assert_not_called()
+    embed.assert_not_called()

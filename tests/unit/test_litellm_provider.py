@@ -46,10 +46,12 @@ def test_patched_litellm_owns_loaded_modules_and_serves_chat(monkeypatch, sdk_ht
 
     distribution = importlib.metadata.distribution("litellm")
     for name in ("litellm", "litellm.main"):
-        loaded = Path(importlib.import_module(name).__file__).resolve()
+        module_file = importlib.import_module(name).__file__
+        assert module_file is not None and distribution.files is not None
+        loaded = Path(module_file).resolve()
         record = next(
             entry for entry in distribution.files
-            if Path(distribution.locate_file(entry)).resolve() == loaded
+            if Path(str(distribution.locate_file(entry))).resolve() == loaded
         )
         assert record.hash is not None and record.hash.mode == "sha256"
         digest = base64.urlsafe_b64encode(hashlib.sha256(loaded.read_bytes()).digest()).decode().rstrip("=")

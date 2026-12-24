@@ -218,7 +218,7 @@ class TestKeyFnArity:
         got = normalized_bm25_candidates(
             _FakeBM25([1.0, 0.5]), "q", 2, _metas(2), key_fn=key_fn
         )
-        assert sorted(got) == ["id-0", "id-1"]
+        assert set(got) == {"id-0", "id-1"}
         assert sorted(seen) == [0, 1]
 
     def test_one_arg_key_fn_still_works(self):

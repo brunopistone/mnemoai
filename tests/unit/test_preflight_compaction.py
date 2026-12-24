@@ -6,8 +6,15 @@ MAX_CONVERSATION_TOKENS). ``force=True`` (the overflow backstop) skips the check
 Uses a bare client + fake manager so no LLM/event loop is needed.
 """
 
+from typing import cast
+
+from langchain_core.language_models.chat_models import BaseChatModel
+
 import mnemoai.client.client as client_mod
+from mnemoai.client.agent.agent import LangGraphAgent
 from mnemoai.client.client import LangGraphClient
+from mnemoai.client.managers.agent_conversation_manager import AgentConversationManager
+from tests.assertions import require_value
 
 
 class _FakeManager:
@@ -37,24 +44,39 @@ class _FakeManager:
         return True
 
 
+class _TestClient(LangGraphClient):
+    fixture_manager: _FakeManager
+
+
 class _FakeAgent:
     def __init__(self, last_input_tokens=None):
         self.messages = [1, 2, 3]  # non-empty; content irrelevant (count is faked)
         self._last_input_tokens = last_input_tokens
 
 
-def _client(token_count, high_water=None, evict_returns=False, token_after_evict=None,
-            last_input_tokens=None):
-    c = LangGraphClient.__new__(LangGraphClient)
-    c.agent = _FakeAgent(last_input_tokens=last_input_tokens)
-    c.model = object()
-    c.conversation_manager = _FakeManager(
+def _client(
+    token_count,
+    high_water=None,
+    evict_returns=False,
+    token_after_evict=None,
+    last_input_tokens=None,
+):
+    c = _TestClient.__new__(_TestClient)
+    c.agent = cast(LangGraphAgent, _FakeAgent(last_input_tokens=last_input_tokens))
+    c.model = cast(BaseChatModel, object())
+    c.fixture_manager = _FakeManager(
         token_count, evict_returns=evict_returns, token_after_evict=token_after_evict
     )
+    c.conversation_manager = cast(AgentConversationManager, c.fixture_manager)
     # Threshold/eviction behavior is isolated from the shared full-input counter.
     # Its real payload coverage is exercised in test_context_counting.py.
-    c._estimate_context_tokens = lambda: c.conversation_manager.count_tokens(c.agent.messages)
-    c._count_context_tokens = lambda: c.agent._last_input_tokens or c._estimate_context_tokens()
+    c._estimate_context_tokens = lambda: c.fixture_manager.count_tokens(
+        require_value(c.agent).messages
+    )
+    c._count_context_tokens = (
+        lambda: require_value(c.agent)._last_input_tokens
+        or c._estimate_context_tokens()
+    )
     return c
 
 
@@ -73,13 +95,13 @@ class TestCompactNow:
         _patch_config(monkeypatch)
         c = _client(token_count=900)
         assert c._compact_now() is True
-        assert c.conversation_manager.compacted == [6]  # default keep_recent
+        assert c.fixture_manager.compacted == [6]  # default keep_recent
 
     def test_noop_under_high_water(self, monkeypatch):
         _patch_config(monkeypatch)
         c = _client(token_count=100)  # < 800
         assert c._compact_now() is False
-        assert c.conversation_manager.compacted == []
+        assert c.fixture_manager.compacted == []
 
     def test_explicit_high_water_override(self, monkeypatch):
         _patch_config(monkeypatch, COMPACT_HIGH_WATER_TOKENS=50)
@@ -90,14 +112,14 @@ class TestCompactNow:
         _patch_config(monkeypatch, COMPACT_HIGH_WATER_TOKENS=0)
         c = _client(token_count=999999)
         assert c._compact_now() is False
-        assert c.conversation_manager.compacted == []
+        assert c.fixture_manager.compacted == []
 
     def test_force_skips_budget_and_uses_small_window(self, monkeypatch):
         # force=True compacts regardless of token count, keeping a smaller window.
         _patch_config(monkeypatch, COMPACT_HIGH_WATER_TOKENS=0)
         c = _client(token_count=1)
         assert c._compact_now(force=True) is True
-        assert c.conversation_manager.compacted == [2]  # aggressive keep_recent
+        assert c.fixture_manager.compacted == [2]  # aggressive keep_recent
 
     def test_no_agent_returns_false(self, monkeypatch):
         _patch_config(monkeypatch)
@@ -115,31 +137,31 @@ class TestToolEvictionShortCircuit:
         _patch_config(monkeypatch)
         c = _client(token_count=900, evict_returns=True, token_after_evict=100)
         assert c._compact_now() is True
-        assert c.conversation_manager.evict_calls == 1
-        assert c.conversation_manager.compacted == []  # summary NOT run
+        assert c.fixture_manager.evict_calls == 1
+        assert c.fixture_manager.compacted == []  # summary NOT run
 
     def test_eviction_insufficient_falls_through_to_summary(self, monkeypatch):
         # 900 > 800; eviction only drops it to 850 (still > 800) → full summary.
         _patch_config(monkeypatch)
         c = _client(token_count=900, evict_returns=True, token_after_evict=850)
         assert c._compact_now() is True
-        assert c.conversation_manager.evict_calls == 1
-        assert c.conversation_manager.compacted == [6]
+        assert c.fixture_manager.evict_calls == 1
+        assert c.fixture_manager.compacted == [6]
 
     def test_no_eviction_still_summarizes(self, monkeypatch):
         # Nothing to evict → straight to the full summary (unchanged behavior).
         _patch_config(monkeypatch)
         c = _client(token_count=900, evict_returns=False)
         assert c._compact_now() is True
-        assert c.conversation_manager.compacted == [6]
+        assert c.fixture_manager.compacted == [6]
 
     def test_force_bypasses_eviction(self, monkeypatch):
         # force=True is the overflow backstop — goes straight to summary.
         _patch_config(monkeypatch, COMPACT_HIGH_WATER_TOKENS=0)
         c = _client(token_count=1, evict_returns=True)
         assert c._compact_now(force=True) is True
-        assert c.conversation_manager.evict_calls == 0
-        assert c.conversation_manager.compacted == [2]
+        assert c.fixture_manager.evict_calls == 0
+        assert c.fixture_manager.compacted == [2]
 
 
 class _RecordingLog:
@@ -165,6 +187,7 @@ class TestEvictionIsRecordedInTheTranscript:
     def _client_with_log(self, monkeypatch, log, **kw):
         _patch_config(monkeypatch)
         c = _client(**kw)
+        assert c.agent is not None
         c.agent.session_log = log
         return c
 
@@ -177,6 +200,7 @@ class TestEvictionIsRecordedInTheTranscript:
         assert len(log.calls) == 1
         summary, kept = log.calls[0]
         assert summary == ""  # nothing was summarized away
+        assert c.agent is not None
         assert kept == c.agent.messages  # the whole, now-smaller history
 
     def test_falling_through_to_the_summary_does_not_double_record(self, monkeypatch):
@@ -218,6 +242,7 @@ class TestEvictionIsRecordedInTheTranscript:
         c = self._client_with_log(
             monkeypatch, log, token_count=900, evict_returns=True, token_after_evict=100
         )
+        assert c.agent is not None
         c.agent.messages = []
         c._compact_now()
         assert log.calls == []
@@ -226,17 +251,21 @@ class TestEvictionIsRecordedInTheTranscript:
 class TestTriggerUsesPendingInput:
     """Historical usage must not stand in for the next request's size."""
 
-    def test_new_large_input_is_not_hidden_by_a_small_previous_request(self, monkeypatch):
+    def test_new_large_input_is_not_hidden_by_a_small_previous_request(
+        self, monkeypatch
+    ):
         _patch_config(monkeypatch)
         c = _client(token_count=5000, last_input_tokens=100)
         assert c._compact_now() is True
-        assert c.conversation_manager.compacted == [6]
+        assert c.fixture_manager.compacted == [6]
 
-    def test_small_current_input_is_not_overridden_by_historical_usage(self, monkeypatch):
+    def test_small_current_input_is_not_overridden_by_historical_usage(
+        self, monkeypatch
+    ):
         _patch_config(monkeypatch)
         c = _client(token_count=10, last_input_tokens=900)
         assert c._compact_now() is False
-        assert c.conversation_manager.compacted == []
+        assert c.fixture_manager.compacted == []
 
     def test_estimate_fallback_when_no_actual(self, monkeypatch):
         _patch_config(monkeypatch)
@@ -253,7 +282,7 @@ class TestSummaryModel:
     def _client_with_ctrl(self, monkeypatch, think, ctrl):
         _patch_config(monkeypatch, SUMMARIZATION_THINK=think)
         c = LangGraphClient.__new__(LangGraphClient)
-        c.model = "MAIN"
+        c.model = cast(BaseChatModel, "MAIN")
         c.llm_controller = ctrl
         return c
 

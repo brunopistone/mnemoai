@@ -16,11 +16,14 @@ invariants that keep it honest are:
 Pure file logic plus a stub client — no LLM, no TTY.
 """
 
+from typing import cast
+
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage
 
 from mnemoai import main as main_mod
 from mnemoai.client import session_log as slog
+from mnemoai.client.agent.agent import LangGraphAgent
 from mnemoai.client.client import LangGraphClient
 from mnemoai.client.ui.chat_interface import ChatInterface
 from mnemoai.utils import paths
@@ -90,6 +93,7 @@ class TestLabelIsNotATurn:
         log.set_label("named but empty")
         path = log.path
         assert log.discard_if_empty() is True
+        assert path is not None
         assert not path.exists()
 
 
@@ -119,7 +123,9 @@ class TestPickerRow:
         assert "the first prompt" in main_mod._format_session_label(self._row())
 
     def test_a_blank_name_falls_back(self):
-        assert "the first prompt" in main_mod._format_session_label(self._row(label="   "))
+        assert "the first prompt" in main_mod._format_session_label(
+            self._row(label="   ")
+        )
 
     def test_the_branch_tag_survives_a_name(self):
         label = main_mod._format_session_label(
@@ -139,7 +145,7 @@ class TestNameSurvivesAResume:
         # What resume_session does: a new file, seeded with the old conversation.
         second = slog.SessionLog()
         client = LangGraphClient.__new__(LangGraphClient)
-        client.agent = type("A", (), {"session_log": second})()
+        client.agent = cast(LangGraphAgent, type("A", (), {"session_log": second})())
         client._seed_session_log(
             [HumanMessage(content="original question"), AIMessage(content="a")],
             source=str(first.path),
@@ -166,7 +172,7 @@ class TestNameSurvivesAResume:
 class TestClientApi:
     def _client(self, log):
         client = LangGraphClient.__new__(LangGraphClient)
-        client.agent = type("A", (), {"session_log": log})()
+        client.agent = cast(LangGraphAgent, type("A", (), {"session_log": log})())
         return client
 
     def test_rename_and_read_back(self, home):
@@ -192,7 +198,7 @@ class TestClientApi:
 
     def test_no_session_log_at_all(self):
         client = LangGraphClient.__new__(LangGraphClient)
-        client.agent = type("A", (), {"session_log": None})()
+        client.agent = cast(LangGraphAgent, type("A", (), {"session_log": None})())
         assert client.rename_session("x") is False
         assert client.session_label() == ""
 

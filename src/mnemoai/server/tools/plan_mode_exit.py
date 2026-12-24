@@ -16,6 +16,8 @@ directly (no client gate), the stub reply is harmless.
 
 from mcp.server.fastmcp import FastMCP
 
+from mnemoai.server.tool_arguments import OmittedArgument
+
 from ..error_handler import tool_error_handler
 
 
@@ -28,7 +30,7 @@ def register_plan_mode_exit_tools(mcp: FastMCP) -> None:
 
     @mcp.tool()
     @tool_error_handler
-    def exit_plan_mode(plan: str, allowed_bash: list[str] = None) -> str:
+    def exit_plan_mode(plan: str, allowed_bash: list[str] | OmittedArgument = None) -> str:
         """Present your finished plan for approval and exit read-only plan mode.
 
         Call this the MOMENT your plan is ready while plan mode is active — pass

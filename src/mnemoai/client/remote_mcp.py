@@ -60,14 +60,14 @@ class _TokenStorage:
     async def get_tokens(self):
         return self.tokens
 
-    async def set_tokens(self, value):
-        self.tokens = value
+    async def set_tokens(self, tokens):
+        self.tokens = tokens
 
     async def get_client_info(self):
         return self.info
 
-    async def set_client_info(self, value):
-        self.info = value
+    async def set_client_info(self, client_info):
+        self.info = client_info
 
 
 @dataclass(frozen=True)
@@ -178,7 +178,7 @@ def task_caps(session, tool):
 
 
 async def follow(session, ident, caps, progress, initial=None):
-    from mcp.types import CallToolResult
+    from mcp.types import CallToolResult, TextContent
 
     api = session.experimental
     try:
@@ -191,10 +191,10 @@ async def follow(session, ident, caps, progress, initial=None):
                 return CallToolResult(
                     isError=True,
                     content=[
-                        {
-                            "type": "text",
-                            "text": f"MCP task {ident}: {status.status}. {status.statusMessage or ''}",
-                        }
+                        TextContent(
+                            type="text",
+                            text=f"MCP task {ident}: {status.status}. {status.statusMessage or ''}",
+                        )
                     ],
                 )
             interval = max(0.1, min(30, (status.pollInterval or 1000) / 1000))

@@ -41,9 +41,9 @@ class FaissStore:
     def __init__(
         self,
         dim: int,
-        persist_path: str = None,
-        session_id: str = None,
-        rag_dir: str = None,
+        persist_path: str | None = None,
+        session_id: str | None = None,
+        rag_dir: str | None = None,
     ) -> None:
         """Initialize FAISS vector store.
 
@@ -141,14 +141,20 @@ class FaissStore:
 
         return results, metas
 
-    def replace_document(self, doc_id: str, vectors: np.ndarray, metadatas: list[dict]) -> None:
+    def replace_document(
+        self, doc_id: str, vectors: np.ndarray, metadatas: list[dict]
+    ) -> None:
         """Build the replacement index before swapping it into the live store."""
         require_clean_vectors(self)
         vectors = np.asarray(vectors, dtype=np.float32)
         norms = np.linalg.norm(vectors, axis=1, keepdims=True)
         vectors = vectors / np.where(norms == 0, 1, norms)
         with self.lock:
-            retained = [i for i, meta in enumerate(self.metadatas) if meta.get("doc_id") != doc_id]
+            retained = [
+                i
+                for i, meta in enumerate(self.metadatas)
+                if meta.get("doc_id") != doc_id
+            ]
             index = faiss.IndexFlatIP(self.dim)
             if retained:
                 index.add(np.vstack([self.index.reconstruct(i) for i in retained]))
@@ -157,7 +163,7 @@ class FaissStore:
             self._persist(index, metadata)
             self.index, self.metadatas = index, metadata
 
-    def clear(self, dim: int = None) -> None:
+    def clear(self, dim: int | None = None) -> None:
         """Clear all vectors and metadata from the store."""
         with self.lock:
             discard_faiss_repair_state(self.persist_path)
@@ -174,19 +180,28 @@ class FaissStore:
         that the next start would reject (and rebuild from scratch).
         """
         try:
-            os.makedirs(os.path.dirname(os.path.abspath(self.persist_path)), exist_ok=True)
+            os.makedirs(
+                os.path.dirname(os.path.abspath(self.persist_path)), exist_ok=True
+            )
             save_pair(
                 self.index if index is None else index,
                 self.metadatas if metadata is None else metadata,
-                self.persist_path, self.metadata_path,
+                self.persist_path,
+                self.metadata_path,
             )
             mark_faiss_clean(self.persist_path, self.metadata_path)
         except BaseException as e:
             # exc_info, not file= : logger.error() takes no `file` kwarg, so the
             # previous version raised TypeError from inside its own handler.
             if os.path.exists(self.persist_path + JOURNAL_SUFFIX):
-                self.integrity_error = "Incomplete FAISS write; reopen the store to recover it."
-            logger.error(f"Failed to persist RAG store: {e}", exc_info=True, extra={"console": False})
+                self.integrity_error = (
+                    "Incomplete FAISS write; reopen the store to recover it."
+                )
+            logger.error(
+                f"Failed to persist RAG store: {e}",
+                exc_info=True,
+                extra={"console": False},
+            )
             raise
 
 

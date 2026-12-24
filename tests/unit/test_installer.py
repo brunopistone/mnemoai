@@ -13,6 +13,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.assertions import require_value
+
 INSTALLER = Path(__file__).resolve().parents[2] / "install.sh"
 RELEASE_VERSION = "7.8.9"
 WHEEL_CONTENT = b"fixture wheel bytes"
@@ -144,9 +146,10 @@ def test_install_and_rerun_use_private_managed_runtime(installer, shell):
         pytest.skip(f"{shell} is not installed")
     env, executable, run = installer
     fake_uv(executable)
-    for _ in range(2):
-        result = run(shell=shell)
-        assert result.returncode == 0, result.stderr
+    first = run(shell=shell)
+    assert first.returncode == 0, first.stderr
+    result = run(shell=shell)
+    assert result.returncode == 0, result.stderr
     record = json.loads(Path(env["INSTALL_TEST_RECORD"]).read_text())
     assert record["args"][:-1] == [
         "--no-config", "tool", "install", "--upgrade", "--compile-bytecode", "--python", "3.12",
@@ -572,7 +575,7 @@ pathlib.Path(os.environ["INSTALL_TEST_RECORD"]).write_text(json.dumps({{
 }}))
 ' "$@"
 """)
-    fallback = re.search(r'bootstrap/([\d.]+)/uv', snippets[0]).group(1)
+    fallback = require_value(re.search(r'bootstrap/([\d.]+)/uv', snippets[0])).group(1)
     if bundled:
         target = Path(env["MNEMOAI_INSTALL_DIR"]) / "bootstrap" / fallback / "uv"
         target.parent.mkdir(parents=True)

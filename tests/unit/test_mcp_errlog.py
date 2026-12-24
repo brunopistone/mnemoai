@@ -11,10 +11,11 @@ import time
 import anyio
 import psutil
 import pytest
-from mcp import StdioServerParameters
+from mcp.client.stdio import StdioServerParameters
 
 import mnemoai.client.mcp_tool_wrapper as mod
 from mnemoai.client.mcp_tool_wrapper import MCPClientWrapper
+from tests.assertions import require_value
 
 
 @pytest.fixture
@@ -115,6 +116,7 @@ def test_shutdown_during_handshake_exits_contexts_and_cannot_restart(tmp_home, m
         assert not thread.is_alive()
         assert exited.is_set()
         assert failures
+        assert loop is not None
         assert loop.is_closed()
         assert wrapper._session is None
         with pytest.raises(RuntimeError, match="closed"):
@@ -189,6 +191,7 @@ def test_shutdown_can_precede_the_loop_start(tmp_home, monkeypatch):
         release.set()
         closer.join(timeout=5)
         assert not closer.is_alive()
+        assert loop is not None
         assert loop.is_closed()
         assert not asyncio.all_tasks(loop)
     finally:
@@ -246,7 +249,7 @@ def test_shutdown_waits_for_teardown_already_started_by_a_timeout(tmp_home, monk
         release.set()
         closer.join(timeout=5)
         assert closed.is_set() and exited.is_set()
-        assert loop.is_closed() and not asyncio.all_tasks(loop)
+        assert require_value(loop).is_closed() and not asyncio.all_tasks(loop)
     finally:
         release.set()
         closer.join(timeout=5)

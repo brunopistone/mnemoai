@@ -5,8 +5,8 @@
 - [Changelog](https://github.com/brunopistone/mnemoai/blob/main/CHANGELOG.md) —
   changes by version. The **Unreleased** section describes work not yet included
   in a release.
-- [PyPI package](https://pypi.org/project/mnemoai-assistant/) — Python package
-  versions and installation metadata.
+- [Historical PyPI packages](https://pypi.org/project/mnemoai-assistant/) — older
+  distributions through 1.29.0. Current release wheels are available on GitHub.
 - [Source repository](https://github.com/brunopistone/mnemoai) — code and project history.
 - [Issue tracker](https://github.com/brunopistone/mnemoai/issues) — report a
   reproducible problem or suggest an improvement.

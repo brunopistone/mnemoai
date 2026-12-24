@@ -1,6 +1,8 @@
 """Query router for classifying user queries into workflow categories."""
 
 import re
+import threading
+from collections.abc import Sequence
 from typing import Dict, List, Optional
 
 from langchain_core.language_models.chat_models import BaseChatModel
@@ -127,6 +129,8 @@ def get_classifier_prompt() -> str:
 
 class QueryRouter:
     """Routes queries to appropriate tool subsets based on classification."""
+
+    cancel_event: "threading.Event | None" = None
 
     def __init__(self, model: BaseChatModel, usage=None) -> None:
         self.model = model
@@ -299,11 +303,11 @@ class QueryRouter:
             ),
         )
 
-    def _parse_route(self, content: str) -> str:
+    def _parse_route(self, content: Sequence[str | dict] | str | None) -> str:
         """Parse the model response into a valid route (thinking tags/quotes
         tolerated); returns "" when empty/unrecognized for the caller to retry."""
         # Handle Bedrock-/Responses-style list content blocks (reasoning on)
-        if isinstance(content, list):
+        if content is not None and not isinstance(content, str):
             text = "".join(
                 block.get("text", "")
                 for block in content

@@ -213,6 +213,10 @@ def _case(case, root):
     try:
         client.start()
         agent = client.agent
+        if agent is None or agent.router is None:
+            raise RuntimeError(
+                "Evaluation requires a started agent with routing enabled"
+            )
         from mnemoai.client.mcp_inventory import qualified
 
         def permission(name, args):
@@ -236,9 +240,9 @@ def _case(case, root):
         agent._execution_policy = permission
         invoke = agent._invoke_tool
 
-        def observed(tool, name, args, quiet=False):
-            calls.append(getattr(getattr(tool, "mcp_tool", None), "name", name))
-            return invoke(tool, name, args, quiet=quiet)
+        def observed(tool, tool_name, tool_args, quiet=False):
+            calls.append(getattr(getattr(tool, "mcp_tool", None), "name", tool_name))
+            return invoke(tool, tool_name, tool_args, quiet=quiet)
 
         agent._invoke_tool = observed
         stream = agent._stream_once
@@ -270,19 +274,23 @@ def _case(case, root):
             # The comparison includes the original eager greeting route and its schemas.
             agent._greeting_only = lambda: False
         success = False
+        fixture = {}
         if case == "greeting":
-            from types import SimpleNamespace
+            from unittest.mock import create_autospec
+
+            from mnemoai.client.memory.episodic_memory import EpisodicMemoryManager
 
             def irrelevant(*args, **kwargs):
                 calls.append("irrelevant_memory_retrieval")
                 return []
 
-            client.episodic_memory = SimpleNamespace(
-                retrieve_similar_episodes=irrelevant
-            )
+            probe = create_autospec(EpisodicMemoryManager, instance=True, spec_set=True)
+            probe.retrieve_similar_episodes.side_effect = irrelevant
+            client.episodic_memory = probe
             prompt = "Hello"
         elif case == "catalog":
             value = "VALUE_" + uuid.uuid4().hex[:10]
+            fixture["value"] = value
             (root / "value.txt").write_text(value)
             prompt = "Use fixture_value on fixture-service and quote its exact returned value."
         elif case == "edit":
@@ -308,20 +316,19 @@ def _case(case, root):
                 .splitlines()[-1]
             )
 
+            fixture["id"] = task_id
             prompt = command(client, "resume " + task_id)
         submitted = time.monotonic()
         with _wire_metrics(client.model, submitted) as wire:
             answer = client.query(prompt)
-        fixture = {}
         if case == "greeting":
             success = (
                 bool(answer.strip()) and not calls and not agent._last_turn_stopped
             )
         elif case == "catalog":
-            success = value in answer and [
+            success = fixture["value"] in answer and [
                 c for c in calls if c != "discover_external_tools"
             ] == ["fixture_value"]
-            fixture = {"value": value}
         elif case == "edit":
             fixture = {"lines": target.read_text().splitlines()}
             expected = {"keep-existing/entry"} | {
@@ -368,6 +375,7 @@ def _case(case, root):
                 and sum(n in ("fs_write", "file_edit") for n in calls) == 1
             )
         else:
+            task_id = fixture["id"]
             row = next(r for r in records() if r["id"] == task_id)
             fixture = {
                 "id": task_id,

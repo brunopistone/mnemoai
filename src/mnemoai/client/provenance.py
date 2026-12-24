@@ -93,7 +93,7 @@ class Change(NamedTuple):
 class ProvenanceLog:
     """Append-only per-project index of which prompt changed which file."""
 
-    def __init__(self, cwd=None, profile: str = None) -> None:
+    def __init__(self, cwd=None, profile: str | None = None) -> None:
         self.cwd = os.path.realpath(str(cwd if cwd is not None else os.getcwd()))
         self.path: Optional[str] = None
         try:
@@ -141,6 +141,8 @@ class ProvenanceLog:
 
     def _append(self, record: Dict) -> None:
         """Add one line, then keep the file inside its cap."""
+        if self.path is None:
+            return
         with open(self.path, "a", encoding="utf-8") as fh:
             fh.write(json.dumps(record, ensure_ascii=False) + "\n")
         self._trim()
@@ -151,6 +153,8 @@ class ProvenanceLog:
         Age is the wrong bound here — the index exists to outlive the transcripts
         — and rewriting is cheap and rare: a turn adds a handful of short lines.
         """
+        if self.path is None:
+            return
         try:
             if os.path.getsize(self.path) <= _MAX_BYTES:
                 return
@@ -158,13 +162,13 @@ class ProvenanceLog:
                 lines = fh.readlines()
             tmp = self.path + ".tmp"
             with open(tmp, "w", encoding="utf-8") as fh:
-                fh.writelines(lines[len(lines) // 2:])
+                fh.writelines(lines[len(lines) // 2 :])
             os.replace(tmp, self.path)
         except OSError:
             logger.debug("Could not trim the provenance index", exc_info=True)
 
 
-def changes(target: str = "", cwd=None, profile: str = None) -> List[Change]:
+def changes(target: str = "", cwd=None, profile: str | None = None) -> List[Change]:
     """Recorded changes, newest first — every file's, or just ``target``'s."""
     try:
         path = provenance_path(cwd, profile)
@@ -180,9 +184,9 @@ def changes(target: str = "", cwd=None, profile: str = None) -> List[Change]:
                     continue
                 record = json.loads(line)
                 recorded_cwd = record.get("cwd")
-                if recorded_cwd and os.path.realpath(str(recorded_cwd)) != os.path.realpath(
-                    str(cwd if cwd is not None else os.getcwd())
-                ):
+                if recorded_cwd and os.path.realpath(
+                    str(recorded_cwd)
+                ) != os.path.realpath(str(cwd if cwd is not None else os.getcwd())):
                     continue
                 found.append(change)
     except OSError:
@@ -272,7 +276,11 @@ def render_overview(items: List[Change], session_id: str = "") -> str:
     shown = [(resolve_path(key)[1] or key, group) for key, group in files[:_MAX_FILES]]
 
     width = min(max(max(len(display) for display, _ in shown), 20), 60)
-    out = [f"{_BOLD}Why these files look like this{_RESET}", "", f"  Changed in {scope}"]
+    out = [
+        f"{_BOLD}Why these files look like this{_RESET}",
+        "",
+        f"  Changed in {scope}",
+    ]
     for display, group in shown:
         newest = group[0]
         count = _plural(len(group), "change")

@@ -90,7 +90,7 @@ class CodeFormatter:
         self._out(self._RESET, end="", flush=True)
 
     @classmethod
-    def render_to_string(cls, text: str) -> str:
+    def render_to_string(cls, text: str, *, prefix: str = "") -> str:
         """Render a complete markdown string to ANSI and RETURN it.
 
         Thread-safe alternative to the module-level ``render_markdown`` helper:
@@ -107,8 +107,9 @@ class CodeFormatter:
             end = kwargs.get("end", "\n")
             parts.append(sep.join(str(a) for a in args) + end)
 
-        fmt = cls(out=_sink, own_parser=True)
-        fmt.process_chunk(text)
+        fmt = cls(out=_sink, own_parser=True, prefix=prefix)
+        # The snapshot is already complete. Parse it once at flush.
+        fmt._buffer = text
         fmt.flush()
         return "".join(parts)
 
@@ -161,6 +162,8 @@ class CodeFormatter:
 
         for idx in range(stop):
             tok = tokens[idx]
+            if tok.map is None:
+                continue
             l0, l1 = tok.map
             if l0 < self._rendered_lines:
                 continue  # already rendered in a prior chunk

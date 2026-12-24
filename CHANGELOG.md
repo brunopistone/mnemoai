@@ -9,6 +9,14 @@ from 1.0.0 on, breaking changes to the public surface (config keys, the
 
 ## [Unreleased]
 
+## [1.36.1] — 2026-12-24
+
+### Fixed
+
+- In the pinned terminal, reasoning stays visible above the formatted answer as it streams, including after a tool call. Late reasoning appears in the same block, and the completed turn enters scrollback in order.
+- Correct type annotations and test fixtures across the Python source and test suites for standard Pylance and Pyright checking.
+- Keep the VS Code editor readable by displaying diagnostics on hover and in the Problems panel. The workspace spelling dictionary now recognizes MnemoAI.
+
 ## [1.36.0] — 2026-12-23
 
 ### Added
@@ -5709,7 +5717,8 @@ all]`), the full command/plan echoes to scrollback above it just once, and the
   memory, ACE playbook, user-profile learning, RAG, web search/crawl, vision,
   and a `prompt_toolkit` chat UI with `/config` / `/model` configurators.
 
-[Unreleased]: https://github.com/brunopistone/mnemoai/compare/v1.36.0...HEAD
+[Unreleased]: https://github.com/brunopistone/mnemoai/compare/v1.36.1...HEAD
+[1.36.1]: https://github.com/brunopistone/mnemoai/compare/v1.36.0...v1.36.1
 [1.36.0]: https://github.com/brunopistone/mnemoai/compare/v1.35.0...v1.36.0
 [1.35.0]: https://github.com/brunopistone/mnemoai/compare/v1.34.0...v1.35.0
 [1.34.0]: https://github.com/brunopistone/mnemoai/compare/v1.33.0...v1.34.0

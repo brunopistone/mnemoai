@@ -147,7 +147,7 @@ def withdraw(client: Any) -> str:
     """
     agent = getattr(client, "agent", None)
     messages = list(getattr(agent, "messages", None) or []) if agent else []
-    if not messages:
+    if agent is None or not messages:
         return "Nothing to rewind — this conversation has no turns yet."
 
     index = boundary(messages)

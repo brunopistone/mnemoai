@@ -427,6 +427,7 @@ class TestTokenCapAndOverflow:
         with pytest.raises(RuntimeError, match="no vectors were stored"):
             c.embed(["hello world " * 100])
         assert state["calls"] == 3  # tried, shrinking, across the budget
+        assert start is not None and c._max_input_tokens is not None
         assert c._max_input_tokens < start  # limit was lowered by the shrink
         assert c._embedding_cache == {}
 

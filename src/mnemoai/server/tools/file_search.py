@@ -10,6 +10,7 @@ import time
 
 from mcp.server.fastmcp import FastMCP
 
+from mnemoai.server.tool_arguments import OmittedArgument
 from mnemoai.server.tools.shell_state import current_cwd
 from mnemoai.server.tools.shell_state import resolve_path as normalize_path
 from mnemoai.utils.logger import logger
@@ -165,7 +166,7 @@ def register_search_tools(mcp: FastMCP) -> None:
     @mcp.tool()
     def glob_search(
         pattern: str,
-        path: str = None,
+        path: str | OmittedArgument = None,
         max_results: int = 1000,
         sort_by_mtime: bool = True,
         include_ignored: bool = False,
@@ -222,6 +223,7 @@ def register_search_tools(mcp: FastMCP) -> None:
                     return 0.0
 
             matches = []
+            total = None
             truncated = False
             scan_ceiling_hit = False
 
@@ -272,7 +274,7 @@ def register_search_tools(mcp: FastMCP) -> None:
                         "tree exceeds the scan ceiling). Use a more specific "
                         "pattern/path to narrow the search."
                     )
-                elif sort_by_mtime:
+                elif total is not None:
                     result["message"] = (
                         f"Showing {max_results} of {total} matches (newest first). "
                         "Increase max_results or use max_results=0 for unlimited."
@@ -310,8 +312,8 @@ def register_search_tools(mcp: FastMCP) -> None:
     @mcp.tool()
     def grep_search(
         pattern: str,
-        path: str = None,
-        file_pattern: str = None,
+        path: str | OmittedArgument = None,
+        file_pattern: str | OmittedArgument = None,
         case_insensitive: bool = False,
         output_mode: str = "files_with_matches",
         context_lines: int = 0,

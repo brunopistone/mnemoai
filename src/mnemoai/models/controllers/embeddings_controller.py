@@ -1,7 +1,7 @@
 import hashlib
 import json
 import time
-from typing import Any, List, Optional
+from typing import TYPE_CHECKING, Any, List, Optional, cast
 
 import numpy as np
 
@@ -51,6 +51,10 @@ _OVERFLOW_ERROR_MARKERS = (
 _LEARNED_EMBED_LIMITS: dict = {}
 
 
+if TYPE_CHECKING:
+    from litellm.types.utils import EmbeddingResponse
+
+
 class EmbeddingsController(BaseModelController):
     """Controller for embedding model operations across different providers.
 
@@ -64,7 +68,7 @@ class EmbeddingsController(BaseModelController):
     PROVIDER_METHOD_TEMPLATE = "_embed_{provider}"
     PROVIDER_LABEL = "embedding model"
 
-    def __init__(self, embed_model_config: dict = None) -> None:
+    def __init__(self, embed_model_config: dict | None = None) -> None:
         self.embed_model_config = embed_model_config or config.get("RAG", {}).get(
             "EMBED_MODEL_ID", {}
         )
@@ -335,13 +339,11 @@ class EmbeddingsController(BaseModelController):
             self._update_cache(text, embedding)
 
         # Reassemble in original order.
-        results = [None] * len(texts)
-        for i, embedding in cached_embeddings:
-            results[i] = embedding
+        results = dict(cached_embeddings)
         for i, idx in enumerate(uncached_indices):
             results[idx] = new_embeddings[i]
 
-        return np.vstack(results)
+        return np.vstack([results[i] for i in range(len(texts))])
 
     def _embed_uncached(self, texts: List[str]) -> np.ndarray:
         """Embed ``texts`` with a provider-agnostic retry / shrink loop.
@@ -416,7 +418,10 @@ class EmbeddingsController(BaseModelController):
 
         The generic loop in :meth:`_embed_uncached` owns recovery, so each
         provider method just makes the call and lets exceptions propagate."""
-        return self._dispatch_provider(self.embed_model_type, texts)
+        vectors = self._dispatch_provider(self.embed_model_type, texts)
+        if not isinstance(vectors, np.ndarray):
+            raise TypeError("Embedding provider must return a NumPy array")
+        return vectors
 
     def _embed_ollama(self, texts: List[str]) -> np.ndarray:
         """One Ollama embed call at the configured HOST/PORT; raises on failure.
@@ -632,7 +637,8 @@ class EmbeddingsController(BaseModelController):
         if self.api_key:
             kwargs["api_key"] = self.api_key
 
-        response = litellm_embedding(**kwargs)
+        # The synchronous API returns a response when aembedding is omitted.
+        response = cast("EmbeddingResponse", litellm_embedding(**kwargs))
         # response.data is ordered by input index; sort defensively.
         items = sorted(response.data, key=lambda d: d.get("index", 0))
         embeddings = [item["embedding"] for item in items]
@@ -648,11 +654,11 @@ class EmbeddingsController(BaseModelController):
                 return [emb] if isinstance(emb[0], (int, float)) else emb
 
         if hasattr(resp, "embeddings"):
-            raw = resp.embeddings
+            raw = getattr(resp, "embeddings")
             if isinstance(raw, list):
                 return raw
         elif hasattr(resp, "embedding"):
-            raw = resp.embedding
+            raw = getattr(resp, "embedding")
             if isinstance(raw, list):
                 return [raw] if isinstance(raw[0], (int, float)) else raw
 

@@ -9,7 +9,9 @@ from contextvars import ContextVar
 from mnemoai.client.mcp_tool_wrapper import MCPClientWrapper
 from mnemoai.server import tool_state
 
-_caller_cancel = ContextVar("mnemoai_local_call_cancel", default=None)
+_caller_cancel: ContextVar[threading.Event | None] = ContextVar(
+    "mnemoai_local_call_cancel", default=None
+)
 
 
 @contextmanager

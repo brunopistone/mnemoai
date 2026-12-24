@@ -408,7 +408,7 @@ def check_push_destination(argv, cwd):
     return ""
 
 
-def get_current_branch() -> str:
+def get_current_branch() -> str | None:
     """Get the current git branch name."""
     try:
         result = _run_git(
@@ -439,7 +439,7 @@ def is_branch_pushed() -> bool:
     return True  # Assume pushed if we can't determine
 
 
-def get_last_commit_author() -> tuple:
+def get_last_commit_author() -> str | None:
     """Get the author name and email of the last commit."""
     try:
         result = _run_git(

@@ -11,9 +11,13 @@ would still pass.
 """
 
 import threading
+from typing import cast
+
+from langgraph.graph.state import CompiledStateGraph
 
 from mnemoai.client.agent.agent_activity import (
     EVENTS_PER_RUN,
+    ActivityRun,
     ActivitySink,
     AgentActivityStore,
     glance_runs,
@@ -192,6 +196,7 @@ class TestImmutabilityAndBounds:
         events = list(store.snapshot()[0].events)
         result_evt = next(e for e in events if e.kind == "tool_result")
         final_evt = next(e for e in events if e.kind == "final")
+        assert result_evt.text is not None
         assert len(result_evt.text) < len(big)  # capped
         assert final_evt.text == big  # full answer kept
 
@@ -312,12 +317,14 @@ class TestTurnScoping:
         # Pure and tolerant: anything shaped like a run is simply shown, so an
         # older/foreign object can't blank the panel.
         class _Bare:
-            pass
+            status: str
 
-        assert glance_runs([_Bare()], 3) == []  # no turn, not running → earlier
+        assert (
+            glance_runs([cast(ActivityRun, _Bare())], 3) == []
+        )  # no turn, not running → earlier
         running = _Bare()
         running.status = "running"
-        assert glance_runs([running], 3) == [running]
+        assert glance_runs([cast(ActivityRun, running)], 3) == [running]
 
 
 class TestInvokeStampsTheTurn:
@@ -342,11 +349,11 @@ class TestInvokeStampsTheTurn:
         a.recursion_limit = 50
         a._thinking = None
         a._last_input_tokens = None
-        a.graph = _Graph()
+        a.graph = cast(CompiledStateGraph, _Graph())
         a.session_log = None
         a._stop_spinner = lambda: None
-        a._emit_answer = lambda m: None
-        a._extract_visible = lambda c: c if isinstance(c, str) else ""
+        a._emit_answer = lambda text: None
+        a._extract_visible = lambda content: content if isinstance(content, str) else ""
         a._activity = store
         return a
 

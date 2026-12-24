@@ -148,7 +148,7 @@ class SessionLog:
     write it must never break the turn the user is waiting on.
     """
 
-    def __init__(self, cwd: str = None, profile: str = None, model: str = None):
+    def __init__(self, cwd: str | None = None, profile: str | None = None, model: str | None = None):
         self._turn = 0
         # Set by any record that PINS a state narrower than the raw turns (a
         # compaction checkpoint, a `/rewind` rebase). Such a file is worth keeping
@@ -343,7 +343,7 @@ class SessionLog:
                 pending = getattr(self, "_pending_input", None)
                 if pending:
                     prefix = convert_langchain_messages_to_strands(pending)
-                    included = {"n": self.next_turn}
+                    included: dict = {"n": self.next_turn}
                     if len(prefix) > 8:
                         # Long tasks checkpoint completed work from the same
                         # unlogged turn. Do not copy its entire trace at every
@@ -584,7 +584,7 @@ def last_live_turn(path) -> Optional[Dict[str, Any]]:
             compacted = True
             break
     rec = records[last]
-    msgs = rec.get("messages") if isinstance(rec.get("messages"), list) else []
+    msgs = rec["messages"] if isinstance(rec.get("messages"), list) else []
     return {
         "n": rec.get("n"),
         "preview": first_user_prompt(msgs),
@@ -612,7 +612,7 @@ def turn_summaries(path) -> List[Dict[str, Any]]:
         if rec.get("t") != "turn" or i in withdrawn:
             continue
         n += 1
-        msgs = rec.get("messages") if isinstance(rec.get("messages"), list) else []
+        msgs = rec["messages"] if isinstance(rec.get("messages"), list) else []
         out.append(
             {
                 "n": n,
@@ -624,7 +624,7 @@ def turn_summaries(path) -> List[Dict[str, Any]]:
 
 
 def branch_session(
-    path, through_turn: int = None, cwd=None, profile: str = None
+    path, through_turn: int | None = None, cwd=None, profile: str | None = None
 ) -> Optional[Path]:
     """Copy a session's transcript up to ``through_turn`` into a NEW session file.
 
@@ -915,7 +915,7 @@ class _Transcript(NamedTuple):
 
 def list_sessions(
     cwd=None,
-    profile: str = None,
+    profile: str | None = None,
     limit: Optional[int] = 20,
     collapse_chains: bool = True,
     *,
@@ -1061,7 +1061,7 @@ def list_sessions(
 
 
 def delete_session(
-    history: tuple[_Transcript, ...], *, cwd=None, profile: str = None
+    history: tuple[_Transcript, ...], *, cwd=None, profile: str | None = None
 ) -> None:
     """Delete exactly the picker row confirmed by the user, oldest file first."""
     # Serialize pickers: deleting a sibling can change which ancestors belong
@@ -1122,7 +1122,7 @@ def session_lease(path, *, probe=False):
         return None
 
 
-def latest_session(cwd=None, profile: str = None) -> Optional[Dict[str, Any]]:
+def latest_session(cwd=None, profile: str | None = None) -> Optional[Dict[str, Any]]:
     """Most recent resumable session for this directory, or None."""
     found = list_sessions(cwd, profile, limit=1)
     return found[0] if found else None

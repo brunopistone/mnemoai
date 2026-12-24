@@ -6,6 +6,7 @@ Pure logic plus a synthetic ChromaDB SQLite file — no config.yaml, no LLM.
 
 import json
 import sqlite3
+from unittest.mock import Mock
 
 import pytest
 
@@ -228,7 +229,8 @@ class TestStoreEpisodeWritesTheCompactShape:
 
     def _manager(self):
         manager = object.__new__(EpisodicMemoryManager)
-        manager.store = self._FakeStore()
+        store = self._FakeStore()
+        manager.store = Mock(wraps=store, spec=store)
         manager.encoder = self._FakeEncoder()
         manager.duplicate_threshold = 0.95
         manager.max_tokens = 400
@@ -236,26 +238,26 @@ class TestStoreEpisodeWritesTheCompactShape:
         # Token counting is not what this test is about (and must not depend on
         # the configured provider).
         manager.count_tokens = lambda text: len(text) // 4
-        return manager
+        return manager, store
 
     def test_metadata_holds_names_not_records(self):
-        manager = self._manager()
+        manager, store = self._manager()
         manager.store_episode("fix the bug", _records("fs_read", result_chars=100_000))
-        _text, metadata = manager.store.added[0]
+        _text, metadata = store.added[0]
         assert metadata["tools"] == "fs_read"
         assert parse_tools(metadata["tools"]) == ["fs_read"]
 
     def test_the_embedded_text_is_bounded_too(self):
-        manager = self._manager()
+        manager, store = self._manager()
         manager.store_episode("q" * 40_000, _records("fs_read", result_chars=100_000))
-        text, metadata = manager.store.added[0]
+        text, metadata = store.added[0]
         assert len(metadata["task"]) <= episode_tools.MAX_TASK_CHARS + 1
         assert len(text) <= episode_tools.MAX_TASK_CHARS + 200
 
     def test_no_tools_is_spelled_the_same_way_everywhere(self):
-        manager = self._manager()
+        manager, store = self._manager()
         manager.store_episode("what is this", [])
-        text, metadata = manager.store.added[0]
+        text, metadata = store.added[0]
         assert f"Tools used: {NO_TOOLS}" in text
         assert metadata["tools"] == ""
         assert describe_tools(metadata["tools"]) == NO_TOOLS
@@ -444,6 +446,7 @@ class TestCompactStore:
         result = compact_store(store)
 
         # Counted as untouched in both tables, and still there byte for byte.
+        assert result is not None
         assert result.episodes == 7
         assert result.queue_rows == 7
         meta, queue = _rows(store)
@@ -464,6 +467,7 @@ class TestCompactStore:
 
         result = compact_store(store)
 
+        assert result is not None
         assert result.queue_rows == 7
         _meta, queue = _rows(store)
         assert queue[0][2] == alien

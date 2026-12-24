@@ -147,10 +147,10 @@ def _fallback_chunker(content: str, chunk_size: int = 1024 * 8) -> List[str]:
 class SessionRAG:
     def __init__(
         self,
-        embed_model_config: dict = None,
-        dim: int = None,
-        session_id: str = None,
-        rag_dir: str = None,
+        embed_model_config: dict | None = None,
+        dim: int | None = None,
+        session_id: str | None = None,
+        rag_dir: str | None = None,
     ) -> None:
         """Initialize RAG session.
 

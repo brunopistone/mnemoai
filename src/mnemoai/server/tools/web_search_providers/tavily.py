@@ -5,7 +5,7 @@ import math
 import os
 from datetime import date, datetime
 from importlib import import_module
-from typing import Literal
+from typing import Any, Literal
 
 from mnemoai.utils.logger import logger
 
@@ -231,7 +231,7 @@ class TavilySearchProvider(WebSearchProvider):
             region = _country(country)
             if region and topic != "general":
                 raise ValueError("country is supported only for topic=general")
-            params = _dates(freshness, start_date, end_date)
+            params: dict[str, Any] = _dates(freshness, start_date, end_date)
             params.update(
                 query=query.strip(),
                 max_results=max(1, min(num_results, 20)),
@@ -311,7 +311,9 @@ class TavilySearchProvider(WebSearchProvider):
                     "ui_lang is Brave-only; Tavily uses search_lang."
                 ]
             return json.dumps(_limit_content(response), ensure_ascii=False)
-        except Exception as exc:  # noqa: BLE001 — return provider failures as tool errors
+        except (
+            Exception
+        ) as exc:  # noqa: BLE001 — return provider failures as tool errors
             return _error(exc, self.api_key)
 
     async def _web_call(self, method, **params):
@@ -350,7 +352,9 @@ class TavilySearchProvider(WebSearchProvider):
                 response["error"] = True
                 response["message"] = "No pages could be extracted"
             return json.dumps(_limit_content(response), ensure_ascii=False)
-        except Exception as exc:  # noqa: BLE001 — return provider failures as tool errors
+        except (
+            Exception
+        ) as exc:  # noqa: BLE001 — return provider failures as tool errors
             return _error(exc, self.api_key)
 
     async def tavily_extract(

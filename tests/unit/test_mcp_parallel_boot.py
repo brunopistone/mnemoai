@@ -33,6 +33,9 @@ class _Tool:
 class _Member:
     """A stand-in server that records how, and on which thread, it was driven."""
 
+    _connected: bool
+    _cancel_probe = None
+
     def __init__(self, tools=(), barrier=None, fail=None, list_fail=None, gate=None):
         self._tools = [_Tool(t) for t in tools]
         self._barrier = barrier
@@ -385,6 +388,7 @@ class TestBackgroundStartup:
         ])
         try:
             m.start_background()
+            assert m._startup is not None
             m._startup.wait()
             assert reports == []
             assert m.startup_status()[1].state == "failed"
@@ -415,6 +419,7 @@ class TestBackgroundStartup:
         m.start_background()
         m.shutdown()
         gate.set()
+        assert m._startup is not None
         for thread in m._startup.threads:
             thread.join(timeout=5)
             assert not thread.is_alive()

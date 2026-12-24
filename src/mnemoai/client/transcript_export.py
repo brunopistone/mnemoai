@@ -109,8 +109,12 @@ def render(
         if isinstance(msg, HumanMessage):
             content = _text_of(getattr(msg, "content", ""))
             if is_feedback(content):
-                head = "### Peer reviewer (automated)\n\n" if md else "PEER REVIEWER (AUTOMATED)\n\n"
-                body.append(head + feedback_summary(content))
+                heading = (
+                    "### Peer reviewer (automated)\n\n"
+                    if md
+                    else "PEER REVIEWER (AUTOMATED)\n\n"
+                )
+                body.append(heading + feedback_summary(content))
                 continue
             text = _clean_user_text(_text_of(getattr(msg, "content", "")))
             if not text:
@@ -126,7 +130,8 @@ def render(
                     r = str(reasoning).strip()
                     chunk.append(
                         f"<details><summary>Reasoning</summary>\n\n{r}\n\n</details>"
-                        if md else f"[reasoning]\n{r}"
+                        if md
+                        else f"[reasoning]\n{r}"
                     )
             for tc in getattr(msg, "tool_calls", None) or []:
                 name = tc.get("name", "tool")
@@ -137,8 +142,8 @@ def render(
             if answer:
                 chunk.append(answer)
             if chunk:
-                head = "### Assistant\n\n" if md else "ASSISTANT\n\n"
-                body.append(head + "\n\n".join(chunk))
+                heading = "### Assistant\n\n" if md else "ASSISTANT\n\n"
+                body.append(heading + "\n\n".join(chunk))
 
     if not body:
         return ""

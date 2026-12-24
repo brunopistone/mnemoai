@@ -17,6 +17,17 @@ marker on the row being paged to, so what the dialog shows and what it returns
 cannot disagree.
 """
 
+from prompt_toolkit.key_binding import KeyBindings
+from prompt_toolkit.widgets import CheckboxList, RadioList
+
+
+def widget_bindings(widget: RadioList | CheckboxList) -> KeyBindings:
+    """Return the mutable key map installed by prompt_toolkit selection widgets."""
+    bindings = widget.control.key_bindings
+    if not isinstance(bindings, KeyBindings):
+        raise TypeError("Selection widget requires mutable key bindings")
+    return bindings
+
 
 def highlighted_value(radio):
     """The value of the row ``radio`` is highlighting, not its stale commit."""
@@ -49,5 +60,6 @@ def commit_paging(radio) -> None:
             # Paging is a convenience; a dialog must not die because it failed.
             pass
 
-    radio.control.key_bindings.add("pageup")(lambda event: _move(event, -1))
-    radio.control.key_bindings.add("pagedown")(lambda event: _move(event, 1))
+    bindings = widget_bindings(radio)
+    bindings.add("pageup")(lambda event: _move(event, -1))
+    bindings.add("pagedown")(lambda event: _move(event, 1))

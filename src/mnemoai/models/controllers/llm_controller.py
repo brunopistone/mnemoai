@@ -91,9 +91,14 @@ class LangChainLLMController(BaseModelController):
         self.reasoning_effort = self.model_id.get("REASONING_EFFORT", None)
         self.reasoning_model = self.model_id.get("REASONING", False)
         self.repetition_penalty = self.model_id.get("REPETITION_PENALTY", None)
-        self.thinking_tokens = self.model_id.get("THINKING_TOKENS", 1024 * 2)
+        configured_budget = self.model_id.get("THINKING_TOKENS")
+        self.thinking_tokens: int = (
+            configured_budget if configured_budget is not None else 2048
+        )
 
-    def initialize_model(self, callbacks: list[BaseCallbackHandler] = None) -> None:
+    def initialize_model(
+        self, callbacks: list[BaseCallbackHandler] | None = None
+    ) -> None:
         """Initialize the LLM model based on the configured ``TYPE``."""
         self._dispatch_provider(self.model_type, callbacks)
 
@@ -105,7 +110,7 @@ class LangChainLLMController(BaseModelController):
         """
         return self._boto_request_config(config.get("LLM", {}))
 
-    def _initialize_bedrock_model(self, callbacks: list = None) -> None:
+    def _initialize_bedrock_model(self, callbacks: list | None = None) -> None:
         """Initialize AWS Bedrock model using LangChain Converse API."""
         from langchain_aws import ChatBedrockConverse
 
@@ -179,7 +184,7 @@ class LangChainLLMController(BaseModelController):
         # kills the turn with an IndexError. See `bedrock_stream_compat`.
         self.model = harden_converse_stream(ChatBedrockConverse(**kwargs))
 
-    def _initialize_mantle_model(self, callbacks: list = None) -> None:
+    def _initialize_mantle_model(self, callbacks: list | None = None) -> None:
         """Initialize an AWS Bedrock Mantle model (see ``models.mantle_factory``;
         protocol chosen via ``API_PROTOCOL``)."""
         from mnemoai.models.mantle_factory import build_mantle_model
@@ -198,7 +203,7 @@ class LangChainLLMController(BaseModelController):
             max_retries=0,  # the agent/auxiliary loops own the retry budget
         )
 
-    def _initialize_litellm_model(self, callbacks: list = None) -> None:
+    def _initialize_litellm_model(self, callbacks: list | None = None) -> None:
         """Initialize LiteLLM model using langchain-litellm."""
         # Deferred: langchain_litellm pulls litellm→transformers→torch (~1.5s),
         # dead weight for every non-litellm provider (kept off the startup path).
@@ -223,7 +228,7 @@ class LangChainLLMController(BaseModelController):
 
         self.model = ChatLiteLLM(model_kwargs=model_kwargs, **kwargs)
 
-    def _initialize_ollama_model(self, callbacks: list = None) -> None:
+    def _initialize_ollama_model(self, callbacks: list | None = None) -> None:
         """Initialize Ollama model using LangChain."""
         from mnemoai.models.chat_models.chat_ollama_wrapper import ChatOllamaWrapper
 
@@ -250,7 +255,7 @@ class LangChainLLMController(BaseModelController):
 
         self.model = ChatOllamaWrapper(**kwargs)
 
-    def _initialize_mlx_model(self, callbacks: list = None) -> None:
+    def _initialize_mlx_model(self, callbacks: list | None = None) -> None:
         """Initialize a model served by a local MLX server (Apple Silicon).
 
         The server speaks the OpenAI protocol, so this reuses ``ChatOpenAI``
@@ -313,7 +318,7 @@ class LangChainLLMController(BaseModelController):
 
         self.model = ChatOpenAIReasoning(**kwargs)
 
-    def _initialize_nebius_model(self, callbacks: list = None) -> None:
+    def _initialize_nebius_model(self, callbacks: list | None = None) -> None:
         """Initialize Nebius Token Factory with its own credentials and endpoint."""
         params, body = build_kwargs("MODEL_ID", "nebius", self)
         self.model = nebius.build_model(
@@ -325,7 +330,7 @@ class LangChainLLMController(BaseModelController):
             timeout=float((config.get("LLM", {}) or {}).get("REQUEST_TIMEOUT", 600)),
         )
 
-    def _initialize_openai_model(self, callbacks: list = None) -> None:
+    def _initialize_openai_model(self, callbacks: list | None = None) -> None:
         """Initialize an OpenAI-compatible model.
 
         ``API_BASE`` (alias ``ENDPOINT_URL``) points at any OpenAI-compatible
@@ -394,7 +399,7 @@ class LangChainLLMController(BaseModelController):
 
         self.model = ChatOpenAIReasoning(**kwargs)
 
-    def _initialize_anthropic_model(self, callbacks: list = None) -> None:
+    def _initialize_anthropic_model(self, callbacks: list | None = None) -> None:
         """Initialize a direct Anthropic API model (``api.anthropic.com`` or a
         custom ``ENDPOINT_URL``), distinct from the Mantle anthropic protocol."""
         from langchain_anthropic import ChatAnthropic
@@ -459,7 +464,7 @@ class LangChainLLMController(BaseModelController):
 
         self.model = ChatAnthropic(**kwargs)
 
-    def _initialize_sagemaker_model(self, callbacks: list = None) -> None:
+    def _initialize_sagemaker_model(self, callbacks: list | None = None) -> None:
         """Initialize SageMaker model using ChatSageMaker wrapper."""
         from mnemoai.models.chat_models.sagemaker_chat import ChatSageMaker
 
@@ -485,12 +490,14 @@ class LangChainLLMController(BaseModelController):
         """The initialized LLM model, initializing it if needed."""
         if self.model is None:
             self.initialize_model()
+        if self.model is None:
+            raise RuntimeError("Provider initialization did not produce a model")
         return self.model
 
     def build_model_variant(
         self,
         overrides: Optional[dict] = None,
-        callbacks: list[BaseCallbackHandler] = None,
+        callbacks: list[BaseCallbackHandler] | None = None,
         non_reasoning: bool = False,
     ) -> BaseChatModel:
         """Build an independent model from this config, with ``overrides`` merged in.
@@ -547,7 +554,7 @@ class LangChainLLMController(BaseModelController):
 
     def build_non_reasoning_model(
         self,
-        callbacks: list[BaseCallbackHandler] = None,
+        callbacks: list[BaseCallbackHandler] | None = None,
         overrides: Optional[dict] = None,
     ) -> BaseChatModel:
         """Build a fresh model instance with extended thinking/reasoning DISABLED.

@@ -9,9 +9,11 @@ concurrent sub-agents, and the distinction between "tokens spent this session"
 import asyncio
 import threading
 from types import SimpleNamespace
+from typing import cast
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 
 from mnemoai.client import usage_tracker as ut
@@ -23,6 +25,8 @@ from mnemoai.utils.review_protocol import ReviewStopped
 
 class _Resp:
     """A response carrying whatever usage_metadata a provider might return."""
+
+    content: str
 
     def __init__(self, usage=None):
         self.usage_metadata = usage
@@ -300,7 +304,7 @@ class TestAgentAndClientWiring:
                 r.content = "code"
                 return r
 
-        r = QueryRouter(_Model(), usage=tracker)
+        r = QueryRouter(cast(BaseChatModel, _Model()), usage=tracker)
         r.usage_model_name = "m"
         r.classify("edit this file")
         assert tracker.totals()["input_tokens"] == 300
@@ -316,7 +320,10 @@ class TestAgentAndClientWiring:
                 r.content = "code"
                 return r
 
-        assert QueryRouter(_Model()).classify("edit this file") == "code"
+        assert (
+            QueryRouter(cast(BaseChatModel, _Model())).classify("edit this file")
+            == "code"
+        )
 
     def test_the_client_report_handles_a_missing_agent(self):
         from mnemoai.client.client import LangGraphClient
@@ -328,14 +335,16 @@ class TestAgentAndClientWiring:
 
 @pytest.fixture
 def agent(monkeypatch):
-    monkeypatch.setitem(config._config_data, "LLM", {"MAX_RETRIES": 2, "RETRY_DELAY": 0})
+    monkeypatch.setitem(
+        config._config_data, "LLM", {"MAX_RETRIES": 2, "RETRY_DELAY": 0}
+    )
     result = LangGraphAgent.__new__(LangGraphAgent)
     result.system_prompt = "test"
     result.callbacks = []
     result.usage_model_name = "actor"
     result.usage = ut.UsageTracker()
     result._last_input_tokens = None
-    result._start_spinner = lambda *a: None
+    result._start_spinner = Mock(return_value=None)
     result._stop_spinner = lambda *a: None
     result._apply_mid_turn_compaction = lambda messages: messages
     return result
@@ -347,7 +356,9 @@ def test_authoritative_empty_stream_recovery_is_counted_once(agent):
     agent._stream_response = Mock(return_value=(initial, False))
     model = SimpleNamespace(model_name="actor", invoke=Mock(return_value=recovered))
     agent._get_route_model = lambda state: model
-    result = agent._call_model({"messages": [SystemMessage(content="test"), HumanMessage(content="Hi")]})
+    result = agent._call_model(
+        {"messages": [SystemMessage(content="test"), HumanMessage(content="Hi")]}
+    )
     assert result["messages"][0].content == "Recovered"
     assert agent.usage.totals()["calls"] == 2
     assert agent.usage.totals()["total_tokens"] == 230
@@ -356,22 +367,33 @@ def test_authoritative_empty_stream_recovery_is_counted_once(agent):
 
 def test_none_stream_and_fallback_invoke_are_distinct_attempts(agent):
     agent._stream_response = Mock(return_value=(None, False))
-    model = SimpleNamespace(model_name="actor", invoke=Mock(return_value=AIMessage(
-        content="Recovered", usage_metadata=_usage(100, 20),
-    )))
+    model = SimpleNamespace(
+        model_name="actor",
+        invoke=Mock(
+            return_value=AIMessage(
+                content="Recovered",
+                usage_metadata=_usage(100, 20),
+            )
+        ),
+    )
     agent._get_route_model = lambda state: model
-    agent._call_model({"messages": [SystemMessage(content="test"), HumanMessage(content="Hi")]})
+    agent._call_model(
+        {"messages": [SystemMessage(content="test"), HumanMessage(content="Hi")]}
+    )
     assert agent.usage.totals()["calls"] == 2
     assert agent.usage.totals()["calls_without_usage"] == 1
     assert agent.usage.totals()["total_tokens"] == 120
 
 
-@pytest.mark.parametrize("error", [
-    RuntimeError("503 service unavailable"),
-    KeyboardInterrupt(),
-    ReviewStopped("Review cancelled"),
-    _ContextOverflow("prompt is too long"),
-])
+@pytest.mark.parametrize(
+    "error",
+    [
+        RuntimeError("503 service unavailable"),
+        KeyboardInterrupt(),
+        ReviewStopped("Review cancelled"),
+        _ContextOverflow("prompt is too long"),
+    ],
+)
 def test_failed_or_cancelled_request_invalidates_previous_context_count(agent, error):
     agent._last_input_tokens = 510_300
     agent._get_route_model = lambda state: object()
@@ -390,42 +412,68 @@ def test_response_without_usage_invalidates_previous_context_count(agent):
     agent._last_input_tokens = 510_300
     agent._get_route_model = lambda state: object()
     agent._stream_response = Mock(return_value=(AIMessage(content="Done"), False))
-    agent._call_model({"messages": [SystemMessage(content="test"), HumanMessage(content="Hi")]})
+    agent._call_model(
+        {"messages": [SystemMessage(content="test"), HumanMessage(content="Hi")]}
+    )
     assert agent._last_input_tokens is None
     assert agent.usage.totals()["calls_without_usage"] == 1
 
 
 def test_decomposition_and_aggregation_are_attributed_without_changing_context(agent):
-    model = SimpleNamespace(model_id="decomposer", callbacks=None, invoke=Mock(return_value=AIMessage(
-        content='[{"description":"Do the task","category":"full"}]', usage_metadata=_usage(200, 20),
-    )))
+    model = SimpleNamespace(
+        model_id="decomposer",
+        callbacks=None,
+        invoke=Mock(
+            return_value=AIMessage(
+                content='[{"description":"Do the task","category":"full"}]',
+                usage_metadata=_usage(200, 20),
+            )
+        ),
+    )
     agent.orchestrator_model = model
     agent._non_reasoning = lambda _: model
     agent._last_input_tokens = 123
     assert agent._decompose_task("Do it", "Decompose", {"full"})
-    agent._stream_response = Mock(return_value=(AIMessage(content="Done", usage_metadata=_usage(100, 10)), False))
-    assert agent._aggregate_results("Do it", [{"task": "Do it", "result": "Done"}], "Summarize") == "Done"
+    agent._stream_response = Mock(
+        return_value=(AIMessage(content="Done", usage_metadata=_usage(100, 10)), False)
+    )
+    assert (
+        agent._aggregate_results(
+            "Do it", [{"task": "Do it", "result": "Done"}], "Summarize"
+        )
+        == "Done"
+    )
     rows = {r["model"]: r for r in agent.usage.snapshot()}
     assert rows["decomposer"]["total_tokens"] == 220
     assert rows["actor"]["total_tokens"] == 110
-    assert agent._last_input_tokens == 123  # auxiliary prompts cannot stand in for parent history
+    assert (
+        agent._last_input_tokens == 123
+    )  # auxiliary prompts cannot stand in for parent history
 
 
 def test_auxiliary_retry_records_failed_attempt_without_duplicating_success(agent):
-    model = SimpleNamespace(model_name="aux", invoke=Mock(side_effect=[
-        RuntimeError("503 service unavailable"),
-        AIMessage(content="OK", usage_metadata=_usage(10, 2)),
-    ]))
+    model = SimpleNamespace(
+        model_name="aux",
+        invoke=Mock(
+            side_effect=[
+                RuntimeError("503 service unavailable"),
+                AIMessage(content="OK", usage_metadata=_usage(10, 2)),
+            ]
+        ),
+    )
     assert agent._aux_invoke(model, [], "Fixture").content == "OK"
     assert agent.usage.totals()["calls"] == 2
     assert agent.usage.totals()["calls_without_usage"] == 1
     assert agent.usage.totals()["total_tokens"] == 12
 
 
-@pytest.mark.parametrize("first", [
-    AIMessage(content="", usage_metadata=_usage(50, 2)),
-    RuntimeError("503 service unavailable"),
-])
+@pytest.mark.parametrize(
+    "first",
+    [
+        AIMessage(content="", usage_metadata=_usage(50, 2)),
+        RuntimeError("503 service unavailable"),
+    ],
+)
 def test_stream_retries_count_discarded_attempt_and_final_response_once(agent, first):
     final = AIMessage(content="OK", usage_metadata=_usage(100, 5))
     agent.model_with_tools = SimpleNamespace(model_name="actor")
@@ -433,10 +481,12 @@ def test_stream_retries_count_discarded_attempt_and_final_response_once(agent, f
     agent._cancelled = lambda: False
     agent._sleep_or_cancel = lambda delay: False
     agent._transient_retry_delay = lambda *a: 0
-    agent._stream_once = Mock(side_effect=[
-        first if isinstance(first, Exception) else (first, False),
-        (final, False),
-    ])
+    agent._stream_once = Mock(
+        side_effect=[
+            first if isinstance(first, Exception) else (first, False),
+            (final, False),
+        ]
+    )
     response, _ = agent._stream_response([], {})
     agent._capture_input_tokens(response)
     totals = agent.usage.totals()
@@ -446,14 +496,24 @@ def test_stream_retries_count_discarded_attempt_and_final_response_once(agent, f
 
 
 def test_compaction_records_real_summary_model_usage(agent):
-    agent.messages = [HumanMessage(content="old"), AIMessage(content="old reply"),
-                      HumanMessage(content="new"), AIMessage(content="new reply")]
+    agent.messages = [
+        HumanMessage(content="old"),
+        AIMessage(content="old reply"),
+        HumanMessage(content="new"),
+        AIMessage(content="new reply"),
+    ]
     agent.session_log = None
     manager = AgentConversationManager(max_tokens=100000)
-    manager._session_blocks = lambda *a: []
-    model = SimpleNamespace(model_name="summary-model", ainvoke=AsyncMock(return_value=AIMessage(
-        content="Earlier facts.", usage_metadata=_usage(1000, 100),
-    )))
+    manager._session_blocks = Mock(side_effect=lambda *a: [])
+    model = SimpleNamespace(
+        model_name="summary-model",
+        ainvoke=AsyncMock(
+            return_value=AIMessage(
+                content="Earlier facts.",
+                usage_metadata=_usage(1000, 100),
+            )
+        ),
+    )
     client = SimpleNamespace(spinner=Mock(), system_prompt="test")
     assert asyncio.run(manager._compact(client, model, agent, keep_recent=2))
     assert agent.usage.snapshot()[0]["model"] == "summary-model"
@@ -463,23 +523,35 @@ def test_compaction_records_real_summary_model_usage(agent):
 
 
 def test_parallel_summary_maps_reduce_and_retry_are_all_counted(monkeypatch):
-    monkeypatch.setitem(config._config_data, "LLM", {"MAX_RETRIES": 2, "RETRY_DELAY": 0})
+    monkeypatch.setitem(
+        config._config_data, "LLM", {"MAX_RETRIES": 2, "RETRY_DELAY": 0}
+    )
     manager = AgentConversationManager(max_tokens=100000)
     original_batch = manager._batch_messages
     manager._batch_messages = lambda messages, budget: (
-        original_batch(messages, budget) if messages
+        original_batch(messages, budget)
+        if messages
         else [[{"content": "one"}], [{"content": "two"}]]
     )
-    model = SimpleNamespace(model_name="summary", ainvoke=AsyncMock(side_effect=[
-        RuntimeError("503 service unavailable"),
-        AIMessage(content="summary A", usage_metadata=_usage(10, 2)),
-        AIMessage(content="summary B", usage_metadata=_usage(10, 2)),
-        AIMessage(content="combined", usage_metadata=_usage(10, 2)),
-    ]))
+    model = SimpleNamespace(
+        model_name="summary",
+        ainvoke=AsyncMock(
+            side_effect=[
+                RuntimeError("503 service unavailable"),
+                AIMessage(content="summary A", usage_metadata=_usage(10, 2)),
+                AIMessage(content="summary B", usage_metadata=_usage(10, 2)),
+                AIMessage(content="combined", usage_metadata=_usage(10, 2)),
+            ]
+        ),
+    )
     tracker = ut.UsageTracker()
-    assert asyncio.run(manager.generate_summary(
-        [], model, record_usage=ut.recorder(tracker, model),
-    ))
+    assert asyncio.run(
+        manager.generate_summary(
+            [],
+            model,
+            record_usage=ut.recorder(tracker, model),
+        )
+    )
     assert tracker.totals()["calls"] == model.ainvoke.call_count == 4
     assert tracker.totals()["calls_without_usage"] == 1
     assert tracker.totals()["total_tokens"] == 36
@@ -491,7 +563,9 @@ def test_an_in_flight_accounting_callback_cannot_pollute_a_cleared_session():
     tracker.reset()
     record(_Resp(_usage(100, 20)))
     assert tracker.totals()["calls"] == 0
-    ut.recorder(tracker, SimpleNamespace(bound=SimpleNamespace(model_id="new session")))(_Resp(_usage(10, 2)))
+    ut.recorder(
+        tracker, SimpleNamespace(bound=SimpleNamespace(model_id="new session"))
+    )(_Resp(_usage(10, 2)))
     assert tracker.snapshot()[0]["model"] == "new session"
     assert tracker.totals()["total_tokens"] == 12
 

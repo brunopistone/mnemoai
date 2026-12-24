@@ -45,8 +45,8 @@ def isolated_logging(tmp_path, monkeypatch):
         [getattr(h.formatter, "hint", None) for h in app.handlers],
     )
     logger_mod._file_handler = None
-    sys._mnemoai_excepthooks = False
-    sys._mnemoai_warning_capture = False
+    setattr(sys, "_mnemoai_excepthooks", False)
+    setattr(sys, "_mnemoai_warning_capture", False)
     logger_mod._seen_warnings.clear()
     yield tmp_path
     handler = logger_mod._file_handler
@@ -61,16 +61,19 @@ def isolated_logging(tmp_path, monkeypatch):
         threading.excepthook,
         warnings.showwarning,
         logger_mod._file_handler,
-        sys._mnemoai_excepthooks,
-        sys._mnemoai_warning_capture,
+        excepthooks,
+        warning_capture,
         seen,
         hints,
     ) = saved
+    setattr(sys, "_mnemoai_excepthooks", excepthooks)
+    setattr(sys, "_mnemoai_warning_capture", warning_capture)
     logger_mod._seen_warnings.clear()
     logger_mod._seen_warnings.update(seen)
     for h, hint in zip(app.handlers, hints):
         if hint is not None:
-            h.formatter.hint = hint
+            assert h.formatter is not None
+            setattr(h.formatter, "hint", hint)
 
 
 def _record(message="boom", exc_info=None, level=logging.ERROR):
@@ -80,8 +83,8 @@ def _record(message="boom", exc_info=None, level=logging.ERROR):
 def _exc_info():
     try:
         raise ZeroDivisionError("division by zero")
-    except ZeroDivisionError:
-        return sys.exc_info()
+    except ZeroDivisionError as exc:
+        return type(exc), exc, exc.__traceback__
 
 
 class TestConsoleFormatter:
@@ -372,7 +375,7 @@ class TestWarningCapture:
     def test_a_broken_warning_is_swallowed(self, isolated_logging):
         logger_mod.enable_file_logging()
 
-        class Boom:
+        class Boom(Warning):
             def __str__(self):
                 raise ValueError("unprintable")
 

@@ -10,7 +10,7 @@ import yaml
 from mnemoai.utils.config import Config, PromptError
 
 
-def _config_with_prompts(prompts: dict, config_data: dict = None) -> Config:
+def _config_with_prompts(prompts: dict, config_data: dict | None = None) -> Config:
     """A throwaway Config-like instance with controlled prompts/config dicts.
 
     Uses ``object.__new__`` (NOT ``Config()`` / ``Config.__new__``) so we do not

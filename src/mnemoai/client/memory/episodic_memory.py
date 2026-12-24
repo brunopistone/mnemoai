@@ -1,7 +1,7 @@
 """Episodic memory manager for storing and retrieving task solutions."""
 
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence
 
 import tiktoken
 
@@ -11,13 +11,16 @@ from mnemoai.utils.tool_results import is_error_result
 
 from .episode_tools import NO_TOOLS, clip_task, format_tools
 
+if TYPE_CHECKING:
+    from langchain_core.messages import BaseMessage
+
 
 class EpisodicMemoryManager:
     """Manages episodic memory - past task solutions with tool usage patterns."""
 
     def __init__(
         self,
-        persist_path: str = None,
+        persist_path: str | None = None,
         store_type: str = "chroma",
         embeddings_controller=None,
     ):
@@ -30,6 +33,9 @@ class EpisodicMemoryManager:
         """
         if not embeddings_controller:
             raise ValueError("embeddings_controller is required for episodic memory")
+
+        if persist_path is None:
+            raise ValueError("persist_path is required for episodic memory")
 
         self._encoder = None
 
@@ -244,7 +250,7 @@ class EpisodicMemoryManager:
 
 def is_task_successful(
     agent_response: str,
-    agent_messages: List[Dict[str, Any]],
+    agent_messages: Sequence["BaseMessage | dict[str, Any]"],
     next_user_message: Optional[str] = None,
 ) -> bool:
     """Determine if a task was successfully completed.

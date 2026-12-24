@@ -95,7 +95,7 @@ def current_cwd() -> str:
         return _cwd
 
 
-def set_cwd(path: str) -> bool:
+def set_cwd(path: str | None) -> bool:
     """Record ``path`` as the directory for subsequent commands; True if it took.
 
     Rejects anything that isn't an existing directory, so a garbled probe result

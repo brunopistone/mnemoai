@@ -13,12 +13,15 @@ built still fails startup with its own exception.
 """
 
 import threading
+from typing import cast
 
 import pytest
+from mcp.types import Tool
 
 import mnemoai.client.client as client_mod
 from mnemoai.client.client import LangGraphClient
-from mnemoai.client.mcp_tool_wrapper import MultiMCPClient
+from mnemoai.client.mcp_tool_wrapper import MCPToolWrapper, MultiMCPClient
+from mnemoai.client.ui.streaming_callback import StreamingCallbackHandler
 
 _BARRIER_TIMEOUT = 5.0
 
@@ -90,7 +93,7 @@ def client(monkeypatch, tmp_path):
     monkeypatch.setattr(client_mod, "LangGraphAgent", _Agent)
 
     c = LangGraphClient.__new__(LangGraphClient)
-    c.callback_handler = object()
+    c.callback_handler = cast(StreamingCallbackHandler, object())
     c.tools = []
     c.agent = None
     c.model = None
@@ -178,8 +181,8 @@ def test_interactive_start_uses_builtins_without_waiting_for_external_tools(clie
         def __enter__(self):
             return self
 
-        def __exit__(self, *args):
-            return False
+        def __exit__(self, exc_type, exc_val, exc_tb):
+            return None
 
         def list_tools_sync(self):
             pytest.fail("interactive start must not wait for external schemas")
@@ -199,9 +202,12 @@ def test_failed_tool_rebinding_can_be_retried_without_losing_the_snapshot(client
     class BackgroundMCP(MultiMCPClient):
         def __init__(self):
             self._startup = object()
-            self.complete = ["builtin", "external"]
+            self.complete = [
+                MCPToolWrapper(Tool(name=name, inputSchema={}), mcp_client=None)
+                for name in ("builtin", "external")
+            ]
 
-        def finish_startup(self, wait=False):
+        def finish_startup(self, *, wait=True):
             return self.complete
 
     class Agent:
@@ -233,6 +239,7 @@ def test_no_worker_thread_outlives_the_boot(client):
 
     client.start()
 
+    leftover = set()
     for _ in range(50):
         leftover = {t.name for t in threading.enumerate()} - before
         if not any(name.startswith("model") for name in leftover):

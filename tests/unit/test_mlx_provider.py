@@ -21,6 +21,9 @@ from unittest.mock import MagicMock
 import numpy as np
 import pytest
 
+from mnemoai.models.chat_models.chat_openai_reasoning import ChatOpenAIReasoning
+from tests.assertions import require_value
+
 
 @pytest.fixture
 def patch_chat_openai(monkeypatch):
@@ -243,6 +246,7 @@ class TestParamsReachTheRequestBody:
         ctrl = _llm(monkeypatch, dict(self.PAYLOAD_PARAMS))
         ctrl.initialize_model()  # real ChatOpenAI: unknown kwargs would raise here
         model = ctrl.get_model()
+        assert isinstance(model, ChatOpenAIReasoning)
         payload = model._get_request_payload([("human", "hi")])
         assert payload["model"] == "qwen-agentcoder"
         assert payload["temperature"] == 0.6 and payload["top_p"] == 0.95
@@ -274,7 +278,9 @@ class TestParamsReachTheRequestBody:
 
         ctrl = _llm(monkeypatch, dict(self.PAYLOAD_PARAMS))
         ctrl.initialize_model()
-        payload = ctrl.get_model()._get_request_payload([("human", "hi")])
+        model = ctrl.get_model()
+        assert isinstance(model, ChatOpenAIReasoning)
+        payload = model._get_request_payload([("human", "hi")])
 
         accepted = set(inspect.signature(Completions.create).parameters)
         unexpected = set(payload) - accepted
@@ -429,7 +435,7 @@ class TestEndpointUrlAlias:
     def test_declared_so_a_model_switch_cannot_prune_it(self, section):
         from mnemoai.models.provider_params import supported_keys
 
-        assert "ENDPOINT_URL" in supported_keys(section, "mlx")
+        assert "ENDPOINT_URL" in require_value(supported_keys(section, "mlx"))
 
     def test_chat_uses_it_as_the_base_url(self, patch_chat_openai, monkeypatch):
         ctrl = _llm(

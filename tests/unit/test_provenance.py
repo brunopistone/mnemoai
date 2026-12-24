@@ -4,11 +4,14 @@ import json
 import os
 import re
 import time
+from types import SimpleNamespace
+from typing import cast
 
 import pytest
 
 from mnemoai.client import provenance
 from mnemoai.client.provenance import Change, ProvenanceLog
+from mnemoai.client.session_log import SessionLog
 
 _ANSI = re.compile(r"\033\[[0-9;]*m")
 
@@ -48,8 +51,12 @@ def rows(log) -> list:
 
 class TestRecord:
     def test_the_two_changing_tools_are_recorded(self, log):
-        log.record("fs_write", {"path": "/tmp/w", "command": "create", "file_text": "a\n"})
-        log.record("file_edit", {"file_path": "/tmp/e", "old_string": "a", "new_string": "b"})
+        log.record(
+            "fs_write", {"path": "/tmp/w", "command": "create", "file_text": "a\n"}
+        )
+        log.record(
+            "file_edit", {"file_path": "/tmp/e", "old_string": "a", "new_string": "b"}
+        )
         assert [r["tool"] for r in rows(log)] == ["fs_write", "file_edit"]
 
     def test_a_read_is_not_a_change(self, log):
@@ -110,31 +117,48 @@ class TestRecord:
     def test_stored_details_carry_no_terminal_escapes(self, log):
         # What is stored must outlive the report that displays it: colors belong
         # to the renderer, not to the record.
-        log.record("fs_write", {"path": "/tmp/w", "command": "create", "file_text": "a\n"})
-        log.record("file_edit", {"file_path": "/tmp/e", "old_string": "a", "new_string": "b"})
+        log.record(
+            "fs_write", {"path": "/tmp/w", "command": "create", "file_text": "a\n"}
+        )
+        log.record(
+            "file_edit", {"file_path": "/tmp/e", "old_string": "a", "new_string": "b"}
+        )
         assert all("\033" not in json.dumps(r) for r in rows(log))
 
 
 class TestDescribeChange:
     def test_a_replacement_counts_both_sides(self):
-        assert provenance.describe_change(
-            "file_edit", {"old_string": "a\nb\n", "new_string": "x\ny\nz\n"}
-        ) == "+3 -2"
+        assert (
+            provenance.describe_change(
+                "file_edit", {"old_string": "a\nb\n", "new_string": "x\ny\nz\n"}
+            )
+            == "+3 -2"
+        )
 
     def test_an_insertion_names_its_line(self):
-        assert provenance.describe_change(
-            "fs_write", {"command": "insert", "insert_line": 12, "new_str": "a\nb\n"}
-        ) == "+2 at line 12"
+        assert (
+            provenance.describe_change(
+                "fs_write",
+                {"command": "insert", "insert_line": 12, "new_str": "a\nb\n"},
+            )
+            == "+2 at line 12"
+        )
 
     def test_a_create_reports_the_size_written(self):
-        assert provenance.describe_change(
-            "fs_write", {"command": "create", "file_text": "a\nb\nc\n"}
-        ) == "wrote 3 lines"
+        assert (
+            provenance.describe_change(
+                "fs_write", {"command": "create", "file_text": "a\nb\nc\n"}
+            )
+            == "wrote 3 lines"
+        )
 
     def test_an_append_says_so(self):
-        assert provenance.describe_change(
-            "fs_write", {"command": "append", "new_str": "one line"}
-        ) == "+1 appended"
+        assert (
+            provenance.describe_change(
+                "fs_write", {"command": "append", "new_str": "one line"}
+            )
+            == "+1 appended"
+        )
 
     def test_an_unterminated_last_line_still_counts(self):
         assert provenance._lines("a\nb") == 2
@@ -314,11 +338,7 @@ class TestRenderOverview:
 
 class TestReport:
     def _client(self, session_id="s1"):
-        class _Log:
-            pass
-
-        log = _Log()
-        log.session_id = session_id
+        log = SimpleNamespace(session_id=session_id)
 
         class _Agent:
             session_log = log
@@ -383,7 +403,7 @@ class TestWiring:
             next_turn = 5
             session_id = "sid"
 
-        agent.session_log = _SessionLog()
+        agent.session_log = cast(SessionLog, _SessionLog())
         agent._turn_prompt = "add the footer"
         agent._record_file_activity("file_edit", {"file_path": "/tmp/e"})
         record = rows(log)[0]
@@ -447,6 +467,8 @@ class TestWiring:
             for _, items in ChatInterface._COMMAND_GROUPS
             for cmd, _ in items
         )
+
+
 def test_colliding_directory_slugs_keep_new_provenance_scoped(tmp_path, monkeypatch):
     from mnemoai.client import provenance
 

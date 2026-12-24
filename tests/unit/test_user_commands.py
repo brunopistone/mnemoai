@@ -14,6 +14,7 @@ from mnemoai.client.user_commands import (
     UserCommandStore,
     substitute,
 )
+from tests.assertions import require_value
 
 
 @pytest.fixture(autouse=True)
@@ -154,7 +155,11 @@ class TestScan:
         _write(
             tmp_path,
             "long.md",
-            "---\ndescription: " + "d" * 200 + "\nargument_hint: " + "h" * 200 + "\n---\n\nbody\n",
+            "---\ndescription: "
+            + "d" * 200
+            + "\nargument_hint: "
+            + "h" * 200
+            + "\n---\n\nbody\n",
         )
         (cmd,) = UserCommandStore(root=tmp_path).list_commands()
         assert len(cmd.description) <= user_commands._MAX_DESC_CHARS
@@ -201,7 +206,7 @@ class TestExpand:
 
     def test_expands_with_no_arguments(self, tmp_path):
         _write(tmp_path, "explain.md", "Explain $ARGUMENTS in this repo.\n")
-        _, prompt = UserCommandStore(root=tmp_path).expand("/explain")
+        _, prompt = require_value(UserCommandStore(root=tmp_path).expand("/explain"))
         assert prompt == "Explain  in this repo."
 
     def test_case_insensitive_lookup(self, tmp_path):
@@ -218,7 +223,9 @@ class TestExpand:
 
     def test_path_prefixed_message_is_not_a_command(self, tmp_path):
         _write(tmp_path, "usr.md", "body\n")
-        assert UserCommandStore(root=tmp_path).expand("/usr/local/bin is on PATH") is None
+        assert (
+            UserCommandStore(root=tmp_path).expand("/usr/local/bin is on PATH") is None
+        )
 
     def test_get_accepts_slash_or_bare(self, tmp_path):
         _write(tmp_path, "x.md", "body\n")

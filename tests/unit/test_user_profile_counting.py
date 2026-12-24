@@ -14,7 +14,9 @@ fix can't undo what was written before it.
 import json
 import os
 import tempfile
+from typing import cast
 
+from mnemoai.client.agent.agent import LangGraphAgent
 from mnemoai.client.managers.user_profile_manager import UserProfileManager
 from mnemoai.client.memory.reflector import current_turn_messages
 
@@ -27,9 +29,7 @@ def _turn(n):
 
 
 def _manager():
-    return UserProfileManager(
-        profile_path=os.path.join(tempfile.mkdtemp(), "p.json")
-    )
+    return UserProfileManager(profile_path=os.path.join(tempfile.mkdtemp(), "p.json"))
 
 
 class TestEachTurnIsCountedOnce:
@@ -65,12 +65,22 @@ class TestEachTurnIsCountedOnce:
         m = _manager()
         turn = [{"role": "user", "content": [{"text": "fix the bug in python"}]}]
         for i in range(3):
-            turn.append({"role": "assistant", "content": [{"toolUse": {"name": "fs_read"}}]})
-            turn.append({
-                "role": "user",
-                "content": [{"toolResult": {"toolUseId": f"c{i}",
-                                            "content": [{"text": "file body"}]}}],
-            })
+            turn.append(
+                {"role": "assistant", "content": [{"toolUse": {"name": "fs_read"}}]}
+            )
+            turn.append(
+                {
+                    "role": "user",
+                    "content": [
+                        {
+                            "toolResult": {
+                                "toolUseId": f"c{i}",
+                                "content": [{"text": "file body"}],
+                            }
+                        }
+                    ],
+                }
+            )
         turn.append({"role": "assistant", "content": [{"text": "done"}]})
         m.analyze_conversation(turn)
         assert m.profile["interaction_count"] == 1
@@ -82,10 +92,12 @@ class TestEachTurnIsCountedOnce:
         for n in range(1, 4):
             turn = [{"role": "user", "content": [{"text": f"prompt {n} about python"}]}]
             for i in range(4):
-                turn.append({
-                    "role": "user",
-                    "content": [{"toolResult": {"toolUseId": f"c{n}{i}"}}],
-                })
+                turn.append(
+                    {
+                        "role": "user",
+                        "content": [{"toolResult": {"toolUseId": f"c{n}{i}"}}],
+                    }
+                )
             m.analyze_conversation(turn)
         assert m.profile["interaction_count"] == 3
 
@@ -94,7 +106,9 @@ class TestEachTurnIsCountedOnce:
         turn = [{"role": "user", "content": [{"text": "do the thing"}]}]
         for i in range(3):
             turn.append({"role": "assistant", "content": [{"toolUse": {"name": "x"}}]})
-            turn.append({"role": "user", "content": [{"toolResult": {"toolUseId": f"c{i}"}}]})
+            turn.append(
+                {"role": "user", "content": [{"toolResult": {"toolUseId": f"c{i}"}}]}
+            )
         turn.append({"role": "assistant", "content": [{"text": "done"}]})
         assert len(current_turn_messages(turn)) == len(turn)
 
@@ -103,7 +117,7 @@ class TestEachTurnIsCountedOnce:
         from mnemoai.client.client import LangGraphClient
 
         c = LangGraphClient.__new__(LangGraphClient)
-        c.agent = type("_A", (), {"messages": messages})()
+        c.agent = cast(LangGraphAgent, type("_A", (), {"messages": messages})())
         c.profile_manager = _manager()
         return c
 
@@ -116,16 +130,20 @@ class TestEachTurnIsCountedOnce:
         from mnemoai.client import client as client_mod
 
         monkeypatch.setattr(
-            client_mod.config, "get",
+            client_mod.config,
+            "get",
             lambda k, d=None: {"USE_PROFILING": True} if k == "PROFILE" else d,
         )
         history = []
         for n in range(1, 6):
-            history += [HumanMessage(content=f"prompt {n} about python"),
-                        AIMessage(content="an answer")]
+            history += [
+                HumanMessage(content=f"prompt {n} about python"),
+                AIMessage(content="an answer"),
+            ]
         c = self._client(history)
         # Five turns of accumulated history; profiling each turn in sequence.
         for n in range(1, 6):
+            assert c.agent is not None
             c.agent.messages = history[: n * 2]
             c._profile_turn()
         assert c.profile_manager.profile["interaction_count"] == 5
@@ -136,7 +154,8 @@ class TestEachTurnIsCountedOnce:
         from mnemoai.client import client as client_mod
 
         monkeypatch.setattr(
-            client_mod.config, "get",
+            client_mod.config,
+            "get",
             lambda k, d=None: {"USE_PROFILING": False} if k == "PROFILE" else d,
         )
         c = self._client([HumanMessage(content="hello there")])
@@ -150,12 +169,13 @@ class TestEachTurnIsCountedOnce:
         from mnemoai.client import client as client_mod
 
         monkeypatch.setattr(
-            client_mod.config, "get",
+            client_mod.config,
+            "get",
             lambda k, d=None: {"USE_PROFILING": True} if k == "PROFILE" else d,
         )
         c = self._client([HumanMessage(content="hello there")])
 
-        def _boom(_messages):
+        def _boom(messages):
             raise KeyError("interaction_count")
 
         c.profile_manager.analyze_conversation = _boom
@@ -322,7 +342,9 @@ class TestTechnicalLevelNeedsEvidence:
     """
 
     def _fresh(self):
-        return UserProfileManager(profile_path=os.path.join(tempfile.mkdtemp(), "p.json"))
+        return UserProfileManager(
+            profile_path=os.path.join(tempfile.mkdtemp(), "p.json")
+        )
 
     def _say(self, m, text, turns=1):
         for _ in range(turns):
@@ -332,7 +354,9 @@ class TestTechnicalLevelNeedsEvidence:
     def test_a_prompt_without_listed_terms_does_not_move_the_trait(self):
         m = self._fresh()
         before = m.profile["technical_level"]
-        after = self._say(m, "please check what memory features I am shipping", turns=20)
+        after = self._say(
+            m, "please check what memory features I am shipping", turns=20
+        )
         assert after == before == 0.5, "absence of jargon was folded as a 0.0 signal"
 
     def test_twenty_ordinary_prompts_no_longer_reach_the_beginner_bucket(self):

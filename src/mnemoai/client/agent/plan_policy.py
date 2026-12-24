@@ -201,7 +201,7 @@ def is_plan_file(path: str) -> bool:
 
 def is_blocked_by_plan_mode(
     tool_name: str,
-    tool_args: dict = None,
+    tool_args: dict | None = None,
     *,
     plan_active: bool,
     readonly_hint: bool = False,

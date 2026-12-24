@@ -14,11 +14,14 @@ import json
 import sys
 import threading
 from functools import partial
+from typing import cast
 
 import pytest
+from mcp.server.fastmcp import FastMCP
 
 import mnemoai.server.tools.web_crawler as wc
 import mnemoai.server.tools.web_search as ws
+from tests.assertions import require_value
 
 
 class _CapturingMCP:
@@ -82,9 +85,9 @@ def web_search(monkeypatch):
 
     monkeypatch.setattr("brave_search_python_client.WebSearchRequest", _fake_request)
     mcp = _CapturingMCP()
-    ws.register_web_search_tools(mcp)
+    ws.register_web_search_tools(cast(FastMCP, mcp))
     fn = partial(mcp.registered["web_search"])
-    fn._captured = captured  # expose for assertions
+    setattr(fn, "_captured", captured)  # expose the request captured by this fixture
     return fn
 
 
@@ -115,7 +118,7 @@ class TestWebSearch:
         import os
 
         os.environ.setdefault("BRAVE_API_KEY", "x")
-        ws.register_web_search_tools(mcp)
+        ws.register_web_search_tools(cast(FastMCP, mcp))
         tool_doc = mcp.registered["web_search"].__doc__
         assert tool_doc is not None  # must remain a real docstring (not None)
         assert "CITE" in tool_doc
@@ -143,6 +146,8 @@ class _FakeResult:
 class _FakeCrawler:
     """Async context manager stand-in; records the config passed to arun."""
 
+    _markdown: str
+
     last_config = None
 
     def __init__(self, *a, **kw):
@@ -165,7 +170,7 @@ def web_crawler(monkeypatch):
     # Default: RAG disabled so the inline path is exercised.
     monkeypatch.setattr(wc.config, "get", lambda key, default=None: default)
     mcp = _CapturingMCP()
-    wc.register_web_crawler_tools(mcp)
+    wc.register_web_crawler_tools(cast(FastMCP, mcp))
     return mcp.registered["web_crawler"]
 
 
@@ -224,7 +229,7 @@ class TestWebCrawler:
         _FakeCrawler._markdown = "hi"
         _FakeCrawler.last_config = None
         run(web_crawler("https://example.com"))
-        assert _FakeCrawler.last_config.page_timeout == 60000
+        assert require_value(_FakeCrawler.last_config).page_timeout == 60000
 
     def test_page_timeout_from_config_override(self, monkeypatch):
         monkeypatch.setattr("crawl4ai.AsyncWebCrawler", _FakeCrawler)
@@ -236,10 +241,11 @@ class TestWebCrawler:
 
         monkeypatch.setattr(wc.config, "get", _cfg)
         mcp = _CapturingMCP()
-        wc.register_web_crawler_tools(mcp)
+        wc.register_web_crawler_tools(cast(FastMCP, mcp))
         _FakeCrawler._markdown = "hi"
         run(mcp.registered["web_crawler"]("https://example.com"))
-        assert _FakeCrawler.last_config.page_timeout == 15000
+        assert _FakeCrawler.last_config is not None
+        assert require_value(_FakeCrawler.last_config).page_timeout == 15000
 
     def test_invalid_url_rejected(self, web_crawler):
         out = json.loads(run(web_crawler("not-a-url")))

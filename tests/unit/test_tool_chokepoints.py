@@ -18,14 +18,18 @@ these tests are also what would catch it being re-forked.
 import logging
 import threading
 from contextlib import contextmanager
+from typing import cast
+from unittest.mock import Mock
 
 import pytest
 from langchain_core.messages import AIMessage, ToolMessage
 
 from mnemoai.client import hooks
 from mnemoai.client.agent import tool_loop
-from mnemoai.client.agent.agent import LangGraphAgent
+from mnemoai.client.agent.agent import AgentState, LangGraphAgent
 from mnemoai.client.review_evidence import Capture
+from mnemoai.client.session_log import SessionLog
+from tests.assertions import require_instance
 
 
 @contextmanager
@@ -76,13 +80,13 @@ def _agent(tools):
     a._stop_spinner = lambda *x, **k: None
     a._effective_route = lambda state: None
     a._run_spawn_batch = lambda tool_calls: {}
-    a._is_blocked_by_plan_mode = lambda *x: False
-    a._confirm_tool = lambda *x: True
+    a._is_blocked_by_plan_mode = Mock(return_value=False)
+    a._confirm_tool = Mock(return_value=True)
 
     def _invoke_tool(tool, name, args, quiet=False):
         return tool.invoke(args)
 
-    a._invoke_tool = _invoke_tool
+    a._invoke_tool = Mock(side_effect=_invoke_tool)
     return a
 
 
@@ -110,11 +114,11 @@ def test_stop_prevents_each_subsequent_dispatch(stop_at):
 
     tools = [_Tool("first", first), _Tool("second", lambda _: ran.append("second"))]
     agent = _agent(tools)
-    agent._run_hooks = lambda *args, **kwargs: (
+    agent._run_hooks = Mock(side_effect=lambda *args, **kwargs: (
         store.request_stop_all() if stop_at == "hook" else None
-    ) or hooks.Outcome()
+    ) or hooks.Outcome())
     if stop_at == "approval":
-        agent._confirm_tool = lambda *args: store.request_stop_all() or True
+        agent._confirm_tool = Mock(side_effect=lambda *args: store.request_stop_all() or True)
     messages = []
     tool_loop.run_tool_calls(
         agent, [{"name": t.name, "args": {}, "id": t.name} for t in tools],
@@ -131,13 +135,14 @@ def test_actual_tools_node_retains_completed_results_on_interrupt():
 
     tools = [_Tool("first"), _Tool("second", interrupt)]
     agent = _agent(tools)
-    state = {"messages": [AIMessage(content="", tool_calls=[
+    state: AgentState = {"messages": [AIMessage(content="", tool_calls=[
         {"name": t.name, "args": {}, "id": t.name} for t in tools
     ])]}
     with pytest.raises(KeyboardInterrupt):
         agent._execute_tools(state)
     assert state["messages"][-1].content == "first-out"
-    assert agent._interrupted_node_state["messages"][-1].tool_call_id == "first"
+    assert agent._interrupted_node_state is not None
+    assert require_instance(agent._interrupted_node_state, dict)["messages"][-1].tool_call_id == "first"
 
 
 def test_shell_cwd_change_reaches_file_permission_gate_and_execution(tmp_path):
@@ -152,7 +157,7 @@ def test_shell_cwd_change_reaches_file_permission_gate_and_execution(tmp_path):
     ]
     agent = _agent(tools)
     agent._workspace = Workspace(str(tmp_path))
-    agent._confirm_tool = lambda name, args: seen.append(("gate", args.get("path"))) or True
+    agent._confirm_tool = Mock(side_effect=lambda name, args: seen.append(("gate", args.get("path"))) or True)
     tool_loop.run_tool_calls(agent, [
         {"name": "execute_bash", "id": "cd", "args": {"command": "cd child"}},
         {"name": "fs_write", "id": "write", "args": {"path": "notes.txt", "command": "create"}},
@@ -204,7 +209,7 @@ def test_review_observes_but_never_answers_the_confirmation_gate(tmp_path, allow
     ran = []
     agent = _agent([_Tool("execute_bash", lambda args: ran.append(args) or '{"exit_code":0}')])
     agent._review_capture = Capture("task", tmp_path)
-    agent._confirm_tool = lambda *a: allowed
+    agent._confirm_tool = Mock(side_effect=lambda *a: allowed)
     _run(agent, name="execute_bash", args={"command": "pytest"})
     assert bool(ran) is allowed
     assert agent._review_capture.tools[0]["status"] == ("completed" if allowed else "blocked")
@@ -225,8 +230,8 @@ def test_background_observations_cannot_contaminate_a_foreground_review(tmp_path
 def test_review_capture_cannot_bypass_plan_mode(tmp_path):
     agent = _agent([_Tool("fs_write", lambda args: pytest.fail("plan mode must block"))])
     agent._review_capture = Capture("task", tmp_path)
-    agent._is_blocked_by_plan_mode = lambda *a: True
-    agent._confirm_tool = lambda *a: pytest.fail("plan mode runs before approval")
+    agent._is_blocked_by_plan_mode = Mock(return_value=True)
+    agent._confirm_tool = Mock(side_effect=lambda *a: pytest.fail("plan mode runs before approval"))
     _run(agent, name="fs_write", args={"path": "file"})
     assert agent._review_capture.tools[0]["status"] == "blocked"
 
@@ -251,14 +256,14 @@ class TestMainLoopChokepoint:
             seen.append(name)
             return "gated"
 
-        a._invoke_tool = _invoke_tool
+        a._invoke_tool = Mock(side_effect=_invoke_tool)
         assert [m.content for m in _run(a, name="git_safe")] == ["gated"]
         assert seen == ["git_safe"]
 
     def test_a_denied_confirmation_does_not_run_the_tool(self):
         ran = []
         a = _agent([_Tool("execute_bash", lambda args: ran.append(args) or "ok")])
-        a._confirm_tool = lambda *x: False
+        a._confirm_tool = Mock(return_value=False)
         out = _run(a, name="execute_bash", args={"command": "rm -rf /tmp/x"})
         assert [m.content for m in out] == ["User declined to run this command."]
         assert ran == []  # the gate ran BEFORE the tool, not after
@@ -271,9 +276,9 @@ class TestMainLoopChokepoint:
         # same args, can't classify what it can't read.
         a = _agent([_Tool("execute_bash")])
         asked, planned = [], []
-        a._confirm_tool = lambda name, args: asked.append((name, args)) or True
+        a._confirm_tool = Mock(side_effect=lambda name, args: asked.append((name, args)) or True)
         a._is_blocked_by_plan_mode = (
-            lambda name, args: planned.append((name, args)) or False
+            Mock(side_effect=lambda name, args: planned.append((name, args)) or False)
         )
         _run(a, name="execute_bash", args={'command="ls -la"': ""})
         assert asked == [("execute_bash", {"command": "ls -la"})]
@@ -282,10 +287,10 @@ class TestMainLoopChokepoint:
     def test_plan_mode_blocks_before_confirming(self):
         # A blocked tool must never even prompt: the block is above the gate.
         a = _agent([_Tool("fs_write")])
-        a._is_blocked_by_plan_mode = lambda *x: True
-        a._confirm_tool = lambda *x: (_ for _ in ()).throw(
+        a._is_blocked_by_plan_mode = Mock(return_value=True)
+        a._confirm_tool = Mock(side_effect=lambda *x: (_ for _ in ()).throw(
             AssertionError("blocked tool must not reach the confirm gate")
-        )
+        ))
         out = _run(a, name="fs_write", args={"path": "/tmp/x", "command": "create"})
         assert "plan mode is active" in out[0].content
 
@@ -329,7 +334,7 @@ class TestMainLoopChokepoint:
         # An unanswered tool_call_id is a provider-level error, so each call must
         # produce one message whatever branch it takes.
         a = _agent([_Tool("grep_search"), _Tool("fs_write")])
-        a._is_blocked_by_plan_mode = lambda name, args: name == "fs_write"
+        a._is_blocked_by_plan_mode = Mock(side_effect=lambda name, args: name == "fs_write")
         ai = AIMessage(
             content="",
             tool_calls=[
@@ -345,9 +350,9 @@ class TestMainLoopChokepoint:
         # exit_plan_mode / spawn_agent / ask_user_question are handled here, not
         # via MCP: they must not be looked up in the tool list at all.
         a = _agent([])
-        a._client_side_tool_message = lambda name, args, tid, spawn=None: ToolMessage(
+        a._client_side_tool_message = Mock(side_effect=lambda name, args, tid, spawn=None: ToolMessage(
             content="handled here", tool_call_id=tid, name=name
-        )
+        ))
         out = _run(a, name="exit_plan_mode", args={"plan": "do it"})
         assert [m.content for m in out] == ["handled here"]
 
@@ -365,10 +370,10 @@ def _worker_agent(tools, turns):
     a.callbacks = []
     a.verbose = False
     a.tools = tools
-    a._extract_visible = lambda c: c if isinstance(c, str) else ""
-    a._is_blocked_by_plan_mode = lambda *x: False
-    a._confirm_tool = lambda *x: True
-    a._invoke_tool = lambda tool, name, args, quiet=False: tool.invoke(args)
+    a._extract_visible = Mock(side_effect=lambda c: c if isinstance(c, str) else "")
+    a._is_blocked_by_plan_mode = Mock(return_value=False)
+    a._confirm_tool = Mock(return_value=True)
+    a._invoke_tool = Mock(side_effect=lambda tool, name, args, quiet=False: tool.invoke(args))
     state = {"i": 0}
 
     def _stream_response(msgs, config, model=None, quiet=False, **k):
@@ -376,8 +381,7 @@ def _worker_agent(tools, turns):
         state["i"] += 1
         return r, False
 
-    a._stream_response = _stream_response
-    a._worker_messages_seen = lambda: None
+    a._stream_response = Mock(side_effect=_stream_response)
     return a
 
 
@@ -411,7 +415,7 @@ class TestWorkerLoopChokepoint:
     def test_failed_results_record_no_edit_and_fire_failure_hooks(self, result):
         a = _agent([_Tool("fs_write", lambda args: result)])
         recorded, events = [], []
-        a._record_file_activity = lambda *args: recorded.append(args)
+        a._record_file_activity = Mock(side_effect=lambda *args: recorded.append(args))
         a._run_hooks = lambda event, *args, **kwargs: events.append(event) or hooks.Outcome()
         _run(a, name="fs_write")
         assert recorded == []
@@ -438,7 +442,7 @@ class TestWorkerLoopChokepoint:
                 AIMessage(content="stopped"),
             ],
         )
-        a._confirm_tool = lambda *x: False
+        a._confirm_tool = Mock(return_value=False)
         text, saveable = a._run_worker_loop(object(), a.tools, "task", quiet=True)
         assert text == "stopped"
         declined = [m for m in saveable if isinstance(m, ToolMessage)]
@@ -450,10 +454,10 @@ class TestWorkerLoopChokepoint:
             [_Tool("fs_write")],
             [_tool_turn("fs_write"), AIMessage(content="planned")],
         )
-        a._is_blocked_by_plan_mode = lambda *x: True
-        a._confirm_tool = lambda *x: (_ for _ in ()).throw(
+        a._is_blocked_by_plan_mode = Mock(return_value=True)
+        a._confirm_tool = Mock(side_effect=lambda *x: (_ for _ in ()).throw(
             AssertionError("blocked tool must not reach the confirm gate")
-        )
+        ))
         _, saveable = a._run_worker_loop(object(), a.tools, "task", quiet=True)
         blocked = [m for m in saveable if isinstance(m, ToolMessage)]
         assert "plan mode is active" in blocked[0].content
@@ -464,7 +468,7 @@ class TestWorkerLoopChokepoint:
         )
         seen = []
         a._invoke_tool = (
-            lambda tool, name, args, quiet=False: seen.append(name) or "gated"
+            Mock(side_effect=lambda tool, name, args, quiet=False: seen.append(name) or "gated")
         )
         _, saveable = a._run_worker_loop(object(), a.tools, "task", quiet=True)
         assert seen == ["git_safe"]
@@ -489,7 +493,7 @@ class TestWorkerLoopChokepoint:
     def test_forbidden_interactive_tools_get_precise_refusals_without_dispatch(self, name, phrase):
         a = _agent([_Tool(name)])
         a._spawn_depth = 1
-        a._client_side_tool_message = lambda *args: pytest.fail("must not dispatch")
+        a._client_side_tool_message = Mock(side_effect=lambda *args: pytest.fail("must not dispatch"))
         messages = []
         a._run_tool_calls(
             [{"name": name, "args": {}, "id": "denied"}],
@@ -512,7 +516,7 @@ class TestWorkerLoopChokepoint:
         with capture_logs(logging.ERROR) as lines:
             _, saveable = a._run_worker_loop(object(), a.tools, "task", quiet=True)
         errs = [m for m in saveable if isinstance(m, ToolMessage)]
-        assert errs[0].content.strip()
+        assert isinstance(errs[0].content, str) and errs[0].content.strip()
         assert "Timeout" in errs[0].content
         assert any("TimeoutError" in line for line in lines), lines
 
@@ -565,7 +569,7 @@ class TestTheTwoPathsCannotDivergeAgain:
             seen.append(quiet)
             return "ok"
 
-        w._invoke_tool = _invoke_tool
+        w._invoke_tool = Mock(side_effect=_invoke_tool)
         w._run_worker_loop(object(), w.tools, "task", quiet=True)
         assert seen == [True]
 
@@ -596,9 +600,9 @@ class TestHooksAtTheChokepoint:
     def test_a_deny_blocks_the_call_and_never_prompts(self):
         ran = []
         a = _agent([_Tool("execute_bash", lambda args: ran.append(args) or "ok")])
-        a._confirm_tool = lambda *x: (_ for _ in ()).throw(
+        a._confirm_tool = Mock(side_effect=lambda *x: (_ for _ in ()).throw(
             AssertionError("a hook-denied tool must not reach the confirm gate")
-        )
+        ))
         _hooked(a, hooks.Outcome(decision="deny", reason="no writes under /secrets"))
         out = _run(a, name="execute_bash", args={"command": "rm -rf /secrets"})
         assert "no writes under /secrets" in out[0].content
@@ -614,9 +618,9 @@ class TestHooksAtTheChokepoint:
 
     def test_an_allow_satisfies_the_confirmation_prompt(self):
         a = _agent([_Tool("execute_bash")])
-        a._confirm_tool = lambda *x: (_ for _ in ()).throw(
+        a._confirm_tool = Mock(side_effect=lambda *x: (_ for _ in ()).throw(
             AssertionError("an allowed call must not prompt")
-        )
+        ))
         _hooked(a, hooks.Outcome(decision="allow"))
         out = _run(a, name="execute_bash", args={"command": "git status"})
         assert out[0].content == "execute_bash-out"
@@ -624,7 +628,7 @@ class TestHooksAtTheChokepoint:
     def test_an_allow_cannot_unblock_plan_mode(self):
         # The block is ABOVE the hook, so the hook is never even consulted.
         a = _agent([_Tool("fs_write")])
-        a._is_blocked_by_plan_mode = lambda *x: True
+        a._is_blocked_by_plan_mode = Mock(return_value=True)
         fired = _hooked(a, hooks.Outcome(decision="allow"))
         out = _run(a, name="fs_write", args={"path": "/tmp/x"})
         assert "plan mode is active" in out[0].content
@@ -680,7 +684,7 @@ class TestRunHooksDelegator:
 
     def _agent_with(self, session_id="sess-1"):
         a = LangGraphAgent.__new__(LangGraphAgent)
-        a.session_log = type("L", (), {"session_id": session_id})()
+        a.session_log = cast(SessionLog, type("L", (), {"session_id": session_id})())
         return a
 
     def test_the_session_id_and_cwd_are_passed_through(self, monkeypatch):

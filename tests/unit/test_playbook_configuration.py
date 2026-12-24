@@ -2,14 +2,20 @@
 
 from pathlib import Path
 from types import SimpleNamespace
+from typing import cast
 from unittest.mock import Mock
 
 import pytest
 import yaml
+from langchain_core.language_models.chat_models import BaseChatModel
 
+from mnemoai.client.agent.agent import LangGraphAgent
 from mnemoai.client.client import LangGraphClient
+from mnemoai.client.memory.playbook_store import PlaybookStore
+from mnemoai.client.memory.reflector import Reflector
 from mnemoai.client.ui.chat_interface import ChatInterface
 from mnemoai.utils import configurator as C
+from tests.assertions import require_value
 
 CFG = """\
 # retain the user's comments
@@ -167,6 +173,7 @@ def test_features_enabling_local_learning_needs_no_model_or_wait_limit(
     model_prompt = Mock(side_effect=lambda text, *a, **kw: text)
     monkeypatch.setattr(C, "_prompt_model_section", model_prompt)
     written = C.run_features_override()
+    assert written is not None
     assert written.path == config_file
     assert written.changed_features == frozenset({"ENABLE_PLAYBOOK"})
     data = yaml.safe_load(config_file.read_text())
@@ -246,9 +253,11 @@ def test_scoped_config_dispatch_applies_without_restart(monkeypatch):
 
 def test_reload_preserves_model_conversation_and_session_injection_choice(monkeypatch):
     client = LangGraphClient.__new__(LangGraphClient)
-    client.model = object()
-    client.agent = SimpleNamespace(messages=["history"])
-    client.playbook = SimpleNamespace(enabled=False, max_entries=500)
+    client.model = cast(BaseChatModel, object())
+    client.agent = cast(LangGraphAgent, SimpleNamespace(messages=["history"]))
+    client.playbook = cast(
+        PlaybookStore, SimpleNamespace(enabled=False, max_entries=500)
+    )
     client.refresh_playbook_context = Mock()
     original_model = client.model
     monkeypatch.setattr("mnemoai.client.client.config.reload", lambda: None)
@@ -257,15 +266,20 @@ def test_reload_preserves_model_conversation_and_session_injection_choice(monkey
         lambda key, default=None: {"MAX_ENTRIES": 80} if key == "PLAYBOOK" else default,
     )
     assert client.reload_playbook_settings()
-    assert client.model is original_model and client.agent.messages == ["history"]
-    assert not client.playbook.enabled and client.playbook.max_entries == 80
+    assert client.model is original_model and require_value(client.agent).messages == [
+        "history"
+    ]
+    assert (
+        not require_value(client.playbook).enabled
+        and require_value(client.playbook).max_entries == 80
+    )
     assert not hasattr(client.playbook, "similarity_threshold")
 
 
 def test_disabling_does_not_require_valid_learning_settings(monkeypatch):
     client = LangGraphClient.__new__(LangGraphClient)
-    client.playbook = SimpleNamespace(error="previous failure")
-    client.reflector = object()
+    client.playbook = cast(PlaybookStore, SimpleNamespace(error="previous failure"))
+    client.reflector = cast(Reflector, object())
     client._playbook_error = "previous failure"
     client.refresh_playbook_context = Mock()
     monkeypatch.setattr("mnemoai.client.client.config.reload", lambda: None)

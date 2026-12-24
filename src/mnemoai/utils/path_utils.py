@@ -58,7 +58,7 @@ def clean_path_syntax(path: str) -> str:
     return unquoted
 
 
-def normalize_path(path: str, cwd: str = None) -> str:
+def normalize_path(path: str, cwd: str | None = None) -> str:
     """Normalize a user-supplied path, tolerating shell escaping/quoting.
 
     Resolution order (first that exists on disk wins; otherwise the expanded

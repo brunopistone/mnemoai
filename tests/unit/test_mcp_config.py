@@ -7,10 +7,18 @@ Covers the pure-logic parts — no real subprocesses are launched:
 """
 
 import json
+from typing import cast
+from unittest.mock import Mock
 
 import pytest
+from langchain_core.language_models.chat_models import BaseChatModel
+from langchain_core.tools import BaseTool
+from mcp.client.stdio import StdioServerParameters
 
+from mnemoai.client.agent.agent import LangGraphAgent
+from mnemoai.client.agent.router import QueryRouter
 from mnemoai.client.mcp_config import load_external_servers
+from tests.assertions import require_value
 
 
 def _write(tmp_path, data):
@@ -29,9 +37,11 @@ def test_load_valid_server(tmp_path):
     assert len(servers) == 1
     s = servers[0]
     assert s.name == "brave"
+    assert isinstance(s.params, StdioServerParameters)
     assert s.params.command == "npx"
     assert s.params.args == ["-y", "x"]
     # env override present AND merged over the process environment.
+    assert s.params.env is not None
     assert s.params.env["K"] == "v"
     assert "PATH" in s.params.env
 
@@ -74,6 +84,8 @@ def test_env_values_coerced_to_strings(tmp_path):
         "mcpServers": {"n": {"command": "c", "env": {"PORT": 8080}}}
     })
     s = load_external_servers(p)[0]
+    assert isinstance(s.params, StdioServerParameters)
+    assert s.params.env is not None
     assert s.params.env["PORT"] == "8080"
 
 
@@ -90,6 +102,16 @@ class _FakeTool:
         self.name = name
         self.description = description
         self.mcp_tool = type("T", (), {"name": name})()
+
+
+def _routing_agent(model, tools: list[_FakeTool], routes):
+    """Exercise the real route graph with a model and tools that only record binding."""
+    return LangGraphAgent(
+        model=cast(BaseChatModel, model),
+        tools=cast(list[BaseTool], tools),
+        router=Mock(spec=QueryRouter),
+        tool_routes=routes,
+    )
 
 
 class _FakeWrapper:
@@ -159,7 +181,6 @@ def test_failing_server_is_skipped_not_fatal():
 
 def _agent_with_external(external):
     """A bare LangGraphAgent with only external_tools set (no graph build)."""
-    from mnemoai.client.agent.agent import LangGraphAgent
 
     a = LangGraphAgent.__new__(LangGraphAgent)
     a.external_tools = external
@@ -190,7 +211,6 @@ def test_external_tools_appended_to_every_route():
     # 'full' (None) still gets everything. External tools are user-configured
     # capabilities, so a short factual question ("what time is it?") that
     # classifies as simple_qa must still be able to reach an external server.
-    from mnemoai.client.agent.agent import LangGraphAgent
 
     class _StubModel:
         # bind_tools just records and returns self — these tests check tool
@@ -202,10 +222,8 @@ def test_external_tools_appended_to_every_route():
     routes = {"simple_qa": [], "code": ["read_file"], "full": None}
     model = _StubModel()
 
-    agent = LangGraphAgent(
-        model=model, tools=tools, router=object(), tool_routes=routes,
-    )
-    by_route = {k: [t.name for t in v] for k, v in agent.tools_by_route.items()}
+    agent = _routing_agent(model, tools, routes)
+    by_route = {k: [t.name for t in v] for k, v in require_value(agent.tools_by_route).items()}
     # External 'brave_search' reaches every route despite not being listed.
     assert "brave_search" in by_route["code"]
     assert by_route["simple_qa"] == ["brave_search"]   # external reachable here too
@@ -216,16 +234,12 @@ def test_external_tools_appended_to_every_route():
 def test_late_tools_preserve_history_permissions_and_reach_every_route():
     from langchain_core.messages import HumanMessage
 
-    from mnemoai.client.agent.agent import LangGraphAgent
 
     class Model:
         def bind_tools(self, tools):
             return tuple(t.name for t in tools)
 
-    agent = LangGraphAgent(
-        model=Model(), tools=[_FakeTool("read_file")], router=object(),
-        tool_routes={"simple_qa": [], "code": ["read_file"], "full": None},
-    )
+    agent = _routing_agent(Model(), [_FakeTool("read_file")], {"simple_qa": [], "code": ["read_file"], "full": None})
     message = HumanMessage(content="A restored conversation")
     agent.messages = [message]
     agent._trusted_confirm_categories.add("write")
@@ -236,12 +250,11 @@ def test_late_tools_preserve_history_permissions_and_reach_every_route():
     assert agent.graph is graph and agent.usage is usage
     assert agent._trusted_confirm_categories == {"write"}
     assert agent._preapproved_bash == ["make test"]
-    assert all("browser" in binding for binding in agent.models_by_route.values())
+    assert all("browser" in binding for binding in require_value(agent.models_by_route).values())
     assert [t.name for t in agent.external_tools] == ["browser"]
 
 
 def test_late_tool_binding_failure_does_not_publish_partial_state():
-    from mnemoai.client.agent.agent import LangGraphAgent
 
     class Model:
         reject = False
@@ -253,10 +266,7 @@ def test_late_tool_binding_failure_does_not_publish_partial_state():
 
     model = Model()
     tools = [_FakeTool("read_file")]
-    agent = LangGraphAgent(
-        model=model, tools=tools, router=object(),
-        tool_routes={"full": None, "simple_qa": [], "code": ["read_file"]},
-    )
+    agent = _routing_agent(model, tools, {"full": None, "simple_qa": [], "code": ["read_file"]})
     before = (agent.model_with_tools, agent.tools_by_route, agent.models_by_route)
     model.reject = True
     with pytest.raises(ValueError, match="schema rejected"):
@@ -269,7 +279,6 @@ def test_memory_meta_tool_reachable_on_every_route():
     # The 'memory' meta tool must be bound on EVERY route, including the
     # no-tools simple_qa route (a "remember this" request classifies there),
     # and must NOT be counted as an external tool.
-    from mnemoai.client.agent.agent import LangGraphAgent
 
     class _StubModel:
         def bind_tools(self, tools):
@@ -277,10 +286,8 @@ def test_memory_meta_tool_reachable_on_every_route():
 
     tools = [_FakeTool("read_file"), _FakeTool("memory"), _FakeTool("brave_search")]
     routes = {"simple_qa": [], "code": ["read_file"], "full": None}
-    agent = LangGraphAgent(
-        model=_StubModel(), tools=tools, router=object(), tool_routes=routes,
-    )
-    by_route = {k: [t.name for t in v] for k, v in agent.tools_by_route.items()}
+    agent = _routing_agent(_StubModel(), tools, routes)
+    by_route = {k: [t.name for t in v] for k, v in require_value(agent.tools_by_route).items()}
     # 'memory' (meta) is bound on the no-tools route; the external 'brave_search'
     # rides along too, but no built-in non-meta tool does.
     assert "memory" in by_route["simple_qa"]
@@ -296,7 +303,6 @@ def test_describe_image_reachable_on_every_route():
     # ("what's in this image?" classifies as simple_qa/knowledge), so the vision
     # tool must be bound on every route — otherwise the model falls back to a
     # text reader on a binary file.
-    from mnemoai.client.agent.agent import LangGraphAgent
 
     class _StubModel:
         def bind_tools(self, tools):
@@ -313,10 +319,8 @@ def test_describe_image_reachable_on_every_route():
         "code": ["fs_read"],
         "full": None,
     }
-    agent = LangGraphAgent(
-        model=_StubModel(), tools=tools, router=object(), tool_routes=routes,
-    )
-    by_route = {k: [t.name for t in v] for k, v in agent.tools_by_route.items()}
+    agent = _routing_agent(_StubModel(), tools, routes)
+    by_route = {k: [t.name for t in v] for k, v in require_value(agent.tools_by_route).items()}
     for route in ("simple_qa", "knowledge", "code", "full"):
         assert "describe_image" in by_route[route], route
     # It's a meta tool, not an external one.
@@ -327,7 +331,6 @@ def test_use_skill_reachable_on_every_route():
     # use_skill loads a skill on demand; a skill-matching request can classify as
     # simple_qa (e.g. "write a commit message"), so the loader must be bound on
     # EVERY route — else the skill could never trigger.
-    from mnemoai.client.agent.agent import LangGraphAgent
 
     assert "use_skill" in LangGraphAgent._ALWAYS_AVAILABLE_TOOLS
 
@@ -337,10 +340,8 @@ def test_use_skill_reachable_on_every_route():
 
     tools = [_FakeTool("fs_read"), _FakeTool("use_skill")]
     routes = {"simple_qa": [], "code": ["fs_read"], "full": None}
-    agent = LangGraphAgent(
-        model=_StubModel(), tools=tools, router=object(), tool_routes=routes,
-    )
-    by_route = {k: [t.name for t in v] for k, v in agent.tools_by_route.items()}
+    agent = _routing_agent(_StubModel(), tools, routes)
+    by_route = {k: [t.name for t in v] for k, v in require_value(agent.tools_by_route).items()}
     for route in ("simple_qa", "code", "full"):
         assert "use_skill" in by_route[route], route
     # It's a meta tool, not an external one.
@@ -354,7 +355,6 @@ def test_route_table_has_no_orphans_or_stale_refs():
     or a registered tool in no route and not a meta tool (orphan, only reachable
     via 'full'), is a routing bug.
     """
-    from mnemoai.client.agent.agent import LangGraphAgent
     from mnemoai.client.agent.router import ROUTE_TOOLS
 
     # The full registered tool surface (server/tools/*). Kept here as the

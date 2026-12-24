@@ -12,9 +12,10 @@ from langchain_core.messages import AIMessageChunk
 from langchain_core.outputs import ChatGenerationChunk
 
 from mnemoai.client.client import StreamingCallbackHandler
+from mnemoai.client.ui.spinner import Spinner
 
 
-class _FakeSpinner:
+class _FakeSpinner(Spinner):
     def __init__(self):
         self.stops = 0
 

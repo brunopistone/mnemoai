@@ -254,6 +254,7 @@ def _git_bytes(args):
             "GIT_NO_LAZY_FETCH": "1",
         },
     )
+    assert proc.stdout is not None  # created with stdout=PIPE
     raw = bytearray()
     try:
         with selectors.DefaultSelector() as selector:

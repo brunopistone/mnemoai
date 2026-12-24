@@ -8,7 +8,7 @@ model executes it. Without a UI hook (non-TTY/tests) it auto-approves.
 
 import pathlib
 import tempfile
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import mnemoai.client.client as client_mod
 from mnemoai.client.agent.agent import LangGraphAgent
@@ -35,7 +35,7 @@ class TestExitPlanModeVerdict:
         a = _agent()
         state = {"planning": True}
         a._plan_mode_provider = lambda: state["planning"]
-        a._plan_approval_ui = lambda plan: ("approve", plan)
+        a._plan_approval_ui = Mock(side_effect=lambda plan: ("approve", plan))
         a._exit_plan_mode_provider = lambda plan: state.update(planning=False)
         out = a._handle_exit_plan_mode("Run the approved check", ["pytest"])
         assert not state["planning"]
@@ -51,7 +51,7 @@ class TestExitPlanModeVerdict:
     def test_approve_calls_provider_and_returns_plan(self):
         a = _agent()
         seen = {}
-        a._plan_approval_ui = lambda plan: ("approve", plan)
+        a._plan_approval_ui = Mock(side_effect=lambda plan: ("approve", plan))
         a._exit_plan_mode_provider = lambda plan: seen.__setitem__("plan", plan)
         out = a._handle_exit_plan_mode("the plan text")
         assert seen["plan"] == "the plan text"  # provider flips mode + persists
@@ -60,7 +60,7 @@ class TestExitPlanModeVerdict:
     def test_keep_planning_does_not_call_provider(self):
         a = _agent()
         called = {"n": 0}
-        a._plan_approval_ui = lambda plan: ("keep_planning", plan)
+        a._plan_approval_ui = Mock(side_effect=lambda plan: ("keep_planning", plan))
         a._exit_plan_mode_provider = lambda plan: called.__setitem__(
             "n", called["n"] + 1
         )
@@ -72,7 +72,7 @@ class TestExitPlanModeVerdict:
         # The UI may return an edited plan; approval must use the edited text.
         a = _agent()
         seen = {}
-        a._plan_approval_ui = lambda plan: ("approve", "EDITED plan")
+        a._plan_approval_ui = Mock(side_effect=lambda plan: ("approve", "EDITED plan"))
         a._exit_plan_mode_provider = lambda plan: seen.__setitem__("plan", plan)
         out = a._handle_exit_plan_mode("original plan")
         assert seen["plan"] == "EDITED plan"
@@ -84,9 +84,11 @@ class TestPreApprovedBash:
         a = _agent()
         shown = []
         a._preapproved_bash = ["obsolete"]
-        a._plan_approval_ui = lambda plan: (
-            shown.append(plan) or "approve",
-            "Only inspect source. Do not run tests.",
+        a._plan_approval_ui = Mock(
+            side_effect=lambda plan: (
+                shown.append(plan) or "approve",
+                "Only inspect source. Do not run tests.",
+            )
         )
         a._handle_exit_plan_mode("Run tests", ["pytest"])
         assert "Shell command permissions" in shown[0] and "`pytest`" in shown[0]
@@ -95,7 +97,7 @@ class TestPreApprovedBash:
 
     def test_unchanged_permission_display_can_be_approved(self):
         a = _agent()
-        a._plan_approval_ui = lambda plan: ("approve", plan)
+        a._plan_approval_ui = Mock(side_effect=lambda plan: ("approve", plan))
         a._handle_exit_plan_mode("Run tests", ["pytest"])
         assert a._is_preapproved_bash("pytest tests/unit")
         a._handle_exit_plan_mode("Inspect only", [])
@@ -110,7 +112,7 @@ class TestPreApprovedBash:
 
     def test_keep_planning_does_not_register(self):
         a = _agent()
-        a._plan_approval_ui = lambda plan: ("keep_planning", plan)
+        a._plan_approval_ui = Mock(side_effect=lambda plan: ("keep_planning", plan))
         a._handle_exit_plan_mode("plan", ["pytest"])
         assert getattr(a, "_preapproved_bash", []) == []
 
@@ -207,7 +209,7 @@ class TestExecutePlanRoutePin:
 
     def test_keep_planning_does_not_pin(self):
         a = _agent()
-        a._plan_approval_ui = lambda plan: ("keep_planning", plan)
+        a._plan_approval_ui = Mock(side_effect=lambda plan: ("keep_planning", plan))
         a._handle_exit_plan_mode("draft")
         assert getattr(a, "_execute_plan_route", False) is False
 
@@ -215,12 +217,12 @@ class TestExecutePlanRoutePin:
         a = _agent()
         a._execute_plan_route = True
         # Even though the classifier chose a read-only route, binding is 'full'.
-        assert a._effective_route({"route": "knowledge"}) == "full"
+        assert a._effective_route({"messages": [], "route": "knowledge"}) == "full"
 
     def test_effective_route_uses_state_when_not_pinned(self):
         a = _agent()
         a._execute_plan_route = False
-        assert a._effective_route({"route": "knowledge"}) == "knowledge"
+        assert a._effective_route({"messages": [], "route": "knowledge"}) == "knowledge"
 
     def test_route_model_full_binding_when_pinned(self):
         a = _agent()
@@ -228,14 +230,19 @@ class TestExecutePlanRoutePin:
         a.models_by_route = {"knowledge": "KNOWLEDGE_MODEL", "full": "FULL_MODEL"}
         a.model_with_tools = "ALL"
         # A read-only classification must still bind the full-route model.
-        assert a._get_route_model({"route": "knowledge"}) == "FULL_MODEL"
+        assert (
+            a._get_route_model({"messages": [], "route": "knowledge"}) == "FULL_MODEL"
+        )
 
     def test_route_tools_full_binding_when_pinned(self):
         a = _agent()
         a._execute_plan_route = True
         a.tools_by_route = {"knowledge": ["fs_read"], "full": ["fs_read", "file_edit"]}
         a.tools = ["fs_read", "file_edit"]
-        assert a._get_route_tools({"route": "knowledge"}) == ["fs_read", "file_edit"]
+        assert a._get_route_tools({"messages": [], "route": "knowledge"}) == [
+            "fs_read",
+            "file_edit",
+        ]
 
     def test_route_after_classify_skips_orchestrator_when_pinned(self):
         # During plan execution, a 'full' route must go straight to the agent

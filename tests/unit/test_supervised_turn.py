@@ -5,19 +5,26 @@ import threading
 from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
+from typing import cast
 from unittest.mock import Mock
 
 import pytest
+from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, HumanMessage
+from langchain_core.tools import BaseTool
 
 from mnemoai.client import review
 from mnemoai.client.agent.agent import LangGraphAgent
 from mnemoai.client.agent.supervised_turn import budget_for, budget_scope
 from mnemoai.client.client import LangGraphClient
+from mnemoai.client.managers.agent_conversation_manager import AgentConversationManager
+from mnemoai.client.mcp_tool_wrapper import MultiMCPClient
 from mnemoai.client.memory.reflector import current_turn_messages
+from mnemoai.client.provenance import ProvenanceLog
 from mnemoai.client.session_log import SessionLog, read_session, turn_summaries
 from mnemoai.client.ui.turn_view import user_prompt_text
 from mnemoai.client.work_review import WorkReview
+from mnemoai.models.controllers.llm_controller import LangChainLLMController
 from mnemoai.utils.review_protocol import (
     DATA_MARKER,
     FEEDBACK_PREFIX,
@@ -25,6 +32,7 @@ from mnemoai.utils.review_protocol import (
     feedback_summary,
     is_feedback,
 )
+from tests.assertions import require_instance, require_value
 
 
 def result(kind="pass"):
@@ -74,16 +82,16 @@ def setup(tmp_path, monkeypatch):
         return 0
     monkeypatch.setattr(WorkReview, "prepare", prepared)
     client = LangGraphClient.__new__(LangGraphClient)
-    client.agent = LangGraphAgent(Model(), [WriteTool()], system_prompt="Follow the user.", verbose=False)
+    client.agent = LangGraphAgent(cast(BaseChatModel, Model()), [cast(BaseTool, WriteTool())], system_prompt="Follow the user.", verbose=False)
     client.agent.session_log = SessionLog(cwd=str(tmp_path))
-    client.agent.provenance = SimpleNamespace(record=Mock())
+    client.agent.provenance = cast(ProvenanceLog, SimpleNamespace(record=Mock()))
     client.agent._confirm_tool = Mock(return_value=True)
-    client.agent._run_hooks = lambda *a, **kw: SimpleNamespace(allowed=False, denied=False, context="", notices=[])
+    client.agent._run_hooks = Mock(side_effect=lambda *a, **kw: SimpleNamespace(allowed=False, denied=False, context="", notices=[]))
     client.reviewer = review.Reviewer(enabled=True)
-    client.llm_controller = SimpleNamespace(model_name="fixture", model_type="ollama")
+    client.llm_controller = cast(LangChainLLMController, SimpleNamespace(model_name="fixture", model_type="ollama"))
     client.spinner, client.callback_handler = Mock(), Mock()
     client.spinner_lock = threading.Lock()
-    client.mcp_client = nullcontext()
+    client.mcp_client = cast(MultiMCPClient, nullcontext())
     client.episodic_memory = client.reflector = None
     client.plan_mode_active = False
     client.auto_approve_mode = "off"
@@ -93,7 +101,7 @@ def setup(tmp_path, monkeypatch):
     client._print_context_size = lambda: None
     async def manage(*args):
         pass
-    client.conversation_manager = SimpleNamespace(manage_messages=manage)
+    client.conversation_manager = cast(AgentConversationManager, SimpleNamespace(manage_messages=manage))
     return client, tmp_path
 
 
@@ -133,7 +141,7 @@ def test_revise_chat_edits_recheck_pass_is_one_original_user_turn(setup, capsys)
     assert saved["turns"] == 1 and saved["exchanges"] == 1
     assert len(turn_summaries(client.agent.session_log.path)) == 1
     assert current_turn_messages(client.agent.messages)[0].content == "Set VALUE to 2."
-    assert sum(bool(user_prompt_text(m.content)) for m in client.agent.messages if isinstance(m, HumanMessage)) == 1
+    assert sum(bool(user_prompt_text(require_instance(m.content, str))) for m in client.agent.messages if isinstance(m, HumanMessage)) == 1
     assert "review" in client.agent.session_log.path.read_text()
     output = capsys.readouterr().out
     assert output.count("Final answer · chat model") == 1
@@ -248,7 +256,7 @@ def test_approval_does_not_extend_expired_budget_or_run_failure_hooks(setup):
         events.append(event) or SimpleNamespace(allowed=False, denied=False, context="", notices=[])
     )
     def approve(*args):
-        budget_for(client.agent).deadline = 0
+        require_value(budget_for(client.agent)).deadline = 0
         return True
     client.agent._confirm_tool = approve
     messages = []

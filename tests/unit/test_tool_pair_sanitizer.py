@@ -15,12 +15,14 @@ import pytest
 from langchain_core.messages import (
     AIMessage,
     AIMessageChunk,
+    BaseMessage,
     HumanMessage,
     SystemMessage,
     ToolMessage,
 )
 
 from mnemoai.client.agent.agent import LangGraphAgent
+from tests.assertions import require_instance
 
 S = LangGraphAgent._sanitize_tool_pairs
 
@@ -45,6 +47,7 @@ def test_valid_pair_is_unchanged():
     msgs = [_call("c0"), _result("c0"), AIMessage(content="done")]
     out = S(msgs)
     assert _types(out) == ["AIMessage", "ToolMessage", "AIMessage"]
+    assert isinstance(out[0], AIMessage)
     assert out[0].tool_calls[0]["id"] == "c0"
 
 
@@ -55,10 +58,11 @@ def test_orphaned_call_with_no_text_is_dropped():
 
 
 def test_orphaned_call_with_text_keeps_text_strips_call():
-    msgs = [_call("c0", text="partial answer")]
+    msgs: list[BaseMessage] = [_call("c0", text="partial answer")]
     out = S(msgs)
     assert len(out) == 1
     assert out[0].content == "partial answer"
+    assert isinstance(out[0], AIMessage)
     assert out[0].tool_calls == []
 
 
@@ -73,6 +77,7 @@ def test_partial_orphan_keeps_only_matched_call():
     msgs = [_call("a", "b"), _result("a")]
     out = S(msgs)
     assert len(out) == 2
+    assert isinstance(out[0], AIMessage)
     assert [c["id"] for c in out[0].tool_calls] == ["a"]
     assert isinstance(out[1], ToolMessage)
 
@@ -100,13 +105,14 @@ def test_multiple_orphans_mixed_with_valid():
         HumanMessage(content="q"),
         _call("good"),
         _result("good"),
-        _call("orphan_call"),          # no result -> dropped
-        _result("orphan_result"),       # no call -> dropped
+        _call("orphan_call"),  # no result -> dropped
+        _result("orphan_result"),  # no call -> dropped
         AIMessage(content="final"),
     ]
     out = S(msgs)
     # good pair + the two bracketing messages survive; both orphans gone.
     assert _types(out) == ["HumanMessage", "AIMessage", "ToolMessage", "AIMessage"]
+    assert isinstance(out[1], AIMessage)
     assert out[1].tool_calls[0]["id"] == "good"
 
 
@@ -118,12 +124,17 @@ def _native_call(call_id, shape):
     if shape == "tool_call":
         return {"type": shape, "id": call_id, "name": "x", "args": {}}
     return {
-        "type": shape, "call_id": call_id, "id": f"item_{call_id}",
-        "name": "x", "arguments": "{}",
+        "type": shape,
+        "call_id": call_id,
+        "id": f"item_{call_id}",
+        "name": "x",
+        "arguments": "{}",
     }
 
 
-@pytest.mark.parametrize("shape", ["tool_use", "toolUse", "tool_call", "function_call", "custom_tool_call"])
+@pytest.mark.parametrize(
+    "shape", ["tool_use", "toolUse", "tool_call", "function_call", "custom_tool_call"]
+)
 @pytest.mark.parametrize("normalized", [False, True], ids=["native-only", "duplicated"])
 def test_native_calls_are_paired_even_without_normalized_calls(shape, normalized):
     content = [
@@ -138,6 +149,7 @@ def test_native_calls_are_paired_even_without_normalized_calls(shape, normalized
     result = _result("good")
     out = S([ai, result])
     assert out[0].content == content[:2]
+    assert isinstance(out[0], AIMessage)
     assert out[0].tool_calls == (_call("good").tool_calls if normalized else [])
     assert out[1] is result
     assert ai == before
@@ -157,7 +169,11 @@ def test_openai_raw_calls_and_stream_chunks_cannot_resurrect_removed_calls(survi
         additional_kwargs={
             "reasoning_content": "keep this",
             "tool_calls": [
-                {"id": ident, "type": "function", "function": {"name": "x", "arguments": "{}"}}
+                {
+                    "id": ident,
+                    "type": "function",
+                    "function": {"name": "x", "arguments": "{}"},
+                }
                 for ident in ids
             ],
         },
@@ -169,7 +185,9 @@ def test_openai_raw_calls_and_stream_chunks_cannot_resurrect_removed_calls(survi
     before = copy.deepcopy(ai)
     out = S([ai, _result("good")] if surviving else [ai])
     expected = ["good"] if surviving else []
+    assert isinstance(out[0], AIMessage)
     assert [c["id"] for c in out[0].tool_calls] == expected
+    assert isinstance(out[0], AIMessageChunk)
     assert [c["id"] for c in out[0].tool_call_chunks] == expected
     assert [c["id"] for c in out[0].additional_kwargs.get("tool_calls", [])] == expected
     assert out[0].additional_kwargs["reasoning_content"] == "keep this"
@@ -182,9 +200,13 @@ def test_openai_raw_calls_and_stream_chunks_cannot_resurrect_removed_calls(survi
 def test_unanswered_invalid_calls_are_removed_too():
     ai = AIMessage(
         content="progress",
-        invalid_tool_calls=[{"id": "pending", "name": "x", "args": "{", "error": "partial"}],
+        invalid_tool_calls=[
+            {"id": "pending", "name": "x", "args": "{", "error": "partial"}
+        ],
     )
-    assert S([ai])[0].invalid_tool_calls == []
+    result = S([ai])[0]
+    assert isinstance(result, AIMessage)
+    assert result.invalid_tool_calls == []
     assert ai.invalid_tool_calls
 
 
@@ -197,21 +219,45 @@ def test_bedrock_serialized_request_has_no_unanswered_tool_use():
         tool_calls=_call("good", "pending").tool_calls,
     )
     wire, _ = adapter._messages_to_bedrock(
-        S([HumanMessage(content="task"), ai, _result("good"), HumanMessage(content="continue")])
+        S(
+            [
+                HumanMessage(content="task"),
+                ai,
+                _result("good"),
+                HumanMessage(content="continue"),
+            ]
+        )
     )
-    calls = [b["toolUse"]["toolUseId"] for m in wire for b in m["content"] if "toolUse" in b]
-    results = [b["toolResult"]["toolUseId"] for m in wire for b in m["content"] if "toolResult" in b]
+    calls = [
+        b["toolUse"]["toolUseId"] for m in wire for b in m["content"] if "toolUse" in b
+    ]
+    results = [
+        b["toolResult"]["toolUseId"]
+        for m in wire
+        for b in m["content"]
+        if "toolResult" in b
+    ]
     assert calls == results == ["good"]
 
 
 def test_openai_responses_serialized_request_has_no_unanswered_function_call():
     adapter = pytest.importorskip("langchain_openai.chat_models.base")
     ai = AIMessage(
-        content=[_native_call("good", "function_call"), _native_call("pending", "function_call")],
+        content=[
+            _native_call("good", "function_call"),
+            _native_call("pending", "function_call"),
+        ],
         tool_calls=_call("good", "pending").tool_calls,
     )
     wire = adapter._construct_responses_api_input(
-        S([HumanMessage(content="task"), ai, _result("good"), HumanMessage(content="continue")])
+        S(
+            [
+                HumanMessage(content="task"),
+                ai,
+                _result("good"),
+                HumanMessage(content="continue"),
+            ]
+        )
     )
     calls = [b["call_id"] for b in wire if b.get("type") == "function_call"]
     results = [b["call_id"] for b in wire if b.get("type") == "function_call_output"]
@@ -238,27 +284,35 @@ def test_provider_managed_calls_and_signed_reasoning_are_not_client_orphans():
 # a block can enter history via a cut-short stream or a mid-session model switch;
 # the sanitizer drops only the invalid block, leaving healthy content intact.
 
+
 def test_signed_empty_thinking_block_normalized_not_dropped():
     # A signature-bearing block whose inner text was lost in accumulation is
     # NORMALIZED (thinking:"") and KEPT — dropping it would strip the signature
     # and (on a tool-use turn) break Anthropic's thinking-first ordering.
-    bad = AIMessage(content=[
-        {"type": "thinking", "thinking": "", "signature": "sig"},  # empty inner
-        {"type": "text", "text": "the answer"},
-    ])
+    bad = AIMessage(
+        content=[
+            {"type": "thinking", "thinking": "", "signature": "sig"},  # empty inner
+            {"type": "text", "text": "the answer"},
+        ]
+    )
     out = S([bad])
-    blocks = out[0].content
+    blocks = require_instance(out[0].content, list)
     assert {"type": "text", "text": "the answer"} in blocks
-    thinking = [b for b in blocks if b.get("type") == "thinking"]
+    thinking = [
+        b for b in blocks if require_instance(b, dict).get("type") == "thinking"
+    ]
     assert len(thinking) == 1  # kept
-    assert thinking[0].get("thinking") == "" and thinking[0]["signature"] == "sig"
+    block = require_instance(thinking[0], dict)
+    assert block.get("thinking") == "" and block["signature"] == "sig"
 
 
 def test_valid_thinking_block_preserved():
-    good = AIMessage(content=[
-        {"type": "thinking", "thinking": "let me reason", "signature": "sig"},
-        {"type": "text", "text": "answer"},
-    ])
+    good = AIMessage(
+        content=[
+            {"type": "thinking", "thinking": "let me reason", "signature": "sig"},
+            {"type": "text", "text": "answer"},
+        ]
+    )
     out = S([good])
     assert out[0] is good  # unchanged object (no rebuild when nothing dropped)
 
@@ -266,25 +320,34 @@ def test_valid_thinking_block_preserved():
 def test_missing_inner_thinking_key_normalized():
     # Signature present, no `thinking` key at all → inject thinking:"" and keep
     # the signed block (Anthropic needs the signature to replay the turn).
-    bad = AIMessage(content=[
-        {"type": "thinking", "signature": "sig"},  # no `thinking` key at all
-        {"type": "text", "text": "answer"},
-    ])
+    bad = AIMessage(
+        content=[
+            {"type": "thinking", "signature": "sig"},  # no `thinking` key at all
+            {"type": "text", "text": "answer"},
+        ]
+    )
     out = S([bad])
-    thinking = [b for b in out[0].content if b.get("type") == "thinking"]
+    thinking = [
+        b for b in out[0].content if require_instance(b, dict).get("type") == "thinking"
+    ]
     assert len(thinking) == 1
-    assert thinking[0].get("thinking") == "" and thinking[0]["signature"] == "sig"
+    block = require_instance(thinking[0], dict)
+    assert block.get("thinking") == "" and block["signature"] == "sig"
 
 
 def test_unsignable_thinking_stub_dropped():
     # NEITHER text NOR signature → an unsendable stub → dropped.
-    bad = AIMessage(content=[
-        {"type": "thinking"},
-        {"type": "text", "text": "answer"},
-    ])
+    bad = AIMessage(
+        content=[
+            {"type": "thinking"},
+            {"type": "text", "text": "answer"},
+        ]
+    )
     out = S([bad])
-    assert not any(b.get("type") == "thinking" for b in out[0].content)
-    assert any(b.get("type") == "text" for b in out[0].content)
+    assert not any(
+        require_instance(b, dict).get("type") == "thinking" for b in out[0].content
+    )
+    assert any(require_instance(b, dict).get("type") == "text" for b in out[0].content)
 
 
 def test_plain_string_content_untouched():
@@ -303,4 +366,5 @@ def test_malformed_thinking_with_tool_call_still_pairs():
     assert not any(
         isinstance(b, dict) and b.get("type") == "thinking" for b in out[0].content
     )
+    assert isinstance(out[0], AIMessage)
     assert out[0].tool_calls[0]["id"] == "c0"  # tool pair preserved

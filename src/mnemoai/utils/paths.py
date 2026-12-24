@@ -540,7 +540,7 @@ def _profile_name() -> str:
     return config.get("PROFILE", {}).get("NAME", "default")
 
 
-def profile_dir(profile: str = None) -> Path:
+def profile_dir(profile: str | None = None) -> Path:
     """Per-profile data directory (created).
 
     Args:
@@ -570,7 +570,7 @@ def instance_id() -> str:
     return iid
 
 
-def rag_session_pointer_path(profile: str = None) -> Path:
+def rag_session_pointer_path(profile: str | None = None) -> Path:
     """Per-instance file holding this instance's RAG ``session_id``.
 
     Namespaced by :func:`instance_id` so concurrent instances (terminal tabs)
@@ -579,7 +579,7 @@ def rag_session_pointer_path(profile: str = None) -> Path:
     return profile_dir(profile) / f"rag_session_id_{instance_id()}.txt"
 
 
-def chunk_session_pointer_path(profile: str = None) -> Path:
+def chunk_session_pointer_path(profile: str | None = None) -> Path:
     """Per-instance file holding this instance's chunk-cache ``session_id``.
 
     Namespaced by :func:`instance_id`, like :func:`rag_session_pointer_path`.
@@ -699,7 +699,7 @@ def _artifact_is_in_use(name: str) -> bool:
 
 
 def sweep_old_rag_artifacts(
-    max_age_days: int = RAG_ARTIFACT_MAX_AGE_DAYS, profile: str = None
+    max_age_days: int = RAG_ARTIFACT_MAX_AGE_DAYS, profile: str | None = None
 ) -> int:
     """Delete orphaned RAG/chunk session artifacts at startup.
 
@@ -746,7 +746,7 @@ def sweep_old_rag_artifacts(
     return removed
 
 
-def conversations_dir(profile: str = None) -> Path:
+def conversations_dir(profile: str | None = None) -> Path:
     """Per-profile directory for saved conversations (created).
 
     ``/save`` writes here and ``/load`` lists from here. Lives under the profile
@@ -788,7 +788,7 @@ def sanitize_cwd(path) -> str:
     return f"{safe[:_MAX_SANITIZED_CWD]}-{digest}"
 
 
-def sessions_dir(cwd=None, profile: str = None) -> Path:
+def sessions_dir(cwd=None, profile: str | None = None) -> Path:
     """Per-(profile, launch-directory) dir holding resumable session logs (created).
 
     Sessions are scoped to the directory the app was launched from, so
@@ -803,7 +803,7 @@ def sessions_dir(cwd=None, profile: str = None) -> Path:
 
 
 def sweep_old_sessions(
-    max_age_days: int = SESSION_MAX_AGE_DAYS, profile: str = None
+    max_age_days: int = SESSION_MAX_AGE_DAYS, profile: str | None = None
 ) -> int:
     """Delete session logs older than ``max_age_days``; return the count.
 
@@ -844,7 +844,7 @@ def sweep_old_sessions(
     return removed
 
 
-def provenance_path(cwd=None, profile: str = None) -> Path:
+def provenance_path(cwd=None, profile: str | None = None) -> Path:
     """Per-(profile, project) index of which prompt changed which file (created).
 
     Scoped like :func:`sessions_dir` — the question ``/why`` answers is about a
@@ -859,7 +859,7 @@ def provenance_path(cwd=None, profile: str = None) -> Path:
     return d / f"{sanitize_cwd(base)}.jsonl"
 
 
-def memory_file_path(profile: str = None) -> Path:
+def memory_file_path(profile: str | None = None) -> Path:
     """Path to the curated ``MEMORY.md`` (profile-scoped, not auto-created).
 
     A small, bounded markdown file the agent maintains itself (Hermes-style) and
@@ -934,7 +934,7 @@ def _walk_boundary_dirs() -> set:
     return out
 
 
-def steering_files(cwd: Path = None) -> list:
+def steering_files(cwd: Path | None = None) -> list:
     """Discover always-on instruction files in precedence order (low → high).
 
     User-authored, always-on instructions. Every directory contributes AT MOST
@@ -1017,7 +1017,7 @@ def steering_files(cwd: Path = None) -> list:
     return found
 
 
-def sanitize_model_name(name: str) -> str:
+def sanitize_model_name(name: str | None) -> str:
     """Make a model id safe to use as a directory name.
 
     Model ids contain characters that are awkward or illegal in paths
@@ -1039,7 +1039,7 @@ def sanitize_model_name(name: str) -> str:
 _MODEL_ROUTING_PREFIXES = ("global.", "us-gov.", "us.", "eu.", "apac.")
 
 
-def normalize_model_key(name: str) -> str:
+def normalize_model_key(name: str | None) -> str:
     """The memory-scope key for a model id: routing prefix off, path-sanitized.
 
     One prefix only, and only when what remains is still provider-qualified
@@ -1054,7 +1054,7 @@ def normalize_model_key(name: str) -> str:
     return safe
 
 
-def model_dir(model_name: str, profile: str = None) -> Path:
+def model_dir(model_name: str, profile: str | None = None) -> Path:
     """Per-(profile, chat-model) directory for episodic memory + playbook (created).
 
     Scoping memory by model keeps a store built with one model from

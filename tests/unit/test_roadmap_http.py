@@ -9,6 +9,7 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 from urllib.request import urlopen
 
 import pytest
+from mcp.types import TextContent
 
 from mnemoai.client.remote_mcp import RemoteServer
 
@@ -18,10 +19,10 @@ def service(tmp_path, monkeypatch):
     monkeypatch.setenv("MNEMOAI_HOME", str(tmp_path))
     monkeypatch.setenv("FIXTURE_CLIENT", "fixture-client")
     monkeypatch.setenv("FIXTURE_SECRET", "fixture-secret")
-    info = {"grants": [], "calls": []}
+    info: dict = {"grants": [], "calls": []}
 
     class Handler(BaseHTTPRequestHandler):
-        def log_message(self, *args):
+        def log_message(self, format, *args):
             pass
 
         def send(self, code, data=None, headers=None):
@@ -167,7 +168,8 @@ def test_remote_http_authenticated_tool(service, method, monkeypatch):
     async def check(interactive):
         async with remote.connect(interactive=interactive) as session:
             assert [t.name for t in (await session.list_tools()).tools] == ["ping"]
-            assert (await session.call_tool("ping", {})).content[0].text == "pong"
+            block = (await session.call_tool("ping", {})).content[0]
+            assert isinstance(block, TextContent) and block.text == "pong"
 
     asyncio.run(asyncio.wait_for(check(method == "authorization_code"), 15))
     assert "tools/call" in service["calls"]

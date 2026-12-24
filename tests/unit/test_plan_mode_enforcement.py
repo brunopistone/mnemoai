@@ -6,6 +6,8 @@ confirmation gate lives), regardless of what the model does. Read-only tools
 and the memory notebook stay allowed.
 """
 
+from unittest.mock import Mock
+
 import pytest
 
 from mnemoai.client.agent import plan_policy
@@ -310,15 +312,12 @@ class TestTheConfirmationPromptNamesTheFile:
         seen = []
         agent = LangGraphAgent.__new__(LangGraphAgent)
         agent._trusted_confirm_categories = set()
-        agent._confirm_lock = None
-        agent._headless_tl = None
         agent._spawn_depth_plain = 0
-        agent._spawn_depth_tl = None
-        agent._prompt_confirm = lambda h, d, c: seen.append(d) or True
+        agent._prompt_confirm = Mock(side_effect=lambda h, d, c: seen.append(d) or True)
         agent._spinner_snapshot = lambda: (False, "x")
         agent._stop_spinner = lambda *a, **k: None
         agent._start_spinner = lambda *a, **k: None
-        agent._is_preapproved_bash = lambda c: False
+        agent._is_preapproved_bash = Mock(return_value=False)
         monkeypatch.setattr(sys.stdin, "isatty", lambda: True, raising=False)
         agent._confirm_tool("file_edit", tool_args)
         return seen[0] if seen else ""

@@ -2,6 +2,7 @@
 
 import pytest
 from langchain_core.messages import HumanMessage
+from langchain_core.runnables import RunnableBinding
 from pydantic import BaseModel
 
 from mnemoai.client.agent.reasoning_utils import (
@@ -12,6 +13,7 @@ from mnemoai.client.agent.reasoning_utils import (
     without_reasoning,
 )
 from mnemoai.models.chat_models.chat_ollama_wrapper import ChatOllamaWrapper
+from tests.assertions import require_value
 
 
 class FakeOllamaModel:
@@ -33,7 +35,7 @@ class FakeBedrockConverseModel:
 
     def __init__(self):
         self.additional_model_request_fields = {"thinking": {"type": "enabled"}}
-        self.temperature = 0.8
+        self.temperature: float | None = 0.8
 
 
 class FakeResponsesModel:
@@ -102,6 +104,7 @@ class TestDisableRestoreOllama:
     ):
         model = ChatOllamaWrapper(model="unused", reasoning=initial)
         peer = without_reasoning(model)
+        assert peer is not None
         assert (
             peer._chat_params([HumanMessage("Return a short answer")])["think"] is False
         )
@@ -113,7 +116,7 @@ class TestDisableRestoreOllama:
             use_responses_api: bool = False
 
         model = ObjectReasoningModel()
-        assert without_reasoning(model).reasoning is None
+        assert require_value(without_reasoning(model)).reasoning is None
         assert model.reasoning is None
 
     def test_disables_then_restores_reasoning(self):
@@ -262,12 +265,14 @@ class TestWithoutReasoning:
     def test_scalar_attribute_twin_leaves_the_parent_alone(self):
         parent = PydOllamaModel(reasoning=True)
         peer = without_reasoning(parent)
+        assert peer is not None
         assert peer.reasoning is False
         assert parent.reasoning is True
 
     def test_model_kwargs_dict_is_detached_not_aliased(self):
         parent = PydBedrockModel(model_kwargs={"thinking": {"type": "enabled"}})
         peer = without_reasoning(parent)
+        assert peer is not None
         assert "thinking" not in peer.model_kwargs
         assert parent.model_kwargs["thinking"] == {"type": "enabled"}
         assert peer.model_kwargs is not parent.model_kwargs
@@ -277,6 +282,7 @@ class TestWithoutReasoning:
             additional_model_request_fields={"thinking": {"type": "enabled"}}
         )
         peer = without_reasoning(parent)
+        assert peer is not None
         assert "thinking" not in peer.additional_model_request_fields
         assert parent.additional_model_request_fields["thinking"] == {"type": "enabled"}
         assert parent.temperature == 0.8  # the parent's temperature is untouched too
@@ -289,8 +295,11 @@ class TestWithoutReasoning:
         parent = ChatOllamaWrapper(model="qwen3", reasoning=True)
         bound = parent.bind_tools([])
         peer = without_reasoning(bound)
+        assert peer is not None
         assert peer.bound.reasoning is False
         assert parent.reasoning is True
+        assert isinstance(bound, RunnableBinding)
+        assert isinstance(bound.bound, ChatOllamaWrapper)
         assert bound.bound.reasoning is True
         assert peer.kwargs == bound.kwargs  # tools survived the copy
 

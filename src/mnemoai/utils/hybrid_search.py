@@ -21,7 +21,7 @@ per-backend conversion onto the shared [0,1] cosine scale lives in
 """
 
 import inspect
-from typing import Any, Dict, Hashable, List, Optional, Tuple
+from typing import Any, Dict, Hashable, List, Mapping, Optional, Tuple
 
 # A candidate set: key -> (score, metadata). The key identifies one item within
 # one store; its type is the store's business (a chunk id, a corpus index, the
@@ -102,8 +102,8 @@ def normalized_bm25_candidates(
 
 
 def merge_and_rank(
-    semantic: CandidateMap,
-    keyword: CandidateMap,
+    semantic: Mapping[Any, Tuple[float, Dict[str, Any]]],
+    keyword: Mapping[Any, Tuple[float, Dict[str, Any]]],
     semantic_weight: float,
     keyword_weight: float,
     top_k: int,

@@ -147,7 +147,7 @@ def test_repeated_summaries_reuse_provider_without_a_closed_event_loop():
             self.wfile.write(body)
             self.wfile.flush()
 
-        def log_message(self, *args):
+        def log_message(self, format, *args):
             pass
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
@@ -256,6 +256,7 @@ def test_summary_history_and_previous_summary_are_data_not_live_instructions():
     assert isinstance(seen[0], SystemMessage) and prior not in seen[0].content
     assert isinstance(seen[1], HumanMessage)
     content = seen[1].content
+    assert isinstance(content, str)
     data, _ = json.JSONDecoder().raw_decode(content[content.index("{") :])
     assert data == {"messages": history, "previous_summary": prior}
     assert content.endswith(manager._build_summary_prompt())
@@ -514,7 +515,7 @@ class TestToolBoundarySafety:
 
         # A fake agent that exposes the real sanitizer (as the live agent does).
         agent = _FakeAgent(list(msgs))
-        agent._sanitize_tool_pairs = staticmethod(LangGraphAgent._sanitize_tool_pairs)
+        setattr(agent, "_sanitize_tool_pairs", LangGraphAgent._sanitize_tool_pairs)
         _run(mgr.compact(_FakeClient(), _FakeAsyncModel(), agent))
 
         # No surviving assistant message may carry an unmatched tool call.
@@ -972,7 +973,7 @@ class TestCompactEvictsFirst:
         msgs.append(HumanMessage("recent question"))
 
         agent = _FakeAgent(list(msgs))
-        agent._sanitize_tool_pairs = lambda m: m
+        setattr(agent, "_sanitize_tool_pairs", lambda messages: messages)
         mgr = AgentConversationManager(max_tokens=100000)
         _run(mgr.compact(_FakeClient(), _FakeAsyncModel(), agent))
         # The kept window's tool results (if any older ones survived the split)

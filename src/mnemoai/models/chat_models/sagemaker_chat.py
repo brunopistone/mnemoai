@@ -3,7 +3,7 @@
 import codecs
 import json
 import re
-from typing import Any, Dict, Iterator, List, Optional
+from typing import TYPE_CHECKING, Any, Dict, Iterator, List, Optional, Sequence
 
 import boto3
 from langchain_core.callbacks import CallbackManagerForLLMRun
@@ -19,6 +19,9 @@ from langchain_core.messages import (
 from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResult
 
 from mnemoai.utils.logger import logger
+
+if TYPE_CHECKING:
+    from mypy_boto3_sagemaker_runtime.client import SageMakerRuntimeClient
 
 # Emit the "tools are not bound" warning once per process, not once per bind.
 _TOOL_SUPPORT_WARNED = False
@@ -71,6 +74,7 @@ class ChatSageMaker(BaseChatModel):
     provider cannot drive the agentic tool loop.
     """
 
+    _client: "SageMakerRuntimeClient"
     endpoint_name: str
     region_name: str = "us-east-1"
     input_format: str = "openai_chat"
@@ -254,7 +258,7 @@ class ChatSageMaker(BaseChatModel):
             response_body = response["Body"].read()
             message = self._parse_response(response_body)
 
-            if message.content and "</think>" in message.content:
+            if isinstance(message.content, str) and "</think>" in message.content:
                 content, reasoning = self._extract_thinking(message.content)
                 additional_kwargs = dict(message.additional_kwargs)
                 if reasoning:
@@ -304,7 +308,9 @@ class ChatSageMaker(BaseChatModel):
                     yield ChatGenerationChunk(
                         message=AIMessageChunk(
                             content=content,
-                            additional_kwargs={"reasoning_content": reasoning} if reasoning else {},
+                            additional_kwargs=(
+                                {"reasoning_content": reasoning} if reasoning else {}
+                            ),
                         )
                     )
 
@@ -312,7 +318,7 @@ class ChatSageMaker(BaseChatModel):
             logger.error(f"SageMaker streaming error: {e}")
             raise
 
-    def bind_tools(self, tools: List[Any], **kwargs) -> "ChatSageMaker":
+    def bind_tools(self, tools: Sequence[Any], **kwargs) -> "ChatSageMaker":
         """Accept a tool binding without applying it -- NOT supported here.
 
         SageMaker endpoints expose no common tool-calling contract (the payload

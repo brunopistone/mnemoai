@@ -12,6 +12,7 @@ from mnemoai.client.memory.skill_store import (
     format_available_skills,
     render_skill_body,
 )
+from tests.assertions import require_value
 
 
 def _write_skill(root, name, frontmatter: str, body: str = "Body here.") -> None:
@@ -295,13 +296,13 @@ class TestScanMemoization:
 
         self._clear()
         _write_skill(tmp_path, "alpha", _valid(desc="original"))
-        assert SkillStore(tmp_path).load_body("alpha").description == "original"
+        assert require_value(SkillStore(tmp_path).load_body("alpha")).description == "original"
         time.sleep(0.01)
         (tmp_path / "alpha" / "SKILL.md").write_text(
             "---\nname: alpha\ndescription: edited\n---\nBody\n"
         )
         # mtime bumped → signature changes → re-parsed.
-        assert SkillStore(tmp_path).load_body("alpha").description == "edited"
+        assert require_value(SkillStore(tmp_path).load_body("alpha")).description == "edited"
 
     def test_added_skill_invalidates_cache(self, tmp_path):
         self._clear()

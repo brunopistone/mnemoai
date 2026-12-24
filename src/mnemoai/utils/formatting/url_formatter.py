@@ -117,7 +117,7 @@ def highlight_urls(text: str) -> str:
     )
 
 
-def format_url(url: str, display_text: str = None) -> str:
+def format_url(url: str, display_text: str | None = None) -> str:
     """Format a single URL as clickable terminal hyperlink.
 
     Args:

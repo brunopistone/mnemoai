@@ -1,12 +1,18 @@
 """Subtask parsing, scheduling and direct-execution fallback."""
 
 import json
+from typing import cast
+from unittest.mock import Mock
 
+from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage
+from langchain_core.tools import BaseTool
 from pydantic import BaseModel
 
-from mnemoai.client.agent.agent import LangGraphAgent
+from mnemoai.client.agent.agent import AgentState, LangGraphAgent
 from mnemoai.client.agent.orchestrator import parse_subtasks
+from mnemoai.client.agent.router import QueryRouter
+from tests.assertions import require_instance
 
 VALID = {"simple_qa", "code", "research", "knowledge", "full"}
 FALLBACK = "original query"
@@ -21,7 +27,9 @@ class TestParseSubtasks:
         result = parse_subtasks(content, FALLBACK, VALID)
         assert len(result) == 2
         assert result[0] == {
-            "description": "read the file", "category": "code", "depends_on": []
+            "description": "read the file",
+            "category": "code",
+            "depends_on": [],
         }
         assert result[1]["category"] == "simple_qa"
 
@@ -52,23 +60,33 @@ class TestParseSubtasks:
 
     def test_malformed_json_falls_back_to_single_subtask(self):
         result = parse_subtasks("this is not json at all", FALLBACK, VALID)
-        assert result == [{"description": FALLBACK, "category": "full", "depends_on": []}]
+        assert result == [
+            {"description": FALLBACK, "category": "full", "depends_on": []}
+        ]
 
     def test_empty_string_falls_back(self):
         result = parse_subtasks("", FALLBACK, VALID)
-        assert result == [{"description": FALLBACK, "category": "full", "depends_on": []}]
+        assert result == [
+            {"description": FALLBACK, "category": "full", "depends_on": []}
+        ]
 
     def test_non_list_json_falls_back(self):
         result = parse_subtasks('{"description": "x"}', FALLBACK, VALID)
-        assert result == [{"description": FALLBACK, "category": "full", "depends_on": []}]
+        assert result == [
+            {"description": FALLBACK, "category": "full", "depends_on": []}
+        ]
 
     def test_entries_without_description_are_skipped(self):
-        content = '[{"category": "code"}, {"description": "keep me", "category": "code"}]'
+        content = (
+            '[{"category": "code"}, {"description": "keep me", "category": "code"}]'
+        )
         result = parse_subtasks(content, FALLBACK, VALID)
-        assert result == [{"description": "keep me", "category": "code", "depends_on": []}]
+        assert result == [
+            {"description": "keep me", "category": "code", "depends_on": []}
+        ]
 
     def test_bedrock_list_content_blocks(self):
-        content = [
+        content: list[str | dict] = [
             {"type": "thinking", "thinking": "decomposing"},
             {"type": "text", "text": '[{"description": "t", "category": "full"}]'},
         ]
@@ -80,7 +98,8 @@ class TestParseSubtasksDependsOn:
     def test_filtering_a_task_does_not_shift_dependency_indices(self):
         result = parse_subtasks(
             '[null, {"description":"A"}, {"description":"B","depends_on":[1]}]',
-            FALLBACK, VALID,
+            FALLBACK,
+            VALID,
         )
         assert result[1]["depends_on"] == [0]
 
@@ -149,12 +168,15 @@ class TestDecomposeDoesNotMutateTheSharedModel:
         a = LangGraphAgent.__new__(LangGraphAgent)
         a.orchestrator_model = None
         sentinel = object()
-        a.model = _DecomposerModel(reasoning=True, callbacks=sentinel, seen=[])
+        a.model = cast(
+            BaseChatModel, _DecomposerModel(reasoning=True, callbacks=sentinel, seen=[])
+        )
         a._disable_reasoning = lambda model=None: (_ for _ in ()).throw(
             AssertionError("must not mutate the shared model when a twin is available")
         )
         out = a._decompose_task("do a thing", "decompose", VALID)
         assert out == [{"description": "a", "category": "code", "depends_on": []}]
+        assert isinstance(a.model, _DecomposerModel)
         assert a.model.seen == [False]  # the call ran with reasoning off...
         assert a.model.reasoning is True  # ...but on a twin
         assert a.model.callbacks is sentinel
@@ -169,7 +191,7 @@ class TestDecomposeDoesNotMutateTheSharedModel:
             def invoke(self, messages, config=None):
                 return AIMessage(content='[{"description": "a", "category": "code"}]')
 
-        a.model = _M()
+        a.model = cast(BaseChatModel, _M())
         disabled = []
         a._disable_reasoning = lambda model=None: (
             disabled.append(True) or {"reasoning": True}
@@ -187,6 +209,7 @@ def test_dependent_plan_executes_directly_with_original_context(tmp_path, monkey
 
     class Write:
         name = "fs_write"
+
         def invoke(self, args):
             calls.append(args)
             target.write_text(args["text"])
@@ -195,23 +218,35 @@ def test_dependent_plan_executes_directly_with_original_context(tmp_path, monkey
     class Model:
         def bind_tools(self, tools, **kwargs):
             return self
+
         def stream(self, messages, config=None):
             requests.append(messages)
             if calls:
                 yield AIMessageChunk(content="Saved the requested report.")
             else:
-                yield AIMessageChunk(content="", tool_call_chunks=[{
-                    "id": "write", "name": "fs_write",
-                    "args": json.dumps({"text": "original context retained"}), "index": 0,
-                }])
+                yield AIMessageChunk(
+                    content="",
+                    tool_call_chunks=[
+                        {
+                            "id": "write",
+                            "name": "fs_write",
+                            "args": json.dumps({"text": "original context retained"}),
+                            "index": 0,
+                        }
+                    ],
+                )
 
     class Router:
         def classify(self, query, context):
             return "full"
 
     agent = LangGraphAgent(
-        Model(), [Write()], "Keep the original context.",
-        router=Router(), orchestrator_enabled=True, verbose=False,
+        cast(BaseChatModel, Model()),
+        [cast(BaseTool, Write())],
+        "Keep the original context.",
+        router=cast(QueryRouter, Router()),
+        orchestrator_enabled=True,
+        verbose=False,
         auto_approve_provider=lambda: "all",
     )
     agent._messages = [HumanMessage(content="Use the title we agreed earlier.")]
@@ -240,7 +275,7 @@ def test_real_scheduler_retains_worker_tools_if_later_step_is_interrupted():
     agent._max_subagent_concurrency = 1
     agent.system_prompt = ""
     agent.callbacks = []
-    agent._callback_free_model = lambda: object()
+    agent._callback_free_model = Mock(return_value=object())
     agent._bind_tools = lambda model, tools: model
 
     def stream(messages, config, **kwargs):
@@ -249,16 +284,30 @@ def test_real_scheduler_retains_worker_tools_if_later_step_is_interrupted():
             return AIMessage(content="first step done"), False
         if "later interrupted step" in last.content:
             raise KeyboardInterrupt
-        return AIMessage(content="", tool_calls=[{"name": "first", "args": {}, "id": "completed"}]), False
+        return (
+            AIMessage(
+                content="",
+                tool_calls=[{"name": "first", "args": {}, "id": "completed"}],
+            ),
+            False,
+        )
 
-    agent._stream_response = stream
-    state = {"messages": [HumanMessage(content="work")], "subtasks": [
-        {"description": "first step", "category": "full"},
-        {"description": "later interrupted step", "category": "full", "depends_on": [0]},
-    ]}
+    agent._stream_response = Mock(side_effect=stream)
+    state: AgentState = {
+        "messages": [HumanMessage(content="work")],
+        "subtasks": [
+            {"description": "first step", "category": "full"},
+            {
+                "description": "later interrupted step",
+                "category": "full",
+                "depends_on": [0],
+            },
+        ],
+    }
     with pytest.raises(KeyboardInterrupt):
         agent._orchestrate(state)
-    kept = agent._interrupted_node_state["messages"]
+    snapshot = require_instance(agent._interrupted_node_state, dict)
+    kept = require_instance(snapshot["messages"], list)
     assert any(isinstance(m, ToolMessage) and m.content == "first-out" for m in kept)
     assert any(m.content == "first step done" for m in kept)
     assert [run.status for run in agent._activity.snapshot()] == ["done", "stopped"]

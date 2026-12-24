@@ -117,15 +117,13 @@ def initialize_chunk_cache(client) -> None:
         conn = sqlite3.connect(db_path)
         try:
             cur = conn.cursor()
-            cur.execute(
-                """
+            cur.execute("""
                 CREATE TABLE IF NOT EXISTS chunk_cache (
                     key TEXT PRIMARY KEY,
                     summary TEXT,
                     updated_at TEXT
                 )
-                """
-            )
+                """)
             conn.commit()
             logger.debug(f"Chunk cache initialized: {os.path.basename(db_path)}")
         finally:
@@ -134,7 +132,7 @@ def initialize_chunk_cache(client) -> None:
         logger.warning(f"Failed to initialize chunk cache: {e}")
 
 
-def flush_chunk_cache_store(client, session_id: str = None) -> None:
+def flush_chunk_cache_store(client, session_id: str | None = None) -> None:
     """Flush THIS instance's chunk cache — its own DB + pointer only.
 
     Scoped to ``session_id`` (defaults to the current one) so a concurrent
@@ -148,9 +146,7 @@ def flush_chunk_cache_store(client, session_id: str = None) -> None:
 
         reset_session_chunk_cache()  # removes this instance's pointer file
 
-        db_path = os.path.join(
-            str(profile_dir()), f"chunk_cache_{session_id}.db"
-        )
+        db_path = os.path.join(str(profile_dir()), f"chunk_cache_{session_id}.db")
         if os.path.exists(db_path):
             try:
                 os.remove(db_path)
@@ -163,7 +159,7 @@ def flush_chunk_cache_store(client, session_id: str = None) -> None:
         logger.warning(f"Failed to reset chunk cache: {e}")
 
 
-def flush_rag_store(client, session_id: str = None) -> None:
+def flush_rag_store(client, session_id: str | None = None) -> None:
     """Flush THIS instance's RAG store — its own store dir/file + pointer only.
 
     Scoped to ``session_id`` (defaults to the current one) so a concurrent

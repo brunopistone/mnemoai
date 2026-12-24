@@ -42,7 +42,7 @@ class ExternalServer(NamedTuple):
     name: str
     params: StdioServerParameters | RemoteServer
     permissions: tuple = ()
-    descriptor: object = None
+    descriptor: Path | None = None
     default_permission: str = "allow"
     file_transfers: tuple = ()
 

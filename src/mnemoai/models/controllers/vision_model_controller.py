@@ -285,6 +285,8 @@ class VisionModelController(BaseModelController):
         """The initialized vision model, initializing it if needed."""
         if self.model is None:
             self.initialize_model()
+        if self.model is None:
+            raise RuntimeError("Provider initialization did not produce a model")
         return self.model
 
     def format_request(
@@ -316,11 +318,9 @@ class VisionModelController(BaseModelController):
         self, question: str, image_data: bytes, image_ext: str = "png"
     ) -> str:
         """Describe an image using the vision model."""
-        if self.model is None:
-            self.initialize_model()
-
+        model = self.get_model()
         message = self.format_request(question, image_data, image_ext)
-        response = self.model.invoke([message])
+        response = model.invoke([message])
 
         content = response.content if hasattr(response, "content") else response
         return self._content_to_text(content)

@@ -10,6 +10,7 @@ Non-TTY sessions degrade to plain ``input()`` and never use this.
 import re
 import shutil
 import sys
+from functools import lru_cache
 from typing import Any, Callable, Iterable, List, Optional
 
 from prompt_toolkit.application import Application, run_in_terminal
@@ -18,7 +19,8 @@ from prompt_toolkit.buffer import Buffer
 from prompt_toolkit.completion import Completer, Completion, merge_completers
 from prompt_toolkit.document import Document
 from prompt_toolkit.filters import Condition
-from prompt_toolkit.formatted_text import ANSI
+from prompt_toolkit.formatted_text import ANSI, to_formatted_text
+from prompt_toolkit.formatted_text.base import StyleAndTextTuples
 from prompt_toolkit.history import History, InMemoryHistory
 from prompt_toolkit.key_binding import KeyBindings, merge_key_bindings
 from prompt_toolkit.key_binding.bindings.scroll import scroll_page_down, scroll_page_up
@@ -54,7 +56,7 @@ from mnemoai.client.agent import ask_user
 from mnemoai.client.agent.agent_activity import glance_runs
 from mnemoai.client.pending_input import PendingInput
 from mnemoai.client.ui import notify, review_view, turn_view
-from mnemoai.utils.radio_select import commit_paging, highlighted_value
+from mnemoai.utils.radio_select import commit_paging, highlighted_value, widget_bindings
 
 # Override the default reverse-video bottom-toolbar so the pinned status/queue
 # lines read as dim console text, not a highlighted bar.
@@ -151,7 +153,7 @@ class SlashCommandCompleter(Completer):
     to appear in the menu without a restart (it already dispatches).
     """
 
-    def __init__(self, commands) -> None:
+    def __init__(self, commands: Iterable[tuple[str, str]] | Callable[[], Iterable[tuple[str, str]]]) -> None:
         self._commands = commands
 
     def get_completions(self, document, complete_event) -> Iterable[Completion]:
@@ -248,6 +250,7 @@ class PinnedPromptReader:
         history: Optional[History] = None,
         toolbar_text: Optional[Callable[[], Any]] = None,
         reasoning_text: Optional[Callable[[], str]] = None,
+        turn_preview: Optional[Callable[[], tuple[str, str]]] = None,
         steps_text: Optional[Callable[[], str]] = None,
         footer_text: Optional[Callable[[int], Any]] = None,
         on_cancel: Optional[Callable[[], None]] = None,
@@ -275,6 +278,7 @@ class PinnedPromptReader:
             history: Optional shared prompt history.
             toolbar_text: Returns the status-line content; empty hides the line.
             reasoning_text: Returns the live-reasoning ANSI block; empty hides it.
+            turn_preview: Returns the live reasoning and answer from the same stream.
             steps_text: Returns the live multi-step checklist (ANSI); empty hides
                 it. Pinned rather than printed so its rows tick in place.
             footer_text: ``f(width)`` -> styled segments for the persistent footer
@@ -307,7 +311,7 @@ class PinnedPromptReader:
         self._prompt_text = prompt_text
         self._dispatch = dispatch
         self._toolbar_text = toolbar_text or (lambda: "")
-        self._reasoning_text = reasoning_text or (lambda: "")
+        self._turn_preview = turn_preview or (lambda: (reasoning_text() if reasoning_text else "", ""))
         self._steps_text = steps_text or (lambda: "")
         self._footer_provider = footer_text
         self._on_cancel = on_cancel
@@ -363,7 +367,6 @@ class PinnedPromptReader:
         self._history = history or InMemoryHistory()
         self._commands = commands
         self._queue = None  # asyncio.Queue, created in _run_async
-        self._app = None
 
         self._buffer = Buffer(
             multiline=False,
@@ -391,12 +394,12 @@ class PinnedPromptReader:
 
     # --- layout / app construction -------------------------------------------
 
-    def _status_text(self):
+    def _status_text(self) -> StyleAndTextTuples:
         """Formatted text for the status line: confirm prompt, else the spinner."""
         if self._confirm_prompt:
             # Question in the accent color, the [y · n · a] options dimmed — so the
             # eye separates the prompt from the actionable keys.
-            segments = [("class:pinned-confirm", self._confirm_prompt)]
+            segments: StyleAndTextTuples = [("class:pinned-confirm", self._confirm_prompt)]
             if self._confirm_keys:
                 segments.append(("class:pinned-confirm-keys", f"   {self._confirm_keys}"))
             return segments
@@ -668,7 +671,7 @@ class PinnedPromptReader:
             hint += f" · +{len(hidden)} more" + (f" ({running} running)" if running else "")
         return hint + (f" · +{earlier} earlier" if earlier else "")
 
-    def _agents_text(self):
+    def _agents_text(self) -> StyleAndTextTuples:
         """FormattedText for the bottom agents panel: a header hint + one row per
         hidden sub-agent (dot + type + description + tool-count + elapsed),
         highlighting the nav cursor. Painted at 10 Hz, so elapsed advances live.
@@ -696,7 +699,7 @@ class PinnedPromptReader:
         start = self._panel_window(rows)
         view = rows[start:start + self._PANEL_MAX_ROWS]
         now = time.monotonic()
-        out = [
+        out: StyleAndTextTuples = [
             (
                 "class:pinned-panel-hint",
                 f"{self._panel_hint(rows, start, len(view), earlier)}\n",
@@ -742,7 +745,7 @@ class PinnedPromptReader:
         except Exception:
             return None  # optional chrome cannot disable the prompt
 
-    def _review_text(self):
+    def _review_text(self) -> StyleAndTextTuples:
         display = self._review_open_display if self._review_expanded else self._review_display()
         if display is None:
             return []
@@ -799,7 +802,7 @@ class PinnedPromptReader:
         # A context reset must close old details as well as clear the compact row.
         if self._review_expanded:
             current = self._review_display()
-            if current is None or current.key != self._review_open_display.key:
+            if current is None or self._review_open_display is None or current.key != self._review_open_display.key:
                 self._close_review()
 
     def show_review_details(self, text) -> bool:
@@ -871,16 +874,52 @@ class PinnedPromptReader:
                 self._confirm_pending or self._queue_nav or self._nav_mode or self._review_expanded
             )),
         )
-        # Live reasoning and answer previews share this transient region. The
-        # completed stream commits to scrollback in reasoning/answer order.
-        reasoning_window = ConditionalContainer(
-            Window(
-                FormattedTextControl(lambda: ANSI(self._reasoning_text())),
-                dont_extend_height=True,
-                wrap_lines=True,  # else long reasoning runs off the right edge
-            ),
-            filter=Condition(lambda: bool(self._reasoning_text())),
-        )
+        @lru_cache(maxsize=1)
+        def live_blocks(frame):
+            # prompt_toolkit queries visibility, sizes and text separately.
+            return self._turn_preview()
+
+        def live_text(index):
+            thought, answer = live_blocks(get_app().render_counter)
+            return thought if index == 0 else ("\n" if thought and answer else "") + answer
+
+        def live_fragments(index):
+            # ANSI() understands SGR colors but not OSC 8 hyperlinks. Preserve
+            # their visible labels here; native scrollback receives the links.
+            text = re.sub(r"\x1b\]8;;[^\x1b]*\x1b\\", "", live_text(index))
+            fragments = to_formatted_text(ANSI(text))
+            # Follow the latest wrapped line when a turn exceeds the screen.
+            fragments.append(("[SetCursorPosition]", ""))
+            return fragments
+
+        def live_window(index):
+            return ConditionalContainer(
+                Window(
+                    FormattedTextControl(lambda: live_fragments(index)),
+                    dont_extend_height=True, wrap_lines=True,
+                ),
+                filter=Condition(lambda: bool(live_text(index))),
+            )
+
+        blocks = [live_window(0), live_window(1)]
+
+        def live_height():
+            # Keep one row of native scrollback above the prompt. Some terminals
+            # save a whole-screen erase to history, including the live preview.
+            if not any(live_blocks(get_app().render_counter)):
+                return Dimension.zero()
+            rows, columns = get_app().output.get_size()
+            chrome = sum(
+                window.preferred_height(columns, rows).preferred
+                for window in turn_windows if window is not live_turn
+            )
+            available = max(1, rows - chrome - 1)
+            wanted = sum(block.preferred_height(columns, available).preferred for block in blocks)
+            return Dimension.exact(min(wanted, available))
+
+        # When both blocks overflow, HSplit gives each a share of the rows.
+        # A long answer can then scroll without displacing all of the reasoning.
+        live_turn = HSplit(blocks, height=live_height)
         # Live multi-step checklist, directly above the spinner line: the same
         # rows tick from [ ] to [✓] as the plan runs, which a printed block can't
         # do. One closing block is committed to scrollback when the plan ends.
@@ -925,21 +964,12 @@ class PinnedPromptReader:
             filter=Condition(lambda: bool(self._footer_text())),
         )
 
+        turn_windows = [
+            queued_window, live_turn, steps_window, review_window, review_details, status_window,
+            input_window, input_hint_window, agents_window, footer_window,
+        ]
         root = FloatContainer(
-            content=HSplit(
-                [
-                    queued_window,
-                    reasoning_window,
-                    steps_window,
-                    review_window,
-                    review_details,
-                    status_window,
-                    input_window,
-                    input_hint_window,
-                    agents_window,
-                    footer_window,
-                ]
-            ),
+            content=HSplit(turn_windows),
             floats=[
                 Float(
                     xcursor=True,
@@ -1335,8 +1365,7 @@ class PinnedPromptReader:
             return False
         text = PendingInput(text)
 
-        steerable = not queue_only and self._busy and self._send_mid_turn is not None
-        if steerable and not text.lstrip().startswith("/"):
+        if not queue_only and self._busy and self._send_mid_turn is not None and not text.lstrip().startswith("/"):
             try:
                 if self._send_mid_turn(text.with_text(self._expand_pastes(text))):
                     self._mid_turn_lines.append(text)
@@ -1492,6 +1521,9 @@ class PinnedPromptReader:
         """
         import threading
 
+        loop = self._loop
+        if loop is None:
+            return "no"
         done = threading.Event()
         result = {"value": default}
 
@@ -1521,9 +1553,7 @@ class PinnedPromptReader:
                 if self._app is not None:
                     self._app.invalidate()
 
-        self._loop.call_soon_threadsafe(
-            lambda: self._loop.create_task(_echo_then_paint())
-        )
+        loop.call_soon_threadsafe(lambda: loop.create_task(_echo_then_paint()))
 
         # Ring the terminal: from here the work is stopped until someone answers,
         # and the user is as likely to be elsewhere as during the turn itself.
@@ -1595,7 +1625,7 @@ class PinnedPromptReader:
             lambda: print(f"\n\033[93m{header}\033[0m\n  \033[1m{detail}\033[0m"),
         )
 
-    def plan_approval_ui(self, plan: str) -> tuple:
+    def plan_approval_ui(self, plan: str) -> tuple[str, str]:
         """Present a finished plan and capture the user's decision (worker thread).
 
         Renders the plan to scrollback, shows a pinned prompt, and blocks on an
@@ -1625,7 +1655,9 @@ class PinnedPromptReader:
 
             if verdict == "edit":
                 # Drop the app, edit the plan in $EDITOR, then re-prompt.
-                plan = self.run_dialog(lambda p=plan: _edit_plan_in_editor(p))
+                edited = self.run_dialog(lambda p=plan: _edit_plan_in_editor(p))
+                if edited is not None:
+                    plan = edited
                 continue
             # The shared "n"/Esc key maps to "no"; here that means keep planning.
             decision = "keep_planning" if verdict in ("keep_planning", "no") else "approve"
@@ -1765,6 +1797,8 @@ class PinnedPromptReader:
         """Drain the input queue one line at a time, dispatching on a thread."""
         import asyncio
 
+        if self._queue is None:
+            raise RuntimeError("Input queue has not started")
         while True:
             line = await self._queue.get()
             if isinstance(line, PendingInput) and line.cancelled:
@@ -2232,13 +2266,13 @@ def _radio_pick(title: str, options: List[tuple], *, allow_delete: bool = False,
     def _delete() -> None:
         get_app().exit(result=(_DELETE, highlighted_value(radio)))
 
-    radio.control.key_bindings.add("enter")(lambda event: _ok())
+    widget_bindings(radio).add("enter")(lambda event: _ok())
     commit_paging(radio)
 
     hint = "↑/↓ to move · Enter to confirm · Esc to cancel"
     buttons = [Button(text="OK", handler=_ok)]
     if allow_delete:
-        radio.control.key_bindings.add("delete")(lambda event: _delete())
+        widget_bindings(radio).add("delete")(lambda event: _delete())
         hint += " · Delete to remove"
         buttons.append(Button(text="Delete", handler=_delete))
     buttons.append(Button(text="Cancel", handler=_cancel))
@@ -2294,7 +2328,7 @@ def _question_pick(title: str, rows: List[tuple]):
         prompt="note ▸ ",
         accept_handler=lambda _buf: _ok() or True,
     )
-    radio.control.key_bindings.add("enter")(lambda event: _ok())
+    widget_bindings(radio).add("enter")(lambda event: _ok())
     commit_paging(radio)
 
     dialog = Dialog(
@@ -2357,7 +2391,7 @@ def _multi_pick(title: str, rows: List[tuple]):
         prompt="note ▸ ",
         accept_handler=lambda _buf: _ok() or True,
     )
-    check.control.key_bindings.add("enter")(lambda event: _ok())
+    widget_bindings(check).add("enter")(lambda event: _ok())
 
     dialog = Dialog(
         title=title,

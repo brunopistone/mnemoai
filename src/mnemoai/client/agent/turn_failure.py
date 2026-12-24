@@ -82,7 +82,7 @@ def is_failure_marker(text: object) -> bool:
     )
 
 
-def classify(exc: Exception) -> str:
+def classify(exc: BaseException) -> str:
     """Which kind of dead end this is — the input to :func:`recovery_advice`.
 
     Order matters: an overflow and a rejection are both deterministic, and an
@@ -106,7 +106,7 @@ def classify(exc: Exception) -> str:
     return UNKNOWN
 
 
-def recovery_advice(exc: Exception) -> str:
+def recovery_advice(exc: BaseException) -> str:
     """One sentence naming the command(s) that resolve this failure, or ``""``.
 
     Empty for a connection failure: the caller's own wording ("just send your

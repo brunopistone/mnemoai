@@ -1,11 +1,14 @@
 import json
 import subprocess
 from types import SimpleNamespace
+from typing import cast
 
 import pytest
+from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, HumanMessage
 
 from mnemoai.client import batch, durable_task, hooks, session_log
+from tests.assertions import require_instance, require_value
 
 
 @pytest.fixture
@@ -50,6 +53,7 @@ def test_archive_search_and_restore_preserve_the_original_conversation(isolated)
     (archived,) = session_log.list_sessions(archived=True, include_delete_plan=True)
     session_log.archive_session(archived["delete_files"], False)
     assert session_log.list_sessions(search="rare")[0]["path"] == str(child.path)
+    assert first.path is not None
     assert first.path.exists()
 
 
@@ -67,7 +71,9 @@ def test_durable_task_crash_and_reconciliation(isolated):
     task.close()  # process lifetime ends without recording completion
     task = durable_task.Task(ident)
     assert task.previous_worker("inspect job") == "passed"
-    assert "job-id=23" in task.before("execute_bash", args, str(isolated))[1]
+    assert "job-id=23" in require_value(
+        task.before("execute_bash", args, str(isolated))[1]
+    )
     with pytest.raises(ValueError, match="Reconcile"):
         task.before("execute_bash", {"command": "submit again"}, str(isolated))
     task.resolve(unknown, "done")
@@ -335,13 +341,13 @@ def test_repetitive_file_reads_keep_distinct_lines_and_stored_evidence():
     assert "repeated 119 times through line 121" in reduced
     assert "   122\timportant identifier\n" in reduced
     assert len(reduced) < len(content) / 4
-    assert json.loads(original.content)["content"] == content
+    assert json.loads(require_instance(original.content, str))["content"] == content
 
 
 def test_provider_repeat_abort_retries_only_the_model_request(monkeypatch):
     from mnemoai.client.agent.agent import LangGraphAgent
 
-    agent = LangGraphAgent(Model(), [], "system")
+    agent = LangGraphAgent(cast(BaseChatModel, Model()), [], "system")
     agent._empty_response_retries = 1
     attempts = []
 
@@ -441,6 +447,7 @@ def test_pull_request_recovery_requires_matching_remote_head_and_title(
         },
         isolated,
     )
+    assert saved is not None
     assert saved["head"] == "feature"
     assert expected["url"] in task_git.verify(saved)
     expected["headRefOid"] = "b" * 40

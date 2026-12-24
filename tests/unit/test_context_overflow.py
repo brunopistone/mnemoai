@@ -8,8 +8,15 @@ shrink history (or it still overflows) does it return a terminal message.
 """
 
 import inspect
+from unittest.mock import Mock
 
-from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
+from langchain_core.messages import (
+    AIMessage,
+    BaseMessage,
+    HumanMessage,
+    SystemMessage,
+    ToolMessage,
+)
 
 from mnemoai.client.agent.agent import LangGraphAgent, _ContextOverflow
 
@@ -72,22 +79,22 @@ class TestCallModelResumesAfterCompaction:
     """The heart of the fix: _call_model compacts and RE-INVOKES on the shrunken
     prompt so the in-flight task continues, instead of dead-ending."""
 
-    def _agent_for_call_model(self, model_after_compact):
+    def _agent_for_call_model(self, model):
         a = _agent()
         a.system_prompt = "SYS"
-        a._get_route_model = lambda state: state.get("_model")
-        a._sanitize_tool_pairs = lambda msgs: list(msgs)
+        a._get_route_model = lambda state: model
+        a._sanitize_tool_pairs = lambda messages: list(messages)
         # After compaction, self._messages is the shrunken history.
         a._messages = [HumanMessage("compacted history")]
-        a._extract_thinking = lambda r: None
-        a._extract_visible = lambda c: (c if isinstance(c, str) else "")
-        a._was_truncated_by_tokens = lambda r: False
+        a._extract_thinking = lambda response: None
+        a._extract_visible = lambda content: (content if isinstance(content, str) else "")
+        a._was_truncated_by_tokens = lambda response: False
         return a
 
     def test_compacts_and_retries_on_shrunken_prompt(self):
         # First _stream_response overflows; after compaction the retry succeeds.
-        a = self._agent_for_call_model(None)
         state_model = _StreamThenOK()
+        a = self._agent_for_call_model(state_model)
 
         # Compaction shrinks history (len drops), enabling the retry.
         def _compact(force=False):
@@ -99,7 +106,7 @@ class TestCallModelResumesAfterCompaction:
         # Pre-compaction history is larger so _compact_and_rebuild sees a shrink.
         a._messages = [HumanMessage("m")] * 10
 
-        out = a._call_model({"messages": [HumanMessage("hi")], "_model": state_model})
+        out = a._call_model({"messages": [HumanMessage("hi")]})
         # The retry produced a real answer (task continued), not a terminal error.
         assert isinstance(out["messages"][0], AIMessage)
         assert "ANSWER" in out["messages"][0].content
@@ -107,18 +114,18 @@ class TestCallModelResumesAfterCompaction:
 
     def test_terminal_message_when_compaction_cannot_shrink(self):
         # If compaction can't shrink history, don't loop — return terminal msg.
-        a = self._agent_for_call_model(None)
+        a = self._agent_for_call_model(_OverflowModel())
         a._messages = [HumanMessage("m")] * 5
         a._compact_provider = lambda force=False: False  # no-op, no shrink
 
-        out = a._call_model({"messages": [HumanMessage("hi")], "_model": _OverflowModel()})
+        out = a._call_model({"messages": [HumanMessage("hi")]})
         assert isinstance(out["messages"][0], AIMessage)
         assert "context window" in out["messages"][0].content.lower()
 
     def test_no_provider_returns_terminal_message(self):
-        a = self._agent_for_call_model(None)
+        a = self._agent_for_call_model(_OverflowModel())
         # no _compact_provider attribute at all
-        out = a._call_model({"messages": [HumanMessage("hi")], "_model": _OverflowModel()})
+        out = a._call_model({"messages": [HumanMessage("hi")]})
         assert isinstance(out["messages"][0], AIMessage)
         assert "context window" in out["messages"][0].content.lower()
 
@@ -162,10 +169,10 @@ class TestCompactionReachesTheRestOfTheTurn:
     def _turn_agent(self, seed_len: int):
         a = _agent()
         a.system_prompt = "SYS"
-        a._sanitize_tool_pairs = lambda msgs: list(msgs)
-        a._extract_thinking = lambda r: None
-        a._extract_visible = lambda c: (c if isinstance(c, str) else "")
-        a._was_truncated_by_tokens = lambda r: False
+        a._sanitize_tool_pairs = lambda messages: list(messages)
+        a._extract_thinking = lambda response: None
+        a._extract_visible = lambda content: (content if isinstance(content, str) else "")
+        a._was_truncated_by_tokens = lambda response: False
         a._turn_seed_len = seed_len
         a._mid_turn_compaction = None
         a._messages = [AIMessage(content=f"old{i}") for i in range(20)]
@@ -195,7 +202,8 @@ class TestCompactionReachesTheRestOfTheTurn:
         # Second call — the state has GROWN by this turn's tool exchange, and
         # still carries all 6 seeded messages. Before the fix this re-overflowed
         # and the turn died; now the compacted history is substituted in.
-        state2 = list(seeded) + [
+        state2: list[BaseMessage] = [
+            *seeded,
             AIMessage(content="call"),
             ToolMessage(content="result", tool_call_id="1"),
         ]
@@ -209,11 +217,11 @@ class TestCompactionReachesTheRestOfTheTurn:
         a = self._turn_agent(seed_len=6)
         model = _OverBudgetModel(limit=4)
         a._get_route_model = lambda state: model
-        state = (
-            [SystemMessage(content="SYS")]
-            + [AIMessage(content=f"old{i}") for i in range(5)]
-            + [ToolMessage(content="hard-won result", tool_call_id="1")]
-        )
+        state: list[BaseMessage] = [
+            SystemMessage(content="SYS"),
+            *(AIMessage(content=f"old{i}") for i in range(5)),
+            ToolMessage(content="hard-won result", tool_call_id="1"),
+        ]
 
         a._call_model({"messages": state})
         # The rebuilt prompt is the compacted history PLUS this turn's tail — the
@@ -253,9 +261,9 @@ class TestCommitTurnDoesNotUndoCompaction:
         a._messages = [AIMessage(content="kept")]  # all compaction left
         a._turn_seed_len = 6
         a._mid_turn_compaction = ([AIMessage(content="kept")], 6)
-        a.logged = []
-        a._log_turn = lambda msgs: a.logged.extend(msgs)
-        return a
+        logged = []
+        a._log_turn = lambda messages: logged.extend(messages)
+        return a, logged
 
     def _state(self):
         seeded = [SystemMessage(content="SYS")] + [
@@ -269,15 +277,15 @@ class TestCommitTurnDoesNotUndoCompaction:
         return {"messages": seeded + produced}
 
     def test_history_is_not_re_inflated(self):
-        a = self._agent_after_compaction()
+        a, _ = self._agent_after_compaction()
         added = a._commit_turn(self._state(), [])
         assert [m.content for m in added] == ["call", "result", "answer"]
         assert [m.content for m in a._messages] == ["kept", "call", "result", "answer"]
 
     def test_transcript_gets_only_this_turns_messages(self):
-        a = self._agent_after_compaction()
+        a, logged = self._agent_after_compaction()
         a._commit_turn(self._state(), [])
-        assert [m.content for m in a.logged] == ["call", "result", "answer"]
+        assert [m.content for m in logged] == ["call", "result", "answer"]
 
     def test_normal_turn_is_unaffected(self):
         # No compaction: history already holds the seeded messages, and the turn's
@@ -287,8 +295,7 @@ class TestCommitTurnDoesNotUndoCompaction:
         a._messages = list(seeded)
         a._turn_seed_len = 3
         a._mid_turn_compaction = None
-        a.logged = []
-        a._log_turn = lambda msgs: a.logged.extend(msgs)
+        a._log_turn = Mock()
         added = a._commit_turn({"messages": seeded + [AIMessage(content="new")]}, [])
         assert [m.content for m in added] == ["new"]
         assert len(a._messages) == 4
@@ -306,13 +313,13 @@ class TestStaleContextSizeAfterHistoryIsReplaced:
     """
 
     def test_forget_context_size_clears_the_cached_count(self):
-        from types import SimpleNamespace
 
         from mnemoai.client.client import LangGraphClient
 
         c = LangGraphClient.__new__(LangGraphClient)
-        c.agent = SimpleNamespace(_last_input_tokens=647249)
+        c.agent = Mock(_last_input_tokens=647249)
         c._forget_context_size()
+        assert c.agent is not None
         assert c.agent._last_input_tokens is None
 
     def test_no_agent_is_harmless(self):

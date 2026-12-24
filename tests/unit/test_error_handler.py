@@ -26,6 +26,7 @@ class TestToolErrorHandler:
         chain = next(node for node in ast.walk(tree) if isinstance(node, ast.Try))
         earlier = []
         for handler in chain.handlers:
+            assert handler.type is not None
             names = ast.unparse(handler.type).split(".")
             exception = vars(error_handler).get(
                 names[0], getattr(builtins, names[0], None)

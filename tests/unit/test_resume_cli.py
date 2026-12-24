@@ -11,6 +11,7 @@ Pure logic — no client, no LLM; the client is a stub and the picker is patched
 
 import asyncio
 import os
+from pathlib import Path
 
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage
@@ -19,9 +20,12 @@ from mnemoai import main as main_mod
 from mnemoai.client import session_log as slog
 from mnemoai.client.ui import tui
 from mnemoai.utils import paths
+from tests.assertions import require_value
 
 
-@pytest.mark.parametrize("stage", ["exit", "resume-cancel", "resume-error", "startup-error"])
+@pytest.mark.parametrize(
+    "stage", ["exit", "resume-cancel", "resume-error", "startup-error"]
+)
 def test_main_closes_pending_servers_on_every_exit(monkeypatch, stage):
     from types import SimpleNamespace
 
@@ -31,9 +35,11 @@ def test_main_closes_pending_servers_on_every_exit(monkeypatch, stage):
     class Client:
         def __init__(self, **kwargs):
             self.mcp_client = SimpleNamespace(shutdown=lambda: closed.append(True))
-            self.agent = SimpleNamespace(session_log=SimpleNamespace(
-                discard_if_empty=lambda: discarded.append(True),
-            ))
+            self.agent = SimpleNamespace(
+                session_log=SimpleNamespace(
+                    discard_if_empty=lambda: discarded.append(True),
+                )
+            )
 
         def start(self, *args):
             if stage == "startup-error":
@@ -120,6 +126,7 @@ class TestDeleteFromResume:
         parent = _make_session("first")
         child = _continue_session(parent)
         other = _make_session("second")
+        assert child.path is not None
         os.utime(child.path, (1_700_000_000, 1_700_000_000))
         assert [row["path"] for row in slog.list_sessions()] == [
             str(other.path),
@@ -145,7 +152,10 @@ class TestDeleteFromResume:
             client = _Client()
             assert main_mod._resume_session(client, "pick") == "resumed"
         assert client.resumed == str(other.path)
-        assert not child.path.exists() and not parent.path.exists()
+        assert (
+            not require_value(child.path).exists()
+            and not require_value(parent.path).exists()
+        )
         assert list(inputs) == []
 
     def test_delete_last_row_confirms_full_chain_and_exits(self, home, monkeypatch):
@@ -172,7 +182,9 @@ class TestDeleteFromResume:
         tip.log_turn(
             [HumanMessage(content="another turn"), AIMessage(content="answer")]
         )
-        assert not any(log.path.exists() for log in (ancestor, parent, tip))
+        assert not any(
+            require_value(log.path).exists() for log in (ancestor, parent, tip)
+        )
 
     def test_shared_ancestors_branch_and_saved_copy(self, home):
         original = _make_session("original")
@@ -185,9 +197,14 @@ class TestDeleteFromResume:
         tip = _continue_session(left)
         fork = slog.branch_session(tip.path)
         slog.SessionLog.reopen(fork).log_turn([HumanMessage(content="fork-only turn")])
+        assert fork is not None
         fork_bytes = fork.read_bytes()
         slog.delete_session(_history(tip))
-        assert not left.path.exists() and not tip.path.exists()
+        assert (
+            not require_value(left.path).exists()
+            and not require_value(tip.path).exists()
+        )
+        assert original.path is not None
         assert original.path.exists()
         assert {row["path"] for row in slog.list_sessions()} == {
             str(right.path),
@@ -195,7 +212,9 @@ class TestDeleteFromResume:
         }
         slog.delete_session(_history(right))
         assert not original.path.exists()
-        assert fork.read_bytes() == fork_bytes and saved.read_text() == "[]"
+        assert (
+            require_value(fork).read_bytes() == fork_bytes and saved.read_text() == "[]"
+        )
         assert [row["path"] for row in slog.list_sessions()] == [str(fork)]
 
     @pytest.mark.parametrize(
@@ -205,6 +224,7 @@ class TestDeleteFromResume:
         parent = _make_session()
         child = _continue_session(parent)
         other = _make_session("unrelated")
+        assert other.path is not None
         before = other.path.read_bytes()
         history = _history(child)
         if change == "write":
@@ -214,14 +234,16 @@ class TestDeleteFromResume:
         elif change == "new_tip":
             _continue_session(child)
         else:
+            assert child.path is not None
             child.path.unlink()
+            assert other.path is not None
             child.path.symlink_to(other.path)
         with pytest.raises(ValueError, match="changed"):
             slog.delete_session(history)
         assert (
-            parent.path.exists()
-            and child.path.exists()
-            and other.path.read_bytes() == before
+            require_value(parent.path).exists()
+            and require_value(child.path).exists()
+            and require_value(other.path).read_bytes() == before
         )
 
     def test_only_inventory_of_current_directory_and_profile_can_be_deleted(self, home):
@@ -231,7 +253,7 @@ class TestDeleteFromResume:
         for scope in ({"profile": "someone-else"}, {"cwd": str(home / "elsewhere")}):
             with pytest.raises(ValueError):
                 slog.delete_session(history, **scope)
-        assert parent.path.exists() and tip.path.exists()
+        assert require_value(parent.path).exists() and require_value(tip.path).exists()
 
     def test_concurrent_sibling_deletions_reconfirm_shared_history(self, home):
         from concurrent.futures import ThreadPoolExecutor
@@ -254,7 +276,10 @@ class TestDeleteFromResume:
             results = list(pool.map(delete, plans))
         assert sorted(results) == [False, True]
         remaining = siblings[results.index(False)]
-        assert parent.path.exists() and remaining.path.exists()
+        assert (
+            require_value(parent.path).exists()
+            and require_value(remaining.path).exists()
+        )
         slog.delete_session(_history(remaining))
         assert slog.list_sessions() == []
 
@@ -266,7 +291,7 @@ class TestDeleteFromResume:
         tip = _continue_session(middle)
         history = _history(tip)
         with monkeypatch.context() as patch:
-            unlink = type(tip.path).unlink
+            unlink = Path.unlink
 
             def fail_on_middle(path):
                 if path == middle.path:
@@ -276,7 +301,10 @@ class TestDeleteFromResume:
             patch.setattr(type(tip.path), "unlink", fail_on_middle)
             with pytest.raises(PermissionError):
                 slog.delete_session(history)
-        assert not parent.path.exists() and middle.path.exists()
+        assert (
+            not require_value(parent.path).exists()
+            and require_value(middle.path).exists()
+        )
         assert [row["path"] for row in slog.list_sessions()] == [str(tip.path)]
         slog.delete_session(_history(tip))
         assert slog.list_sessions() == []
@@ -333,7 +361,9 @@ class TestProceeds:
 
         older = _make_session("older question")
         newer = _make_session("newer question")
-        os.utime(older.path, (time.time() - 500,) * 2)
+        assert older.path is not None
+        timestamp = time.time() - 500
+        os.utime(older.path, (timestamp, timestamp))
         client = _Client()
         assert main_mod._resume_session(client, "latest") == "resumed"
         assert client.resumed == str(newer.path)
@@ -401,9 +431,7 @@ class TestBannerOrdering:
                 return True
 
         target = _make_session("q")
-        assert (
-            main_mod._resume_session(_C(), target.session_id, _UI()) == "resumed"
-        )
+        assert main_mod._resume_session(_C(), target.session_id, _UI()) == "resumed"
         assert order == ["banner", "transcript"]
 
     def test_resume_line_is_styled_and_carries_the_full_id(self, home, capsys):

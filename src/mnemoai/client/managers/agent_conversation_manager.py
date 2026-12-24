@@ -21,10 +21,11 @@ from mnemoai.utils.tokenization import count_tokens as _count_text_tokens
 
 # Try to import LangChain message types for compatibility
 try:
-    from langchain_core.messages import AIMessage, BaseMessage
+    from langchain_core.messages import BaseMessage
 
     LANGCHAIN_AVAILABLE = True
 except ImportError:
+    BaseMessage = ()  # no message instances match without LangChain
     LANGCHAIN_AVAILABLE = False
 
 # ANSI color codes for green text
@@ -466,7 +467,7 @@ class AgentConversationManager:
         messages: List[Dict],
         model: Any,
         focus_instructions: str,
-        prior_summary: str = None,
+        prior_summary: str | None = None,
         *,
         record_usage=None,
     ) -> str:
@@ -478,7 +479,7 @@ class AgentConversationManager:
         can't overflow on its own."""
         summary_prompt = self._build_summary_prompt(focus_instructions)
         summary_response = ""
-        history = {
+        history: dict = {
             "messages": [
                 {"role": role, "content": content}
                 for role, content in self._summary_texts(messages)
@@ -529,6 +530,8 @@ class AgentConversationManager:
                     record_usage(response)
             if response_parsing.was_truncated_by_tokens(response):
                 raise CompactionError("Summary output reached the model's token limit")
+            if response is None:
+                raise CompactionError("Summary model returned no message")
             summary_response = response.content
         else:
             batch = [{"role": "user", "content": [{"text": summary_request}]}]
@@ -683,7 +686,10 @@ class AgentConversationManager:
         messages = messages_to_dict_list(raw_messages)
 
         estimate = getattr(client, "_estimate_context_tokens", None)
-        tokens = estimate() if callable(estimate) else self.count_tokens(messages)
+        estimated = estimate() if callable(estimate) else None
+        tokens = (
+            estimated if isinstance(estimated, int) else self.count_tokens(messages)
+        )
         if tokens <= self.max_tokens:
             return
 

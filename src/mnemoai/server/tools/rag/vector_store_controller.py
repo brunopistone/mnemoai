@@ -14,7 +14,13 @@ from mnemoai.utils.logger import logger
 class VectorStoreController:
     """Controller for vector store operations across different providers."""
 
-    def __init__(self, dim: int, session_id: str = None, rag_dir: str = None, embedding_identity=None) -> None:
+    def __init__(
+        self,
+        dim: int,
+        session_id: str | None = None,
+        rag_dir: str | None = None,
+        embedding_identity=None,
+    ) -> None:
         """Initialize vector store controller.
 
         Args:
@@ -91,7 +97,8 @@ class VectorStoreController:
                     return int(
                         (config.get("RAG", {}).get("EMBED_MODEL_ID", {}) or {}).get(
                             "DIMENSION", 1024
-                        ) or 1024
+                        )
+                        or 1024
                     )
 
         elif store_type == "chromadb":
@@ -159,7 +166,7 @@ class VectorStoreController:
         self._ensure_identity()
         return self.store.search(q, top_k)
 
-    def clear(self, dim: int = None) -> None:
+    def clear(self, dim: int | None = None) -> None:
         """Clear data; an empty store may adopt a new embedding dimension."""
         if dim is not None:
             if self.metadatas:
@@ -171,7 +178,9 @@ class VectorStoreController:
         self._identity_error = None
         self._identity_path.unlink(missing_ok=True)
 
-    def replace_document(self, doc_id: str, vectors: np.ndarray, metadatas: List[Dict]) -> None:
+    def replace_document(
+        self, doc_id: str, vectors: np.ndarray, metadatas: List[Dict]
+    ) -> None:
         """Replace a document's chunks without changing other documents."""
         self._ensure_identity()
         self.store.replace_document(doc_id, vectors, metadatas)

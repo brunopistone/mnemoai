@@ -32,13 +32,13 @@ def tool_error_handler(func: Callable) -> Callable:
     if inspect.iscoroutinefunction(func):
 
         @wraps(func)
-        async def wrapper(*args, **kwargs) -> str:
+        async def async_wrapper(*args, **kwargs) -> str:
             try:
                 return await func(*args, **kwargs)
             except Exception as e:
                 return _error_response(e, func.__name__)
 
-        return wrapper
+        return async_wrapper
 
     @wraps(func)
     def wrapper(*args, **kwargs) -> str:
@@ -138,7 +138,8 @@ def _error_response(exc: Exception, func_name: str) -> str:
 
     except json.JSONDecodeError as e:
         return create_error_response(
-            "JSONDecodeError", f"Invalid JSON format: {e}",
+            "JSONDecodeError",
+            f"Invalid JSON format: {e}",
             ["Check JSON syntax, quoting, and trailing commas."],
             original_error=str(e),
             error_location=f"Line {e.lineno}, Column {e.colno}",
@@ -182,7 +183,8 @@ def _error_response(exc: Exception, func_name: str) -> str:
 
     except TimeoutError as e:
         return create_error_response(
-            "TimeoutError", f"Operation timed out: {e}",
+            "TimeoutError",
+            f"Operation timed out: {e}",
             ["Check connectivity or increase the operation timeout if appropriate."],
             original_error=str(e),
         )
@@ -230,9 +232,7 @@ def _error_response(exc: Exception, func_name: str) -> str:
 
     except Exception as e:
         # Catch-all for unexpected errors
-        logger.error(
-            f"Unexpected error in {func_name}: {str(e)}", exc_info=True
-        )
+        logger.error(f"Unexpected error in {func_name}: {str(e)}", exc_info=True)
         return json.dumps(
             {
                 "error": True,
@@ -251,7 +251,6 @@ def _error_response(exc: Exception, func_name: str) -> str:
             },
             indent=2,
         )
-
 
 
 def create_error_response(

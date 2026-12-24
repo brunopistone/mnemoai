@@ -14,12 +14,17 @@ marker) so an animating frame can't overwrite a line in the stdout spinner mode.
 """
 
 import threading
+from typing import cast
 
 import pytest
 
+from mnemoai.client.agent.agent import LangGraphAgent
 from mnemoai.client.client import LangGraphClient
+from mnemoai.client.managers.agent_conversation_manager import AgentConversationManager
+from mnemoai.client.mcp_tool_wrapper import MultiMCPClient
 from mnemoai.client.ui.chat_interface import ChatInterface
-from mnemoai.client.ui.spinner import WRAP_UP_LABEL
+from mnemoai.client.ui.spinner import WRAP_UP_LABEL, Spinner
+from mnemoai.client.ui.streaming_callback import StreamingCallbackHandler
 
 
 class _RecordingSpinner:
@@ -86,14 +91,20 @@ class _FakeAgent:
         return "the answer"
 
 
+class _RecordingClient(LangGraphClient):
+    seen_at_print: list
+    recording_spinner: _RecordingSpinner
+
+
 def _client(boom=False):
-    c = LangGraphClient.__new__(LangGraphClient)
-    c.spinner = _RecordingSpinner()
+    c = _RecordingClient.__new__(_RecordingClient)
+    c.recording_spinner = _RecordingSpinner()
+    c.spinner = cast(Spinner, c.recording_spinner)
     c.spinner_lock = threading.Lock()
-    c.callback_handler = _FakeCallbacks()
-    c.mcp_client = _FakeMCP()
-    c.agent = _FakeAgent(c.spinner)
-    c.conversation_manager = _FakeManager(boom=boom)
+    c.callback_handler = cast(StreamingCallbackHandler, _FakeCallbacks())
+    c.mcp_client = cast(MultiMCPClient, _FakeMCP())
+    c.agent = cast(LangGraphAgent, _FakeAgent(c.spinner))
+    c.conversation_manager = cast(AgentConversationManager, _FakeManager(boom=boom))
     c.episodic_memory = None
     c.plan_mode_active = False
     c.status_footer_active = False  # the plain loop: the context line prints
@@ -103,7 +114,9 @@ def _client(boom=False):
     # Called from inside the printed context line, so it records the spinner
     # state at print time.
     c.seen_at_print = []
-    c._count_context_tokens = lambda: c.seen_at_print.append(c.spinner.snapshot()) or 0
+    c._count_context_tokens = (
+        lambda: c.seen_at_print.append(c.recording_spinner.snapshot()) or 0
+    )
     return c
 
 
@@ -123,7 +136,8 @@ class TestQueryPostAnswerPhase:
         client.query("hi")
         agent = client.agent
         starts = [
-            i for i, (kind, label) in enumerate(client.spinner.events)
+            i
+            for i, (kind, label) in enumerate(client.spinner.events)
             if kind == "start" and label == WRAP_UP_LABEL
         ]
         assert starts, "the post-answer phase never started the spinner"
@@ -146,7 +160,7 @@ class TestQueryPostAnswerPhase:
         c = _client(boom=True)
         out = c.query("hi")
         assert "Something went wrong" in out
-        assert c.spinner.active is False
+        assert c.recording_spinner.active is False
 
 
 class _StubClient:

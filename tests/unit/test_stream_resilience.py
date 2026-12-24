@@ -10,8 +10,11 @@ of hanging. These tests exercise that logic with fake models (no network/LLM).
 import asyncio
 import threading
 import time
+from typing import cast
+from unittest.mock import Mock
 
 import pytest
+from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessageChunk
 
 from mnemoai.client.agent import stream_policy
@@ -28,9 +31,13 @@ _OVERLOADED = (
 )
 
 
+class _ProviderError(Exception):
+    response: object
+
+
 def _overloaded(retry_after=None, message=_OVERLOADED):
     """An overload exception, optionally carrying an httpx-shaped retry-after."""
-    exc = Exception(message)
+    exc = _ProviderError(message)
     if retry_after is not None:
         exc.response = type("R", (), {"headers": {"retry-after": retry_after}})()
     return exc
@@ -375,7 +382,8 @@ class TestPrimingChunkIsNotTheFirstToken:
             stall_seconds=3.0,
         )
         it = a._iter_stream_with_idle_timeout(model, [], {})
-        next(it), next(it)
+        next(it)
+        next(it)
         t0 = time.time()
         with pytest.raises(_StreamIdleTimeout, match="stream data"):
             next(it)
@@ -496,14 +504,12 @@ class TestStreamResponseRetries:
     backoff, and gives up (re-raises) after the attempt budget."""
 
     def _agent(self, retries):
-        from langchain_core.messages import AIMessage
 
         a = LangGraphAgent.__new__(LangGraphAgent)
         a._empty_response_retries = retries
         a._stream_idle_timeout = 0
         a.model_with_tools = object()
         a._start_spinner = lambda *x, **k: None
-        a._AIMessage = AIMessage
         return a
 
     def test_retries_then_succeeds(self, monkeypatch):
@@ -524,7 +530,7 @@ class TestStreamResponseRetries:
             return AIMessage(content="recovered"), False
 
         a._stream_once = _once
-        a._is_empty_response = lambda r: not getattr(r, "content", "")
+        a._is_empty_response = Mock(side_effect=lambda r: not getattr(r, "content", ""))
         resp, _ = a._stream_response([], {})
         assert resp.content == "recovered"
         assert calls["n"] == 2  # failed once, retried, succeeded
@@ -578,7 +584,6 @@ class TestNoBlockingNonStreamingFallback:
         a.callbacks = []
         a.styled_turn_view = False
         a.reasoning_sink = None
-        a._code_formatter = None
         a._stop_spinner = lambda: None
         a._start_spinner = lambda *x, **k: None
         return a
@@ -619,7 +624,7 @@ class TestNoBlockingNonStreamingFallback:
         a.model_with_tools = object()
         a._start_spinner = lambda *x, **k: None
         a._sleep_or_cancel = lambda delay: False  # no real backoff, not cancelled
-        a._is_empty_response = lambda r: not getattr(r, "content", "")
+        a._is_empty_response = Mock(side_effect=lambda r: not getattr(r, "content", ""))
         calls = {"n": 0}
 
         def _once(*args, **kwargs):
@@ -659,7 +664,7 @@ class TestNoBlockingNonStreamingFallback:
     def test_individual_stop_during_backoff_prevents_another_request(self):
         agent = self._agent()
         agent._empty_response_retries = 5
-        agent._transient_retry_delay = lambda *args: 10
+        agent._transient_retry_delay = Mock(return_value=10)
         stopped = threading.Event()
         attempts, waits = [], []
 
@@ -721,14 +726,14 @@ class TestRetryAfterHeader:
         assert stream_policy.retry_after_seconds(_overloaded(retry_after="12")) == 12.0
 
     def test_reads_botocore_style_response_dict(self):
-        exc = Exception(_OVERLOADED)
+        exc = _ProviderError(_OVERLOADED)
         exc.response = {
             "ResponseMetadata": {"HTTPHeaders": {"retry-after": "3.5"}}
         }
         assert stream_policy.retry_after_seconds(exc) == 3.5
 
     def test_case_insensitive_for_plain_dicts(self):
-        exc = Exception(_OVERLOADED)
+        exc = _ProviderError(_OVERLOADED)
         exc.response = type("R", (), {"headers": {"Retry-After": "4"}})()
         assert stream_policy.retry_after_seconds(exc) == 4.0
 
@@ -900,12 +905,13 @@ class TestAuxiliaryCallsRetryOverload:
         router._valid_routes = set(mod.ROUTE_TOOLS.keys())
         router.usage = None
         router.usage_model_name = ""
-        router.model = self._FlakyModel("code", fail_times=99)
+        router.model = cast(BaseChatModel, self._FlakyModel("code", fail_times=99))
         monkeypatch.setattr(mod, "without_reasoning", lambda m: None)
         monkeypatch.setattr(mod, "disable_reasoning", lambda m: None)
         monkeypatch.setattr(mod, "restore_reasoning", lambda m, s: None)
 
         assert router.classify("do a thing", conversation_context="ctx") == "full"
+        assert isinstance(router.model, self._FlakyModel)
         assert router.model.calls == stream_policy.AUX_RETRY_ATTEMPTS
 
     def test_agent_wires_its_cancel_event_into_the_router(self):
@@ -915,8 +921,8 @@ class TestAuxiliaryCallsRetryOverload:
             def bind_tools(self, tools):
                 return self
 
-        router = mod.QueryRouter(_StubModel())
-        agent = LangGraphAgent(model=_StubModel(), tools=[], router=router)
+        router = mod.QueryRouter(cast(BaseChatModel, _StubModel()))
+        agent = LangGraphAgent(model=cast(BaseChatModel, _StubModel()), tools=[], router=router)
         assert router.cancel_event is agent._cancel_event
 
     def test_router_backoff_is_cancellable(self, monkeypatch):
@@ -945,7 +951,7 @@ class TestAuxiliaryCallsRetryOverload:
         a = LangGraphAgent.__new__(LangGraphAgent)
         model = self._FlakyModel('[{"description": "step one", "category": "code"}]')
         a.orchestrator_model = None
-        a._non_reasoning = lambda model_=None: model
+        a._non_reasoning = Mock(side_effect=lambda model_=None: model)
 
         subtasks = a._decompose_task("q", "orchestrator prompt", {"code", "full"})
         assert model.calls == 2  # 529, retried, decomposed
@@ -960,7 +966,7 @@ class TestAuxiliaryCallsRetryOverload:
         a = LangGraphAgent.__new__(LangGraphAgent)
         model = self._FlakyModel("[]", fail_times=99)
         a.orchestrator_model = None
-        a._non_reasoning = lambda model_=None: model
+        a._non_reasoning = Mock(side_effect=lambda model_=None: model)
 
         subtasks = a._decompose_task("q", "orchestrator prompt", {"code", "full"})
         assert model.calls == stream_policy.AUX_RETRY_ATTEMPTS

@@ -70,7 +70,10 @@ class FAISSEpisodicStore:
                 raise
             self._identity_pending = True
             if not self.integrity_error:
-                logger.warning("Embedding identity unavailable; keeping stored memory for BM25: %s", e)
+                logger.warning(
+                    "Embedding identity unavailable; keeping stored memory for BM25: %s",
+                    e,
+                )
 
         self.bm25: Optional[BM25] = None
         self._rebuild_bm25()
@@ -123,7 +126,9 @@ class FAISSEpisodicStore:
             return
 
         if stored_fp != current_fp:
-            self._reset(current_fp, f"embedding model changed ({stored_fp} → {current_fp})")
+            self._reset(
+                current_fp, f"embedding model changed ({stored_fp} → {current_fp})"
+            )
 
     def _write_fingerprint(self, fp: str) -> None:
         atomic_write_text(self.fingerprint_path, fp)
@@ -162,7 +167,9 @@ class FAISSEpisodicStore:
         self.bm25.fit(texts)
         logger.debug(f"Episodic BM25 index built with {len(texts)} episodes")
 
-    def add(self, text: str, metadata: Dict[str, Any], episode_id: str = None) -> None:
+    def add(
+        self, text: str, metadata: Dict[str, Any], episode_id: str | None = None
+    ) -> None:
         """Add episode to FAISS index.
 
         Args:
@@ -206,6 +213,8 @@ class FAISSEpisodicStore:
         failure as non-fatal, so a turn's answer is never lost to this."""
 
         def _write() -> None:
+            if self.index is None:
+                raise ValueError("Cannot persist episodic memory without a FAISS index")
             faiss.write_index(self.index, self.index_path)
             with open(self.metadata_path, "w") as f:
                 json.dump(self.metadata, f, indent=2)
@@ -250,11 +259,14 @@ class FAISSEpisodicStore:
         try:
             self._ensure_identity()
             query_embedding = l2_normalize(self.embeddings.embed([query]))
+            if self.index is None:
+                raise ValueError("No FAISS index for the stored episodic metadata")
             scores, indices = self.index.search(query_embedding, candidate_k)
             for i, idx in enumerate(indices[0]):
                 if 0 <= idx < len(self.metadata):
                     sem_candidates[int(idx)] = (
-                        cosine_to_unit(scores[0][i]), self.metadata[idx],
+                        cosine_to_unit(scores[0][i]),
+                        self.metadata[idx],
                     )
         except Exception as e:
             degraded = True
@@ -306,6 +318,8 @@ class FAISSEpisodicStore:
 
         # Rebuild index and metadata if needed
         if len(valid_indices) < len(self.metadata):
+            if self.index is None:
+                raise ValueError("Cannot rebuild missing FAISS index")
             old_count = len(self.metadata)
 
             # Create new index with valid vectors

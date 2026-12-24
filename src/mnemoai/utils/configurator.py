@@ -45,7 +45,7 @@ from mnemoai.utils.console import print_error, print_notice
 from mnemoai.utils.file_lock import file_lock
 from mnemoai.utils.logger import logger
 from mnemoai.utils.paths import config_path
-from mnemoai.utils.radio_select import commit_paging, highlighted_value
+from mnemoai.utils.radio_select import commit_paging, highlighted_value, widget_bindings
 from mnemoai.utils.web_search_config import (
     KEY_NAMES,
     api_key_for,
@@ -356,7 +356,7 @@ def _prune_unsupported_params(text: str, section: str, provider: str) -> str:
     return text
 
 
-def _clear_inference_params(text: str, section: str, keep: set = None) -> str:
+def _clear_inference_params(text: str, section: str, keep: set | None = None) -> str:
     """Remove model-specific inference params (temperature, penalties, reasoning,
     …) from ``section`` on a model change; connection/identity keys untouched.
 
@@ -728,7 +728,7 @@ def _dialog_radio(
         get_app().exit(result=_DIALOG_BACK)
 
     # Bind Enter on the control itself (RadioList shadows a global Enter binding).
-    radio.control.key_bindings.add("enter")(lambda event: _ok())
+    widget_bindings(radio).add("enter")(lambda event: _ok())
     commit_paging(radio)
 
     body_items = []
@@ -782,7 +782,7 @@ def _dialog_checkbox(title: str, options: list, checked: list, info: str = ""):
         get_app().exit(result=_DIALOG_CANCEL)
 
     # CheckboxList binds Enter to toggle; rebind it to save (Space still toggles).
-    cb.control.key_bindings.add("enter")(lambda event: _ok())
+    widget_bindings(cb).add("enter")(lambda event: _ok())
 
     body_items = []
     if info:
@@ -1185,7 +1185,7 @@ def _connection_steps(section: str, provider: str) -> list:
                     "AWS region",
                     _get_field(t, section, "REGION") or "us-east-1",
                     allow_back=b,
-                ),
+                ) or "us-east-1",
             )
         )
     if "INPUT_FORMAT" in allowed:
@@ -1756,12 +1756,13 @@ def _prompt_scoped_settings(text: str, section: str, specs: dict) -> str:
             while True:
                 raw = _ask_number(label, default=hint, kind=kind, allow_back=back)
                 try:
-                    parsed = int(raw) if kind == "int" else float(raw)
-                    valid = math.isfinite(parsed) and parsed >= minimum
-                    valid = valid and (maximum is None or parsed <= maximum)
+                    parsed = (int(raw) if kind == "int" else float(raw)) if raw is not None else None
                 except (ValueError, TypeError, OverflowError):
-                    valid = False
-                if valid:
+                    parsed = None
+                if (
+                    parsed is not None and math.isfinite(parsed) and parsed >= minimum
+                    and (maximum is None or parsed <= maximum)
+                ):
                     if key in options and parsed == options[key]:
                         return current
                     literal = str(int(parsed)) if parsed == int(parsed) else str(parsed)

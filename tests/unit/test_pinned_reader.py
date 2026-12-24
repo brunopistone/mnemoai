@@ -13,13 +13,21 @@ import io
 import sys
 import threading
 from types import SimpleNamespace
+from typing import cast
 
 import pytest
+from langchain_core.language_models.chat_models import BaseChatModel
+from prompt_toolkit.application import Application
+from prompt_toolkit.buffer import Buffer
+from prompt_toolkit.completion import CompleteEvent
+from prompt_toolkit.document import Document
+from prompt_toolkit.key_binding.key_processor import KeyPressEvent
 
 from mnemoai.client.agent import mid_turn
 from mnemoai.client.pending_input import PendingInput
 from mnemoai.client.ui.spinner import Spinner, SpinnerStatus, spinner_toolbar_text
 from mnemoai.client.ui.tui import PinnedPromptReader, _ExitRepl
+from tests.assertions import require_value
 
 
 @pytest.fixture(autouse=True)
@@ -72,7 +80,7 @@ def _reader(dispatch):
     )
     # Swap the real Application for a fake so the worker can call exit()/invalidate
     # without a TTY. The queue is created by _drive() below.
-    r._app = _FakeApp()
+    r._app = cast(Application, _FakeApp())
     return r
 
 
@@ -81,17 +89,66 @@ def _key(reader, name):
     aliases = {"tab": "c-i", "enter": "c-m", "backspace": "c-h"}
     name = aliases.get(name, name)
     found = [
-        b for b in reader._make_bindings().bindings
+        b
+        for b in reader._make_bindings().bindings
         if tuple(getattr(k, "value", k) for k in b.keys) == (name,) and b.filter()
     ]
     assert found, name
     found[-1].handler(SimpleNamespace(current_buffer=reader._buffer, app=reader._app))
 
 
+def test_tall_live_turn_follows_last_line_and_leaves_native_scrollback(monkeypatch):
+    from prompt_toolkit.application.current import set_app
+    from prompt_toolkit.data_structures import Size
+    from prompt_toolkit.layout.mouse_handlers import MouseHandlers
+    from prompt_toolkit.layout.screen import Screen, WritePosition
+
+    rows, columns = 12, 56
+    transcript = "\n".join(f"row {i}" for i in range(30))
+    transcript += "\n\x1b]8;;https://example.com\x1b\\last line\x1b]8;;\x1b\\"
+    reader = PinnedPromptReader(
+        prompt_text=lambda: "> ",
+        commands=[],
+        dispatch=lambda _: None,
+        turn_preview=lambda: ("Thought for 2s…\nchecked the result", transcript),
+        toolbar_text=lambda: "busy",
+    )
+    reader._busy = True
+    app = reader._app
+    monkeypatch.setattr(reader._buffer, "load_history_if_not_yet_loaded", lambda: None)
+    assert app is not None
+    monkeypatch.setattr(
+        app.output, "get_size", lambda: Size(rows=rows, columns=columns)
+    )
+    with set_app(app):
+        assert app is not None
+        layout = app.layout.container
+        height = layout.preferred_height(columns, rows).preferred
+        assert 1 < height < rows
+        screen = Screen()
+        layout.write_to_screen(
+            screen,
+            MouseHandlers(),
+            WritePosition(0, 0, columns, height),
+            "",
+            False,
+            None,
+        )
+        text = "\n".join(
+            "".join(line[x].char for x in sorted(line))
+            for line in screen.data_buffer.values()
+        )
+        assert text.index("checked the result") < text.index("last line")
+        assert "https://" not in text
+        assert "busy" in text and "> " in text
+
+
 def test_tab_queues_while_enter_steers_and_keeps_history_once():
     sent = []
     reader = PinnedPromptReader(
-        prompt_text=lambda: "> ", commands=[], dispatch=lambda text: None,
+        prompt_text=lambda: "> ",
+        commands=[],
+        dispatch=lambda text: None,
         send_mid_turn=lambda text: sent.append(text) or True,
     )
     reader._queue = asyncio.Queue()
@@ -105,45 +162,68 @@ def test_tab_queues_while_enter_steers_and_keeps_history_once():
     reader._buffer.validate_and_handle()
     assert sent == ["guidance for the active task"]
     assert reader._mid_turn_lines == sent
-    assert reader._history.get_strings() == ["separate task", "guidance for the active task"]
+    assert reader._history.get_strings() == [
+        "separate task",
+        "guidance for the active task",
+    ]
     assert reader.pending == 1
 
 
-@pytest.mark.parametrize("busy,text,completion,confirmation,expected", [
-    (True, "next task", False, False, True),
-    (False, "next task", False, False, False),
-    (True, "", False, False, False),
-    (True, " ", False, False, False),
-    (True, "read @path", True, False, False),
-    (True, "next task", False, True, False),
-])
-def test_tab_preserves_completion_idle_and_confirmation_behavior(busy, text, completion, confirmation, expected):
+@pytest.mark.parametrize(
+    "busy,text,completion,confirmation,expected",
+    [
+        (True, "next task", False, False, True),
+        (False, "next task", False, False, False),
+        (True, "", False, False, False),
+        (True, " ", False, False, False),
+        (True, "read @path", True, False, False),
+        (True, "next task", False, True, False),
+    ],
+)
+def test_tab_preserves_completion_idle_and_confirmation_behavior(
+    busy, text, completion, confirmation, expected
+):
     from prompt_toolkit.buffer import CompletionState
     from prompt_toolkit.completion import Completion
     from prompt_toolkit.document import Document
 
-    reader = PinnedPromptReader(prompt_text=lambda: "> ", commands=[], dispatch=lambda text: None)
+    reader = PinnedPromptReader(
+        prompt_text=lambda: "> ", commands=[], dispatch=lambda text: None
+    )
     reader._queue = asyncio.Queue()
     reader._busy, reader._confirm_pending = busy, confirmation
     reader._buffer.text = text
     if completion:
-        reader._buffer.complete_state = CompletionState(Document(text), [Completion("path")])
-    binding = next(b for b in reader._make_bindings().bindings if tuple(b.keys) == ("c-i",))
+        reader._buffer.complete_state = CompletionState(
+            Document(text), [Completion("path")]
+        )
+    binding = next(
+        b for b in reader._make_bindings().bindings if tuple(b.keys) == ("c-i",)
+    )
     assert binding.filter() is expected
 
 
-def test_queue_controls_remove_one_duplicate_without_touching_draft_or_running_task(monkeypatch):
-    reader = PinnedPromptReader(prompt_text=lambda: "> ", commands=[], dispatch=lambda text: None)
+def test_queue_controls_remove_one_duplicate_without_touching_draft_or_running_task(
+    monkeypatch,
+):
+    reader = PinnedPromptReader(
+        prompt_text=lambda: "> ", commands=[], dispatch=lambda text: None
+    )
     reader._queue = asyncio.Queue()
     reader._busy = True
     notices = []
     monkeypatch.setattr(reader, "_notice", notices.append)
-    monkeypatch.setattr(reader, "_request_cancel", lambda: pytest.fail("must not cancel the active task"))
+    monkeypatch.setattr(
+        reader,
+        "_request_cancel",
+        lambda: pytest.fail("must not cancel the active task"),
+    )
     reader._submit_input("same", queue_only=True)
     reader._submit_input("same", queue_only=True)
     first, second = reader._queued_lines
     reader._buffer.text = "unsent draft"
     _key(reader, "c-q")
+    assert reader._app is not None
     assert reader._app.layout.has_focus(reader._queue_control)
     _key(reader, "down")
     assert reader._queue_selected == second.message_id
@@ -157,9 +237,13 @@ def test_queue_controls_remove_one_duplicate_without_touching_draft_or_running_t
     assert notices == ["Removed pending message."]
 
 
-def test_removed_messages_are_not_dispatched_or_echoed_and_fifo_join_still_finishes(capsys):
+def test_removed_messages_are_not_dispatched_or_echoed_and_fifo_join_still_finishes(
+    capsys,
+):
     seen = []
-    reader = _reader(lambda text: seen.append(text) or (_ExitRepl if text == "/quit" else None))
+    reader = _reader(
+        lambda text: seen.append(text) or (_ExitRepl if text == "/quit" else None)
+    )
 
     async def run():
         reader._queue = asyncio.Queue()
@@ -170,7 +254,9 @@ def test_removed_messages_are_not_dispatched_or_echoed_and_fifo_join_still_finis
         assert not reader._remove_pending_input(removed.message_id)
         await asyncio.wait_for(reader._worker(), timeout=5)
         await asyncio.wait_for(reader._queue.join(), timeout=1)
-        assert reader.pending == 0 and reader._queue.empty() and reader._queued_lines == []
+        assert (
+            reader.pending == 0 and reader._queue.empty() and reader._queued_lines == []
+        )
 
     asyncio.run(run())
     assert seen == ["first", "last", "/quit"]
@@ -178,7 +264,9 @@ def test_removed_messages_are_not_dispatched_or_echoed_and_fifo_join_still_finis
 
 
 @pytest.mark.parametrize("count", [1, 3])
-def test_removing_all_queued_input_still_delivers_a_waiting_background_report(count, monkeypatch):
+def test_removing_all_queued_input_still_delivers_a_waiting_background_report(
+    count, monkeypatch
+):
     seen = []
     reader = _reader(lambda text: seen.append(text) or _ExitRepl)
     reader._background_pending = lambda: True
@@ -195,14 +283,19 @@ def test_removing_all_queued_input_still_delivers_a_waiting_background_report(co
         await asyncio.wait_for(reader._worker(), timeout=2)
         await asyncio.wait_for(reader._queue.join(), timeout=1)
         assert reader.pending == 0 and reader._queue.empty()
+
     asyncio.run(run())
     assert seen == [""]
 
 
 def _identified_reader():
-    agent = SimpleNamespace(_mid_turn_lock=threading.Lock(), _mid_turn_queue=[], _mid_turn_open=True)
+    agent = SimpleNamespace(
+        _mid_turn_lock=threading.Lock(), _mid_turn_queue=[], _mid_turn_open=True
+    )
     reader = PinnedPromptReader(
-        prompt_text=lambda: "> ", commands=[], dispatch=lambda text: None,
+        prompt_text=lambda: "> ",
+        commands=[],
+        dispatch=lambda text: None,
         send_mid_turn=lambda text: mid_turn.accept(agent, text),
         reclaim_mid_turn=lambda: mid_turn.reclaim(agent),
         withdraw_mid_turn=lambda ident: mid_turn.withdraw(agent, ident),
@@ -271,14 +364,18 @@ def test_removing_pending_guidance_keeps_the_active_turn_open():
     assert reader._busy  # withdrawing does not cancel the dispatch thread
 
 
-def test_real_keyboard_routes_enter_tab_and_pending_removal_without_interrupting(monkeypatch):
+def test_real_keyboard_routes_enter_tab_and_pending_removal_without_interrupting(
+    monkeypatch,
+):
     from prompt_toolkit.application import create_app_session
     from prompt_toolkit.input import create_pipe_input
     from prompt_toolkit.output import DummyOutput
 
     started, release = threading.Event(), threading.Event()
     seen, instructions, cancelled = [], [], []
-    agent = SimpleNamespace(_mid_turn_lock=threading.Lock(), _mid_turn_queue=[], _mid_turn_open=False)
+    agent = SimpleNamespace(
+        _mid_turn_lock=threading.Lock(), _mid_turn_queue=[], _mid_turn_open=False
+    )
 
     def dispatch(text):
         seen.append(text)
@@ -295,19 +392,26 @@ def test_real_keyboard_routes_enter_tab_and_pending_removal_without_interrupting
                 await asyncio.sleep(0.005)
 
     async def run():
-        with create_pipe_input() as keys, create_app_session(input=keys, output=DummyOutput()):
+        with (
+            create_pipe_input() as keys,
+            create_app_session(input=keys, output=DummyOutput()),
+        ):
             reader = PinnedPromptReader(
-                prompt_text=lambda: "> ", commands=[], dispatch=dispatch,
+                prompt_text=lambda: "> ",
+                commands=[],
+                dispatch=dispatch,
                 send_mid_turn=lambda text: mid_turn.accept(agent, text),
                 reclaim_mid_turn=lambda: mid_turn.reclaim(agent),
                 withdraw_mid_turn=lambda ident: mid_turn.withdraw(agent, ident),
                 on_cancel=lambda: cancelled.append(True),
             )
             # Escape must close the queue view, never reach the thread interrupt.
-            monkeypatch.setattr(reader, "_request_cancel", lambda: pytest.fail("interrupted main task"))
+            monkeypatch.setattr(
+                reader, "_request_cancel", lambda: pytest.fail("interrupted main task")
+            )
             task = asyncio.create_task(reader._run_async())
             try:
-                await wait_for(lambda: reader._app.is_running)
+                await wait_for(lambda: require_value(reader._app).is_running)
                 keys.send_text("main task\r")
                 await wait_for(started.is_set)
                 keys.send_text("guidance to withdraw\r")
@@ -327,8 +431,10 @@ def test_real_keyboard_routes_enter_tab_and_pending_removal_without_interrupting
                 assert seen == ["main task"] and reader._busy
                 assert reader._buffer.text == "unsent draft"
                 release.set()
-                await wait_for(lambda: seen == ["main task", "keep for later"] and not reader._busy)
-                assert reader.pending == 0 and reader._queue.empty()
+                await wait_for(
+                    lambda: seen == ["main task", "keep for later"] and not reader._busy
+                )
+                assert reader.pending == 0 and require_value(reader._queue).empty()
                 assert not cancelled and instructions == []
                 keys.send_text("\x15/quit\r")  # Ctrl+U clears the preserved draft
                 await asyncio.wait_for(task, timeout=4)
@@ -337,12 +443,15 @@ def test_real_keyboard_routes_enter_tab_and_pending_removal_without_interrupting
                 if not task.done():
                     task.cancel()
                     await asyncio.gather(task, return_exceptions=True)
+
     asyncio.run(run())
     assert seen == ["main task", "keep for later", "/quit"]
 
 
 def test_queue_escape_does_not_replace_normal_running_turn_cancellation(monkeypatch):
-    reader = PinnedPromptReader(prompt_text=lambda: "> ", commands=[], dispatch=lambda text: None)
+    reader = PinnedPromptReader(
+        prompt_text=lambda: "> ", commands=[], dispatch=lambda text: None
+    )
     reader._busy = True
     cancelled = []
     monkeypatch.setattr(reader, "_request_cancel", lambda: cancelled.append(True))
@@ -380,15 +489,20 @@ def test_real_escape_interrupts_current_turn_then_dispatches_queued_turn():
                 await asyncio.sleep(0.005)
 
     async def run():
-        with create_pipe_input() as keys, create_app_session(input=keys, output=DummyOutput()):
+        with (
+            create_pipe_input() as keys,
+            create_app_session(input=keys, output=DummyOutput()),
+        ):
             reader = PinnedPromptReader(
-                prompt_text=lambda: "> ", commands=[], dispatch=dispatch,
+                prompt_text=lambda: "> ",
+                commands=[],
+                dispatch=dispatch,
                 on_cancel=lambda: cancelled.append(True),
                 send_mid_turn=lambda text: pytest.fail("Tab must not send guidance"),
             )
             task = asyncio.create_task(reader._run_async())
             try:
-                await wait_for(lambda: reader._app.is_running)
+                await wait_for(lambda: require_value(reader._app).is_running)
                 keys.send_text("main task\r")
                 await wait_for(started.is_set)
                 keys.send_text("queued priority\t")
@@ -396,22 +510,26 @@ def test_real_escape_interrupts_current_turn_then_dispatches_queued_turn():
                 keys.send_text("unsent draft\x1b")
                 await asyncio.wait_for(task, timeout=4)
                 assert reader._buffer.text == "unsent draft"
-                assert reader.pending == 0 and reader._queue.empty()
+                assert reader.pending == 0 and require_value(reader._queue).empty()
                 assert not reader._busy
             finally:
                 cleanup.set()
                 if not task.done():
                     task.cancel()
                     await asyncio.gather(task, return_exceptions=True)
+
     asyncio.run(run())
     assert seen == ["main task", "queued priority"] and cancelled == [True]
 
 
 def test_queue_shortcut_does_not_take_focus_from_a_confirmation():
-    reader = PinnedPromptReader(prompt_text=lambda: "> ", commands=[], dispatch=lambda text: None)
+    reader = PinnedPromptReader(
+        prompt_text=lambda: "> ", commands=[], dispatch=lambda text: None
+    )
     reader._confirm_pending = True
     _key(reader, "c-q")
     assert not reader._queue_nav
+    assert reader._app is not None
     assert reader._app.layout.has_focus(reader._buffer)
 
 
@@ -426,17 +544,16 @@ def _drive(reader, lines):
         reader._queue = asyncio.Queue()
         for line in lines:
 
-            class _Buff:
-                text = line
-
-            reader._on_accept(_Buff())
+            reader._on_accept(Buffer(document=Document(line)))
         await asyncio.wait_for(reader._worker(), timeout=5)
 
     asyncio.run(main())
 
 
 @pytest.mark.parametrize("next_line", [None, "user follow-up", "/config", "/clear"])
-def test_busy_completion_is_delivered_after_wrap_up_without_another_prompt(next_line, monkeypatch):
+def test_busy_completion_is_delivered_after_wrap_up_without_another_prompt(
+    next_line, monkeypatch
+):
     """Callbacks during dispatch must survive; queued user work comes first."""
     pending = []
     seen = []
@@ -456,12 +573,15 @@ def test_busy_completion_is_delivered_after_wrap_up_without_another_prompt(next_
             assert pending == ["report one", "report two"]
             pending.clear()
         if line == "" or line in ("user follow-up", "/clear"):
+            assert reader._loop is not None
+            assert reader._queue is not None
             reader._loop.call_soon_threadsafe(reader._queue.put_nowait, "/quit")
         return _ExitRepl if line == "/quit" else None
 
     reader = _reader(dispatch)
     reader._background_pending = lambda: bool(pending)
     reader._buffer.text = "unsent draft"
+
     async def main():
         reader._loop = asyncio.get_running_loop()
         reader._queue = asyncio.Queue()
@@ -472,6 +592,7 @@ def test_busy_completion_is_delivered_after_wrap_up_without_another_prompt(next_
         await asyncio.wait_for(reader._worker(), timeout=5)
         await asyncio.sleep(0)
         assert reader._queue.empty()
+
     asyncio.run(main())
     expected = ["first"] + ([next_line] if next_line else [])
     if next_line in (None, "/config"):
@@ -483,12 +604,15 @@ def test_busy_completion_is_delivered_after_wrap_up_without_another_prompt(next_
     assert reader._buffer.text == "unsent draft"
 
 
-def test_stale_background_wakeup_is_silent_and_idle_callbacks_are_coalesced(monkeypatch, capsys):
+def test_stale_background_wakeup_is_silent_and_idle_callbacks_are_coalesced(
+    monkeypatch, capsys
+):
     pending = [True]
     seen = []
     monkeypatch.setattr("mnemoai.client.ui.tui.notify.notify", lambda text: None)
     reader = _reader(lambda line: seen.append(line) or _ExitRepl)
     reader._background_pending = lambda: pending[0]
+
     async def main():
         reader._loop = asyncio.get_running_loop()
         reader._queue = asyncio.Queue()
@@ -499,13 +623,16 @@ def test_stale_background_wakeup_is_silent_and_idle_callbacks_are_coalesced(monk
         pending[0] = False  # consumed by a turn or retired by conversation reset
         reader._queue.put_nowait("/quit")
         await asyncio.wait_for(reader._worker(), timeout=5)
+
     asyncio.run(main())
     assert seen == ["/quit"]
     assert "background sub-agent finished" not in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("last_failed", [False, True])
-def test_last_of_three_agents_closes_automatically_once(monkeypatch, tmp_path, capsys, last_failed):
+def test_last_of_three_agents_closes_automatically_once(
+    monkeypatch, tmp_path, capsys, last_failed
+):
     """Real graph + dispatcher + queue, with the last completion during wrap-up."""
     from types import SimpleNamespace
 
@@ -517,29 +644,45 @@ def test_last_of_three_agents_closes_automatically_once(monkeypatch, tmp_path, c
     monkeypatch.setenv("MNEMOAI_HOME", str(tmp_path))
     monkeypatch.setattr("mnemoai.client.ui.tui.notify.notify", lambda text: None)
     bells = []
-    monkeypatch.setattr("mnemoai.client.ui.chat_interface.notify.notify_turn_end", bells.append)
+    monkeypatch.setattr(
+        "mnemoai.client.ui.chat_interface.notify.notify_turn_end", bells.append
+    )
     requests = []
+
     def complete(index):
-        agent._bg_agents.complete(jobs[index].agent_id, f"REPORT-{index}", failed=last_failed and index == 2)
+        agent._bg_agents.complete(
+            jobs[index].agent_id, f"REPORT-{index}", failed=last_failed and index == 2
+        )
         reader.notify_background_complete()
 
     class Model:
         def bind_tools(self, tools, **kwargs):
             return self
+
         def stream(self, messages, config=None):
             requests.append(list(messages))
             if len(requests) == 2:
                 complete(1)  # second finishes while the first report is discussed
-            ready_to_close = all(any(f"REPORT-{i}" in str(m.content) for m in messages) for i in range(3))
+            ready_to_close = all(
+                any(f"REPORT-{i}" in str(m.content) for m in messages) for i in range(3)
+            )
             if ready_to_close:
-                yield AIMessageChunk(content="FINAL-CONSOLIDATED: all reports addressed.")
+                yield AIMessageChunk(
+                    content="FINAL-CONSOLIDATED: all reports addressed."
+                )
             else:
-                yield AIMessageChunk(content="PARTIAL: delegated checks remain outstanding.")
+                yield AIMessageChunk(
+                    content="PARTIAL: delegated checks remain outstanding."
+                )
 
-    agent = LangGraphAgent(Model(), [], "Review the fixture.", verbose=False)
-    jobs = [agent._bg_agents.register("explore", f"check {i}", f"task {i}") for i in range(3)]
+    agent = LangGraphAgent(cast(BaseChatModel, Model()), [], "Review the fixture.", verbose=False)
+    jobs = [
+        agent._bg_agents.register("explore", f"check {i}", f"task {i}")
+        for i in range(3)
+    ]
     ci = ChatInterface.__new__(ChatInterface)
     queries = []
+
     def query(text):
         queries.append(text)
         answer = agent.invoke(text)
@@ -548,10 +691,16 @@ def test_last_of_three_agents_closes_automatically_once(monkeypatch, tmp_path, c
         elif len(queries) == 2:
             complete(2)  # last finishes during delivery-turn wrap-up
         return answer
+
     ci.client = SimpleNamespace(
-        agent=agent, query=query, episodic_memory=None, reflector=None,
-        session_id="fixture", plan_mode_active=False,
+        agent=agent,
+        query=query,
+        episodic_memory=None,
+        reflector=None,
+        session_id="fixture",
+        plan_mode_active=False,
     )
+
     def dispatch(text):
         if text == "/quit":
             return _ExitRepl
@@ -559,7 +708,10 @@ def test_last_of_three_agents_closes_automatically_once(monkeypatch, tmp_path, c
         if len(queries) == 3:
             # Let all queued notification callbacks run before exiting. Any extra
             # automatic turn would alter queries and fail the assertions below.
+            assert reader._loop is not None
+            assert reader._queue is not None
             reader._loop.call_soon_threadsafe(reader._queue.put_nowait, "/quit")
+
     reader = _reader(dispatch)
     reader._background_pending = agent.has_undelivered_background
     reader._buffer.text = "draft left intact"
@@ -572,6 +724,7 @@ def test_last_of_three_agents_closes_automatically_once(monkeypatch, tmp_path, c
         await asyncio.wait_for(reader._worker(), timeout=10)
         await asyncio.sleep(0)
         assert reader._queue.empty()
+
     asyncio.run(main())
     output = capsys.readouterr().out
     assert queries == ["Review all three checks.", "", ""]
@@ -585,7 +738,9 @@ def test_last_of_three_agents_closes_automatically_once(monkeypatch, tmp_path, c
         assert sum(f"REPORT-{i}" in str(m.content) for m in agent.messages) == 1
 
 
-def test_simultaneous_completions_are_coalesced_without_losing_reports(tmp_path, monkeypatch):
+def test_simultaneous_completions_are_coalesced_without_losing_reports(
+    tmp_path, monkeypatch
+):
     from concurrent.futures import ThreadPoolExecutor
     from threading import Barrier
 
@@ -597,30 +752,39 @@ def test_simultaneous_completions_are_coalesced_without_losing_reports(tmp_path,
     jobs = [registry.register("explore", str(i), "check") for i in range(20)]
     barrier = Barrier(len(jobs))
     delivered = []
+
     def finish(job):
         barrier.wait(timeout=5)
         registry.complete(job.agent_id, job.description)
         reader.notify_background_complete()
+
     def dispatch(text):
         if text == "/quit":
             return _ExitRepl
         assert text == ""
         delivered.extend(registry.drain_completed_unnotified())
+        assert reader._loop is not None
+        assert reader._queue is not None
         reader._loop.call_soon_threadsafe(reader._queue.put_nowait, "/quit")
+
     reader = _reader(dispatch)
     reader._background_pending = registry.any_undelivered
+
     async def main():
         reader._loop = asyncio.get_running_loop()
         reader._queue = asyncio.Queue()
+
         # No consumer yet: concurrent notifications must coalesce into one turn.
         def run_workers():
             with ThreadPoolExecutor(max_workers=len(jobs)) as pool:
                 list(pool.map(finish, jobs))
+
         await asyncio.to_thread(run_workers)
         await asyncio.sleep(0)
         assert reader._queue.qsize() == 1
         await asyncio.wait_for(reader._worker(), timeout=5)
         assert reader._queue.empty()
+
     asyncio.run(main())
     assert {r.agent_id for r in delivered} == {r.agent_id for r in jobs}
     assert len(delivered) == len(jobs)
@@ -633,9 +797,11 @@ def test_failed_delivery_cannot_loop_or_kill_the_input_worker(monkeypatch, capsy
 
     monkeypatch.setattr("mnemoai.client.ui.tui.notify.notify", lambda text: None)
     attempts = []
+
     def fail_before_drain(text):
         attempts.append(text)
         raise RuntimeError("fixture preflight failure")
+
     ci = ChatInterface.__new__(ChatInterface)
     ci.client = SimpleNamespace(
         agent=SimpleNamespace(has_undelivered_background=lambda: True),
@@ -643,6 +809,7 @@ def test_failed_delivery_cannot_loop_or_kill_the_input_worker(monkeypatch, capsy
     )
     reader = _reader(lambda text: _ExitRepl if text == "/quit" else ci._dispatch(text))
     reader._background_pending = lambda: True
+
     async def main():
         reader._loop = asyncio.get_running_loop()
         reader._queue = asyncio.Queue()
@@ -658,6 +825,7 @@ def test_failed_delivery_cannot_loop_or_kill_the_input_worker(monkeypatch, capsy
             await asyncio.wait_for(worker, timeout=2)
         finally:
             worker.cancel()
+
     asyncio.run(main())
     assert attempts == [""]
     output = capsys.readouterr().out
@@ -687,6 +855,7 @@ def test_exits_on_sentinel_and_app_exit_called():
     _drive(reader, ["/quit", "after"])
     # Worker stops at /quit; "after" is enqueued but never dispatched.
     assert seen == ["/quit"]
+    assert isinstance(reader._app, _FakeApp)
     assert reader._app.exited is True
 
 
@@ -724,11 +893,8 @@ def test_accept_handler_enqueues_and_tracks_pending():
     async def main():
         reader._queue = asyncio.Queue()
 
-        class _Buff:
-            text = "hello"
-
         # Returns False (clears the input); enqueues; bumps pending; shows live.
-        assert reader._on_accept(_Buff()) is False
+        assert reader._on_accept(Buffer(document=Document("hello"))) is False
         assert reader.pending == 1
         assert reader._queued_lines == ["hello"]
         assert reader._queue.get_nowait() == "hello"
@@ -767,10 +933,7 @@ def test_accept_handler_ignores_blank_lines():
     async def main():
         reader._queue = asyncio.Queue()
 
-        class _Blank:
-            text = "   "
-
-        reader._on_accept(_Blank())
+        reader._on_accept(Buffer(document=Document("   ")))
         assert reader.pending == 0
         assert reader._queue.empty()
 
@@ -786,10 +949,7 @@ def test_mid_turn_message_is_queued_when_no_running_turn_can_take_it():
         reader._queue = asyncio.Queue()
         reader._busy = True  # a turn is running
 
-        class _Buff:
-            text = "look at file X too"
-
-        assert reader._on_accept(_Buff()) is False
+        assert reader._on_accept(Buffer(document=Document("look at file X too"))) is False
         assert reader._queued_lines == ["look at file X too"]
         assert reader._mid_turn_lines == []
         assert reader._queue.get_nowait() == "look at file X too"
@@ -826,7 +986,7 @@ def _steerable_reader(turn, dispatch=lambda line: None):
         send_mid_turn=turn.accept,
         reclaim_mid_turn=turn.reclaim,
     )
-    r._app = _FakeApp()
+    r._app = cast(Application, _FakeApp())
     r._busy = True
     return r
 
@@ -841,10 +1001,7 @@ class TestMidTurnDelivery:
         async def main():
             reader._queue = asyncio.Queue()
 
-            class _Buff:
-                text = "also check the other file"
-
-            assert reader._on_accept(_Buff()) is False
+            assert reader._on_accept(Buffer(document=Document("also check the other file"))) is False
             # The turn owns it: nothing queued, nothing pending, and it shows in
             # the mid-turn group of the pinned block.
             assert turn.pending == ["also check the other file"]
@@ -864,10 +1021,7 @@ class TestMidTurnDelivery:
         async def main():
             reader._queue = asyncio.Queue()
 
-            class _Buff:
-                text = "/copy"
-
-            reader._on_accept(_Buff())
+            reader._on_accept(Buffer(document=Document("/copy")))
             assert turn.pending == []
             assert reader._queued_lines == ["/copy"]
 
@@ -882,10 +1036,7 @@ class TestMidTurnDelivery:
         async def main():
             reader._queue = asyncio.Queue()
 
-            class _Buff:
-                text = "too late"
-
-            reader._on_accept(_Buff())
+            reader._on_accept(Buffer(document=Document("too late")))
             assert reader._mid_turn_lines == []
             assert reader._queued_lines == ["too late"]
             assert reader._queue.get_nowait() == "too late"
@@ -901,10 +1052,7 @@ class TestMidTurnDelivery:
         async def main():
             reader._queue = asyncio.Queue()
 
-            class _Buff:
-                text = "still mine"
-
-            reader._on_accept(_Buff())
+            reader._on_accept(Buffer(document=Document("still mine")))
             assert reader._queued_lines == ["still mine"]
 
         asyncio.run(main())
@@ -919,10 +1067,7 @@ class TestMidTurnDelivery:
         async def main():
             reader._queue = asyncio.Queue()
 
-            class _Buff:
-                text = "hello"
-
-            reader._on_accept(_Buff())
+            reader._on_accept(Buffer(document=Document("hello")))
             assert turn.pending == []
             assert reader._queued_lines == ["hello"]
 
@@ -938,10 +1083,7 @@ class TestMidTurnDelivery:
             reader._queue = asyncio.Queue()
             reader._loop = asyncio.get_running_loop()
 
-            class _Buff:
-                text = "in Italian please"
-
-            reader._on_accept(_Buff())
+            reader._on_accept(Buffer(document=Document("in Italian please")))
             reader.notify_mid_turn_delivered(["in Italian please"])
             await asyncio.sleep(0)  # let the marshalled callback + echo task run
             await asyncio.sleep(0)
@@ -975,10 +1117,7 @@ class TestMidTurnDelivery:
         async def main():
             reader._queue = asyncio.Queue()
 
-            class _Buff:
-                text = "and in Italian"
-
-            reader._on_accept(_Buff())
+            reader._on_accept(Buffer(document=Document("and in Italian")))
             reader._requeue_undelivered()
             assert reader._mid_turn_lines == []
             assert reader._queued_lines == ["and in Italian"]
@@ -996,10 +1135,7 @@ class TestMidTurnDelivery:
             reader._queue = asyncio.Queue()
             reader._loop = asyncio.get_running_loop()
 
-            class _Buff:
-                text = "one more thing"
-
-            reader._on_accept(_Buff())
+            reader._on_accept(Buffer(document=Document("one more thing")))
             turn.pending.clear()  # the turn drained it
             reader.notify_mid_turn_delivered(["one more thing"])
             await asyncio.sleep(0)
@@ -1019,10 +1155,7 @@ class TestMidTurnDelivery:
             seen.append(line)
             if line == "run":
                 # Typed mid-turn, then the turn ends without draining (a cancel).
-                class _Buff:
-                    text = "wait, also this"
-
-                reader._on_accept(_Buff())
+                reader._on_accept(Buffer(document=Document("wait, also this")))
             return _ExitRepl if line == "wait, also this" else None
 
         reader = _steerable_reader(turn, dispatch)
@@ -1077,10 +1210,7 @@ def test_request_cancel_interrupts_blocking_dispatch(monkeypatch):
     async def main():
         reader._queue = asyncio.Queue()
 
-        class _Buff:
-            text = "long task"
-
-        reader._on_accept(_Buff())
+        reader._on_accept(Buffer(document=Document("long task")))
 
         async def _cancel_soon():
             # Wait until the dispatch is actually running, then cancel.
@@ -1150,11 +1280,11 @@ def test_dispatch_tracked_swallows_a_late_interrupt():
                 raise KeyboardInterrupt()
             self.value = value
 
-    type(reader)._worker_tid = _Late()
+    setattr(type(reader), "_worker_tid", _Late())
     try:
         assert reader._dispatch_tracked("hello") is None
     finally:
-        del type(reader)._worker_tid
+        delattr(type(reader), "_worker_tid")
 
 
 class TestSinkSpinner:
@@ -1300,8 +1430,8 @@ class TestCtrlC:
         r._busy = False
         app = _FakeApp()
         buf = _FakeBuffer("sdadssad")
-        _ctrl_c_handler(r)(_FakeEvent(buf, app))
-        assert buf.text == ""       # input cleared
+        _ctrl_c_handler(r)(cast(KeyPressEvent, _FakeEvent(buf, app)))
+        assert buf.text == ""  # input cleared
         assert app.exited is False  # did NOT exit
 
     def test_empty_input_exits_when_idle(self):
@@ -1315,7 +1445,7 @@ class TestCtrlC:
                 self.exc = exception
 
         app = _ExitApp()
-        _ctrl_c_handler(r)(_FakeEvent(_FakeBuffer(""), app))
+        _ctrl_c_handler(r)(cast(KeyPressEvent, _FakeEvent(_FakeBuffer(""), app)))
         assert app.exc is KeyboardInterrupt  # empty line → exit path
 
     def test_first_ctrl_c_cancels_and_arms_no_quit(self, monkeypatch):
@@ -1325,9 +1455,11 @@ class TestCtrlC:
         r._worker_tid = 12345
         requested = {"n": 0}
         monkeypatch.setattr(r, "_request_cancel", lambda: requested.__setitem__("n", 1))
-        monkeypatch.setattr(r, "_force_quit", lambda: pytest.fail("must not quit on 1st"))
+        monkeypatch.setattr(
+            r, "_force_quit", lambda: pytest.fail("must not quit on 1st")
+        )
         buf = _FakeBuffer("typed while running")
-        _ctrl_c_handler(r)(_FakeEvent(buf, _FakeApp()))
+        _ctrl_c_handler(r)(cast(KeyPressEvent, _FakeEvent(buf, _FakeApp())))
         # First Ctrl+C requests cancel, arms force-quit, keeps the input intact.
         assert requested["n"] == 1
         assert r._ctrl_c_while_busy is True
@@ -1342,7 +1474,7 @@ class TestCtrlC:
         r._ctrl_c_while_busy = True  # first Ctrl+C already armed it
         called = {"force": False}
         monkeypatch.setattr(r, "_force_quit", lambda: called.__setitem__("force", True))
-        _ctrl_c_handler(r)(_FakeEvent(_FakeBuffer(""), _FakeApp()))
+        _ctrl_c_handler(r)(cast(KeyPressEvent, _FakeEvent(_FakeBuffer(""), _FakeApp())))
         assert called["force"] is True
 
 
@@ -1351,7 +1483,7 @@ class TestPlanApprovalUI:
         # Without a running app (non-TTY), plan approval must not block: it
         # returns ("approve", plan) so scripted/piped runs proceed.
         r = _reader(lambda line: None)
-        r._app = None
+        setattr(r, "_app", None)  # simulate an absent TTY application
         r._loop = None
         verdict, plan = r.plan_approval_ui("# Plan\n1. x")
         assert verdict == "approve"
@@ -1375,14 +1507,14 @@ class TestConfirmPromptRendering:
         r._confirm_prompt = "▶ Write to file?"
         r._confirm_keys = "[y = yes · n = no · a = allow all]"
         segments = r._status_text()
-        styles = [s for s, _ in segments]
-        texts = [t for _, t in segments]
+        styles = [fragment[0] for fragment in segments]
+        texts = [fragment[1] for fragment in segments]
         assert "class:pinned-confirm" in styles
         assert "class:pinned-confirm-keys" in styles
         assert any("Write to file?" in t for t in texts)
         assert any("y = yes" in t for t in texts)
         # The keys are in their OWN (dimmed) segment, not the accent question one.
-        q = next(t for s, t in segments if s == "class:pinned-confirm")
+        q = next(fragment[1] for fragment in segments if fragment[0] == "class:pinned-confirm")
         assert "y = yes" not in q
 
     def test_no_keys_renders_single_segment(self):
@@ -1409,7 +1541,9 @@ class TestFooterLine:
             return [("class:pinned-footer", "claude-opus-5")]
 
         r = PinnedPromptReader(
-            prompt_text=lambda: "> ", commands=[], dispatch=lambda line: None,
+            prompt_text=lambda: "> ",
+            commands=[],
+            dispatch=lambda line: None,
             footer_text=_footer,
         )
         segments = r._footer_text()
@@ -1421,7 +1555,9 @@ class TestFooterLine:
             raise RuntimeError("no")
 
         r = PinnedPromptReader(
-            prompt_text=lambda: "> ", commands=[], dispatch=lambda line: None,
+            prompt_text=lambda: "> ",
+            commands=[],
+            dispatch=lambda line: None,
             footer_text=_boom,
         )
         assert r._footer_text() == []
@@ -1430,8 +1566,12 @@ class TestFooterLine:
         from mnemoai.client.ui.tui import _TUI_STYLE
 
         names = {rule[0] for rule in _TUI_STYLE.style_rules}
-        for cls in ("pinned-footer", "pinned-footer-model",
-                    "pinned-footer-warn", "pinned-footer-crit"):
+        for cls in (
+            "pinned-footer",
+            "pinned-footer-model",
+            "pinned-footer-warn",
+            "pinned-footer-crit",
+        ):
             assert cls in names
 
 
@@ -1501,17 +1641,20 @@ class TestPasteNormalization:
 
     def test_normalize_folds_cr_and_crlf_to_lf(self):
         from mnemoai.client.ui.tui import _normalize_paste
+
         assert _normalize_paste("a\r\nb\rc\nd") == "a\nb\nc\nd"
         assert "\r" not in _normalize_paste("x\r\ny\rz")
 
     def test_normalize_strips_ansi_and_expands_tabs(self):
         from mnemoai.client.ui.tui import _normalize_paste
+
         assert _normalize_paste("\033[31mred\033[0m") == "red"
         assert "\t" not in _normalize_paste("k\tv")
         assert _normalize_paste("k\tv").startswith("k")
 
     def test_normalize_drops_other_control_chars(self):
         from mnemoai.client.ui.tui import _normalize_paste
+
         # a stray NUL / bell must not survive, but newline is kept
         assert _normalize_paste("a\x00b\x07c\nd") == "abc\nd"
 
@@ -1519,19 +1662,23 @@ class TestPasteNormalization:
         # The reported case: a table copied with CR/CRLF line endings. After the
         # handler runs, the stored paste must be clean LF text (no \r), so its
         # echo can't collapse rows onto one line.
-        rows = ["Key\tValue", "learning_rate\t0.0001",
-                "model_name_or_path\tnvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16",
-                "name\texample-name-xc6gd", "weight_decay\t0.01"]
+        rows = [
+            "Key\tValue",
+            "learning_rate\t0.0001",
+            "model_name_or_path\tnvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16",
+            "name\texample-name-xc6gd",
+            "weight_decay\t0.01",
+        ]
         r = _reader(lambda line: None)
         r._pasted = {}
         r._paste_counter = 0
         buf = _PasteBuf()
-        _paste_binding(r)(_PasteEvent("\r".join(rows), buf))  # CR-only paste
+        _paste_binding(r)(cast(KeyPressEvent, _PasteEvent("\r".join(rows), buf)))  # CR-only paste
         # collapsed to a placeholder (it's multi-line)
         assert buf.text.startswith("[Pasted text #1")
         stored = r._pasted[1]
-        assert "\r" not in stored              # normalized to LF
-        assert stored.count("\n") == len(rows) - 1   # rows preserved as lines
+        assert "\r" not in stored  # normalized to LF
+        assert stored.count("\n") == len(rows) - 1  # rows preserved as lines
         assert "example-name-xc6gd" in stored and "weight_decay" in stored
 
     def test_short_cr_paste_inserted_verbatim_but_normalized(self):
@@ -1540,7 +1687,7 @@ class TestPasteNormalization:
         r._pasted = {}
         r._paste_counter = 0
         buf = _PasteBuf()
-        _paste_binding(r)(_PasteEvent("a\rb", buf))  # short, 1 line-break
+        _paste_binding(r)(cast(KeyPressEvent, _PasteEvent("a\rb", buf)))  # short, 1 line-break
         assert buf.text == "a\nb"  # inserted inline, CR normalized
 
 
@@ -1553,12 +1700,14 @@ class TestPasteCollapse:
 
     def test_num_lines_counts_linebreaks(self):
         from mnemoai.client.ui.tui import _paste_num_lines
-        assert _paste_num_lines("a\nb\nc") == 2      # breaks, not visual lines
+
+        assert _paste_num_lines("a\nb\nc") == 2  # breaks, not visual lines
         assert _paste_num_lines("none") == 0
         assert _paste_num_lines("x\r\ny\rz\n") == 3
 
     def test_format_ref(self):
         from mnemoai.client.ui.tui import _format_paste_ref
+
         assert _format_paste_ref(8, 524) == "[Pasted text #8 +524 lines]"
         assert _format_paste_ref(3, 0) == "[Pasted text #3]"  # no suffix when 0
 
@@ -1578,7 +1727,10 @@ class TestPasteCollapse:
         # treated as a ref (reverse-offset splice guarantees this).
         r = _reader(lambda line: None)
         r._pasted = {1: "contains [Pasted text #2] literally"}
-        assert r._expand_pastes("[Pasted text #1]") == "contains [Pasted text #2] literally"
+        assert (
+            r._expand_pastes("[Pasted text #1]")
+            == "contains [Pasted text #2] literally"
+        )
 
     def test_submit_dispatches_expanded_text(self):
         # End-to-end: the collapsed placeholder is what's queued, but dispatch
@@ -1606,7 +1758,7 @@ class TestPasteCollapse:
         _drive(r, ["Look: [Pasted text #1 +1 lines]", "/quit"])
         out = capsys.readouterr().out
         assert "FULL PASTED BODY" in out and "second line" in out
-        assert "[Pasted text #1" not in out       # placeholder is not what's echoed
+        assert "[Pasted text #1" not in out  # placeholder is not what's echoed
         assert "\033[90mFULL PASTED BODY\033[0m" in out  # dimmed per line
 
     def test_echo_paste_body_expands_only_pasted_portion(self):
@@ -1628,14 +1780,14 @@ class TestPasteCollapse:
         r._pasted = {1: body}
         ref = "See: [Pasted text #1 +100 lines]"
 
-        model = r._expand_pastes(ref)                    # echo=False
-        assert model == f"See: {body}"                   # full, verbatim, no ANSI
+        model = r._expand_pastes(ref)  # echo=False
+        assert model == f"See: {body}"  # full, verbatim, no ANSI
         assert "… +" not in model and "\033[90m" not in model
 
         echo = r._expand_pastes(ref, echo=True)
-        assert "… +82 lines …" in echo                   # 100 - 12 head - 6 tail
-        assert "line 0" in echo and "line 99" in echo    # head + tail shown
-        assert "line 50" not in echo                      # middle hidden
+        assert "… +82 lines …" in echo  # 100 - 12 head - 6 tail
+        assert "line 0" in echo and "line 99" in echo  # head + tail shown
+        assert "line 50" not in echo  # middle hidden
 
 
 def _backspace_binding(reader):
@@ -1648,29 +1800,29 @@ def _backspace_binding(reader):
 
 
 class TestPasteAtomicDelete:
-    """Backspace deletes a `[Pasted text …]` placeholder as one token, 
+    """Backspace deletes a `[Pasted text …]` placeholder as one token,
     and forgets its stored content."""
 
     def test_backspace_deletes_whole_placeholder(self):
         r = _reader(lambda line: None)
         r._pasted = {3: "big body"}
         buff = _FakeBuffer("Review: [Pasted text #3 +157 lines]")
-        _backspace_binding(r).handler(_FakeEvent(buff))
-        assert buff.text == "Review: "        # whole token gone in one keystroke
-        assert 3 not in r._pasted             # stored content forgotten
+        _backspace_binding(r).handler(cast(KeyPressEvent, _FakeEvent(buff)))
+        assert buff.text == "Review: "  # whole token gone in one keystroke
+        assert 3 not in r._pasted  # stored content forgotten
 
     def test_backspace_deletes_suffixless_placeholder(self):
         r = _reader(lambda line: None)
         r._pasted = {7: "x"}
         buff = _FakeBuffer("a [Pasted text #7]")
-        _backspace_binding(r).handler(_FakeEvent(buff))
+        _backspace_binding(r).handler(cast(KeyPressEvent, _FakeEvent(buff)))
         assert buff.text == "a "
 
     def test_backspace_normal_char_when_no_placeholder(self):
         r = _reader(lambda line: None)
         buff = _FakeBuffer("hello")
-        _backspace_binding(r).handler(_FakeEvent(buff))
-        assert buff.text == "hell"            # ordinary single-char delete
+        _backspace_binding(r).handler(cast(KeyPressEvent, _FakeEvent(buff)))
+        assert buff.text == "hell"  # ordinary single-char delete
 
 
 class TestFileMentionCompleter:
@@ -1689,7 +1841,7 @@ class TestFileMentionCompleter:
         from mnemoai.client.ui.tui import FileMentionCompleter
 
         doc = Document(text, len(text))
-        return list(FileMentionCompleter(cwd=cwd).get_completions(doc, None))
+        return list(FileMentionCompleter(cwd=cwd).get_completions(doc, CompleteEvent()))
 
     def test_it_replaces_only_the_typed_fragment(self, tmp_path):
         (tmp_path / "notes.md").write_text("x")

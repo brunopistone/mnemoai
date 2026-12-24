@@ -5,7 +5,7 @@ methods so its historical surface — and the unit tests — stay unchanged.
 """
 
 import re
-from typing import Any
+from typing import Any, Mapping
 
 # A key that is really a ``field="value"`` expression — a small-model malformation
 # where Python-call syntax is emitted as a single JSON arg key.
@@ -49,7 +49,7 @@ def truncate_tool_result(text: str, max_chars: int) -> str:
     return f"{text[:head]}{note}{text[-tail:]}"
 
 
-def format_tool_call(tool_call: dict) -> str:
+def format_tool_call(tool_call: Mapping[str, Any]) -> str:
     """Compact one-line ``name(arg=value, …)`` rendering; values middle-elided."""
     name = tool_call.get("name", "tool")
     args = tool_call.get("args") or {}

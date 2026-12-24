@@ -59,6 +59,8 @@ def cli(argv):
                         schema=batch._FINDINGS,
                         review=True,
                     )
+                    if not isinstance(answer, dict):
+                        raise ValueError("Review must return a JSON object")
                     batch.check_locations(answer, evidence)
                     row[label] = score(item["expected"], answer["findings"])
                 results.append(row)

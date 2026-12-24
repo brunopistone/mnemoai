@@ -12,7 +12,10 @@ class PendingInput(str):
     ``cancelled`` is used only by the UI's FIFO consumer, on its event-loop thread.
     """
 
-    def __new__(cls, text: str, *, message_id: str = None):
+    message_id: str
+    cancelled: bool
+
+    def __new__(cls, text: str, *, message_id: str | None = None):
         value = super().__new__(cls, text)
         value.message_id = message_id or uuid4().hex
         value.cancelled = False

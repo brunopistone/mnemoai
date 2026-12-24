@@ -13,14 +13,17 @@ import asyncio
 import json
 import os
 import time
+from typing import cast
 
 import pytest
+from mcp.server.fastmcp import FastMCP
 
 from mnemoai.server.tools import fs_read as fs_read_module
 from mnemoai.server.tools import read_state
 from mnemoai.server.tools.file_edit import register_edit_tools
 from mnemoai.server.tools.fs_read import register_fs_read_tools
 from mnemoai.server.tools.fs_write import register_fs_write_tools
+from tests.assertions import require_value
 
 
 class _CapturingMCP:
@@ -55,12 +58,14 @@ def _reset():
 # --------------------------------------------------------------------------- #
 # Pure registry
 # --------------------------------------------------------------------------- #
-def test_read_does_not_bless_content_changed_before_read_state_is_recorded(tmp_path, monkeypatch):
+def test_read_does_not_bless_content_changed_before_read_state_is_recorded(
+    tmp_path, monkeypatch
+):
     path = tmp_path / "file.txt"
     path.write_text("original content\n")
     mcp = _CapturingMCP()
-    register_fs_read_tools(mcp)
-    register_fs_write_tools(mcp)
+    register_fs_read_tools(cast(FastMCP, mcp))
+    register_fs_write_tools(cast(FastMCP, mcp))
     original = fs_read_module.read_lines
 
     def concurrent_change(*args):
@@ -72,15 +77,27 @@ def test_read_does_not_bless_content_changed_before_read_state_is_recorded(tmp_p
         during_read.setattr(fs_read_module, "read_lines", concurrent_change)
         result = json.loads(run(mcp.registered["fs_read"](str(path))))
     assert result["error"] and result["stale_read"]
-    write = json.loads(run(mcp.registered["fs_write"](
-        str(path), "create", file_text="overwrite",
-    )))
+    write = json.loads(
+        run(
+            mcp.registered["fs_write"](
+                str(path),
+                "create",
+                file_text="overwrite",
+            )
+        )
+    )
     assert write["error"] and path.read_text() == "unseen external content\n"
     # Reading the stable new version restores the normal edit capability.
     assert not json.loads(run(mcp.registered["fs_read"](str(path)))).get("error")
-    assert json.loads(run(mcp.registered["fs_write"](
-        str(path), "create", file_text="verified edit",
-    )))["success"]
+    assert json.loads(
+        run(
+            mcp.registered["fs_write"](
+                str(path),
+                "create",
+                file_text="verified edit",
+            )
+        )
+    )["success"]
 
 
 class TestRegistry:
@@ -93,7 +110,7 @@ class TestRegistry:
         replacement.write_text("new")
         os.utime(replacement, ns=(before.st_atime_ns, before.st_mtime_ns))
         os.replace(replacement, path)
-        assert read_state.check_write_allowed(str(path))["stale_read"]
+        assert require_value(read_state.check_write_allowed(str(path)))["stale_read"]
 
     def test_absent_file_allowed(self, tmp_path):
         # Brand-new file: create needs no prior read.
@@ -187,18 +204,16 @@ class TestRegistry:
 @pytest.fixture
 def tools():
     mcp = _CapturingMCP()
-    register_fs_read_tools(mcp)
-    register_fs_write_tools(mcp)
-    register_edit_tools(mcp)
+    register_fs_read_tools(cast(FastMCP, mcp))
+    register_fs_write_tools(cast(FastMCP, mcp))
+    register_edit_tools(cast(FastMCP, mcp))
     return mcp.registered
 
 
 class TestGateEndToEnd:
     def test_create_new_file_no_read_needed(self, tools, tmp_path):
         target = tmp_path / "brand_new.txt"
-        out = json.loads(
-            run(tools["fs_write"](str(target), "create", file_text="hi"))
-        )
+        out = json.loads(run(tools["fs_write"](str(target), "create", file_text="hi")))
         assert out.get("success") is True
         assert target.read_text() == "hi"
 
@@ -215,12 +230,20 @@ class TestGateEndToEnd:
         f = tmp_path / "f.txt"
         f.write_text("alpha beta")
         blocked = json.loads(
-            run(tools["fs_write"](str(f), "str_replace", old_str="beta", new_str="gamma"))
+            run(
+                tools["fs_write"](
+                    str(f), "str_replace", old_str="beta", new_str="gamma"
+                )
+            )
         )
         assert blocked.get("must_read_first") is True
         read_state.record_read(str(f))
         ok = json.loads(
-            run(tools["fs_write"](str(f), "str_replace", old_str="beta", new_str="gamma"))
+            run(
+                tools["fs_write"](
+                    str(f), "str_replace", old_str="beta", new_str="gamma"
+                )
+            )
         )
         assert ok.get("success") is True
         assert f.read_text() == "alpha gamma"

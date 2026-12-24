@@ -7,7 +7,6 @@ in the background, and writes only via `MemoryStore`. Pure-logic tests use a bar
 client (no LLM/agent) and drive the worker synchronously.
 """
 
-from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
@@ -48,7 +47,11 @@ def test_memory_extraction_disables_ollama_thinking_without_changing_chat(
     )
     client = LangGraphClient.__new__(LangGraphClient)
     client.model = chat
-    client.agent = SimpleNamespace(usage=UsageTracker(), usage_model_name="fixture")
+    client.agent = Mock(
+        spec=["usage", "usage_model_name"],
+        usage=UsageTracker(),
+        usage_model_name="fixture",
+    )
 
     raw = client._invoke_model_once("Extract durable facts.")
 
@@ -66,8 +69,13 @@ def test_memory_extraction_disables_ollama_thinking_without_changing_chat(
 
 def test_auxiliary_memory_call_records_usage_and_extracts_text_blocks():
     client = LangGraphClient.__new__(LangGraphClient)
-    client.agent = SimpleNamespace(usage=UsageTracker(), usage_model_name="fixture")
-    client.model = SimpleNamespace(
+    client.agent = Mock(
+        spec=["usage", "usage_model_name"],
+        usage=UsageTracker(),
+        usage_model_name="fixture",
+    )
+    client.model = Mock(
+        spec=["invoke"],
         invoke=Mock(
             return_value=AIMessage(
                 content=[{"type": "text", "text": '[{"action":"add","text":"fact"}]'}],
@@ -77,7 +85,7 @@ def test_auxiliary_memory_call_records_usage_and_extracts_text_blocks():
                     "total_tokens": 105,
                 },
             )
-        )
+        ),
     )
     raw = client._invoke_model_once("fixture")
     assert client._parse_memory_ops(raw) == [{"action": "add", "text": "fact"}]
@@ -87,20 +95,32 @@ def test_auxiliary_memory_call_records_usage_and_extracts_text_blocks():
 
 def test_failed_auxiliary_call_is_counted_without_an_unexpected_stream_retry():
     client = LangGraphClient.__new__(LangGraphClient)
-    client.agent = SimpleNamespace(usage=UsageTracker(), usage_model_name="fixture")
-    client.model = SimpleNamespace(
-        invoke=Mock(side_effect=OSError("provider unavailable")), stream=Mock()
+    client.agent = Mock(
+        spec=["usage", "usage_model_name"],
+        usage=UsageTracker(),
+        usage_model_name="fixture",
+    )
+    client.model = Mock(
+        spec=["invoke", "stream"],
+        invoke=Mock(side_effect=OSError("provider unavailable")),
+        stream=Mock(),
     )
     assert client._invoke_model_once("fixture") == ""
     assert client.agent.usage.totals()["calls_without_usage"] == 1
+    assert isinstance(client.model, Mock)
     client.model.stream.assert_not_called()
 
 
 def test_late_auxiliary_usage_cannot_pollute_a_cleared_session():
     client = LangGraphClient.__new__(LangGraphClient)
-    client.agent = SimpleNamespace(usage=UsageTracker(), usage_model_name="fixture")
+    client.agent = Mock(
+        spec=["usage", "usage_model_name"],
+        usage=UsageTracker(),
+        usage_model_name="fixture",
+    )
 
     def invoke(messages):
+        assert client.agent is not None
         client.agent.usage.reset()
         return AIMessage(
             content="[]",
@@ -111,7 +131,7 @@ def test_late_auxiliary_usage_cannot_pollute_a_cleared_session():
             },
         )
 
-    client.model = SimpleNamespace(invoke=invoke)
+    client.model = Mock(spec=["invoke"], invoke=invoke)
     assert client._invoke_model_once("fixture") == "[]"
     assert client.agent.usage.totals()["calls"] == 0
 
@@ -148,7 +168,7 @@ class TestParseMemoryOps:
 
 def _bare_client():
     c = LangGraphClient.__new__(LangGraphClient)
-    c.model = object()  # truthy; the worker path is what's exercised
+    c.model = Mock()  # truthy; the worker path is what's exercised
     return c
 
 

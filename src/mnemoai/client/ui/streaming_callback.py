@@ -1,7 +1,7 @@
 """Streaming spinner callback handler."""
 
 import threading
-from typing import Optional
+from typing import Any, Optional
 
 from langchain_core.callbacks import BaseCallbackHandler
 
@@ -20,7 +20,9 @@ class StreamingCallbackHandler(BaseCallbackHandler):
         self.spinner_lock = spinner_lock or threading.Lock()
         self.first_token_received = False
 
-    def on_llm_new_token(self, token: str, **kwargs) -> None:
+    def on_llm_new_token(
+        self, token: str | list[str | dict[str, Any]], **kwargs
+    ) -> None:
         """Stop the spinner on the first VISIBLE ANSWER token, keeping it up
         through reasoning and tool-call building (both silent stretches)."""
         chunk = kwargs.get("chunk")
@@ -37,7 +39,9 @@ class StreamingCallbackHandler(BaseCallbackHandler):
                     self.first_token_received = True
 
     @staticmethod
-    def _chunk_has_visible_text(message, token: str) -> bool:
+    def _chunk_has_visible_text(
+        message, token: str | list[str | dict[str, Any]]
+    ) -> bool:
         """True if this chunk carries visible answer text (not reasoning/empty).
 
         Responses/Bedrock stream content-block LISTS; a reasoning block or `[]`

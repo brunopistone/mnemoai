@@ -2,9 +2,13 @@
 
 from copy import deepcopy
 from functools import wraps
+from typing import TYPE_CHECKING, Callable
 
 import chromadb
 from chromadb.config import Settings
+
+if TYPE_CHECKING:
+    from chromadb.api.models.Collection import Collection
 
 
 class _PrecomputedEmbeddings:
@@ -42,7 +46,10 @@ def _precomputed_collection(collection):
     if schema is not None:
         # Iterate the value types, not arbitrary JSON keys: a user's metadata
         # field named "embedding_function" is a schema key and must be retained.
-        for value_types in [schema.get("defaults", {}), *schema.get("keys", {}).values()]:
+        for value_types in [
+            schema.get("defaults", {}),
+            *schema.get("keys", {}).values(),
+        ]:
             for value_type, index_type in (
                 ("float_list", "vector_index"),
                 ("sparse_vector", "sparse_vector_index"),
@@ -57,6 +64,14 @@ def _precomputed_collection(collection):
 class _PrecomputedClient:
     """Keep every collection acquisition behind the same deserialization guard."""
 
+    # These methods are wrapped on access, including optional APIs when present.
+    create_collection: Callable[..., "Collection"]
+    get_collection: Callable[..., "Collection"]
+    get_or_create_collection: Callable[..., "Collection"]
+    get_collection_by_id: Callable[..., "Collection"]
+    list_collections: Callable[..., list["Collection"]]
+    get_settings: Callable[[], Settings]
+
     def __init__(self, client):
         self._client = client
 
@@ -65,18 +80,26 @@ class _PrecomputedClient:
         # absent on older supported Chroma versions.
         method = getattr(self._client, name)
         if name in {
-            "create_collection", "get_collection", "get_or_create_collection",
+            "create_collection",
+            "get_collection",
+            "get_or_create_collection",
             "get_collection_by_id",
         }:
+
             @wraps(method)
             def collection(*args, **kwargs):
                 kwargs["embedding_function"] = PRECOMPUTED_EMBEDDINGS
                 return _precomputed_collection(method(*args, **kwargs))
+
             return collection
         if name == "list_collections":
+
             @wraps(method)
             def collections(*args, **kwargs):
-                return [_precomputed_collection(item) for item in method(*args, **kwargs)]
+                return [
+                    _precomputed_collection(item) for item in method(*args, **kwargs)
+                ]
+
             return collections
         return method
 
@@ -84,7 +107,9 @@ class _PrecomputedClient:
 def persistent_client(path):
     # PersistentClient otherwise accepts CHROMA_API_IMPL from the environment,
     # which can redirect local memory to the vulnerable HTTP server interface.
-    return _PrecomputedClient(chromadb.PersistentClient(
-        path=str(path),
-        settings=Settings(chroma_api_impl="chromadb.api.rust.RustBindingsAPI"),
-    ))
+    return _PrecomputedClient(
+        chromadb.PersistentClient(
+            path=str(path),
+            settings=Settings(chroma_api_impl="chromadb.api.rust.RustBindingsAPI"),
+        )
+    )

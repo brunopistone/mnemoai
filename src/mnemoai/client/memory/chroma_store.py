@@ -1,6 +1,6 @@
 import os
 from datetime import datetime, timedelta
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Mapping, Optional
 
 from mnemoai.client.memory.similarity import (
     SCORING_VERSION,
@@ -65,7 +65,9 @@ class ChromaEpisodicStore:
         except Exception:
             pass
         self.integrity_error = (
-            prepare_chroma(existing, self.persist_path) if existing is not None else None
+            prepare_chroma(existing, self.persist_path)
+            if existing is not None
+            else None
         )
         self._identity_pending = False
         try:
@@ -77,7 +79,10 @@ class ChromaEpisodicStore:
             self.collection = existing
             self._identity_pending = True
             if not self.integrity_error:
-                logger.warning("Embedding identity unavailable; keeping stored memory for BM25: %s", e)
+                logger.warning(
+                    "Embedding identity unavailable; keeping stored memory for BM25: %s",
+                    e,
+                )
 
         # Track metadata separately. `ids` is positionally aligned with
         # `metadatas` (and so with the BM25 corpus) and is what hybrid search
@@ -147,7 +152,12 @@ class ChromaEpisodicStore:
             if self.collection.count():
                 self.integrity_error = "Unknown legacy embedding identity; semantic operations require rebuilding the store."
                 require_clean_vectors(self)
-            self.collection.modify(metadata={**(self.collection.metadata or {}), "embed_fingerprint": current_fp})
+            self.collection.modify(
+                metadata={
+                    **(self.collection.metadata or {}),
+                    "embed_fingerprint": current_fp,
+                }
+            )
             return
 
         if stored_fp == current_fp:
@@ -183,12 +193,12 @@ class ChromaEpisodicStore:
         try:
             results = self.collection.get()
             if results and results["metadatas"]:
-                self.metadatas = results["metadatas"]
+                self.metadatas = [dict(metadata) for metadata in results["metadatas"]]
                 self.ids = list(results.get("ids") or [])
         except Exception as e:
             logger.warning(f"Failed to load metadatas: {e}")
 
-    def _get_searchable_text(self, metadata: Dict[str, Any]) -> str:
+    def _get_searchable_text(self, metadata: Mapping[str, Any]) -> str:
         """Build searchable text from episode metadata for BM25 indexing."""
         parts = [metadata.get("task", ""), metadata.get("solution", "")]
         tools_str = metadata.get("tools", "")
@@ -218,7 +228,9 @@ class ChromaEpisodicStore:
         self.bm25.fit(texts)
         logger.debug(f"Episodic BM25 index built with {len(texts)} episodes")
 
-    def add(self, text: str, metadata: Dict[str, Any], episode_id: str = None) -> None:
+    def add(
+        self, text: str, metadata: Dict[str, Any], episode_id: str | None = None
+    ) -> None:
         """Add episode to vector store.
 
         Args:
@@ -376,23 +388,25 @@ class ChromaEpisodicStore:
 
         # Get all episodes with IDs
         results = self.collection.get()
-        if not results or not results["ids"]:
+        if not results or not results["ids"] or results["metadatas"] is None:
             return
 
         # Filter by age and size
         valid_ids = []
         valid_metadatas = []
 
-        for i, (id, metadata) in enumerate(zip(results["ids"], results["metadatas"])):
-            timestamp_str = metadata.get("timestamp", "")
+        for episode_id, metadata in zip(results["ids"], results["metadatas"]):
+            timestamp = metadata.get("timestamp", "")
             try:
-                timestamp = datetime.fromisoformat(timestamp_str)
-                if timestamp > cutoff_date:
-                    valid_ids.append(id)
-                    valid_metadatas.append(metadata)
+                if (
+                    isinstance(timestamp, str)
+                    and datetime.fromisoformat(timestamp) <= cutoff_date
+                ):
+                    continue
             except (TypeError, ValueError):
-                valid_ids.append(id)  # Keep if can't parse
-                valid_metadatas.append(metadata)
+                pass  # Keep records whose timestamp cannot be compared.
+            valid_ids.append(episode_id)
+            valid_metadatas.append(metadata)
 
         # Enforce size limit (keep most recent)
         if len(valid_ids) > max_episodes:

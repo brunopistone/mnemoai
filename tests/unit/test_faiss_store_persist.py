@@ -82,12 +82,14 @@ def test_reset_when_embedding_dimension_changes(tmp_path):
     d = str(tmp_path / "ep")
     s = FAISSEpisodicStore(d, _FakeEmbDim(8))
     s.add("old episode", {"task": "t"})
+    assert s.index is not None
     assert s.index.d == 8 and len(s.metadata) == 1
 
     s2 = FAISSEpisodicStore(d, _FakeEmbDim(16))  # new model, different dim
     assert s2.index is None          # reset — index dropped
     assert s2.metadata == []         # metadata dropped
     s2.add("new episode", {"task": "t2"})  # works at the new dim
+    assert s2.index is not None
     assert s2.index.d == 16
 
 

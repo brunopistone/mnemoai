@@ -12,6 +12,7 @@ from mnemoai.client.managers.agent_conversation_manager import AgentConversation
 from mnemoai.client.ui.chat_interface import ChatInterface
 from mnemoai.main import _format_session_label
 from mnemoai.utils import paths
+from tests.assertions import require_value
 
 
 @pytest.fixture
@@ -30,7 +31,7 @@ def make_client(tmp_path, monkeypatch):
     def create(record=True):
         client = LangGraphClient.__new__(LangGraphClient)
         messages = []
-        client.agent = SimpleNamespace(
+        agent = SimpleNamespace(
             messages=messages,
             clear_messages=Mock(side_effect=messages.clear),
             retire_background_work=Mock(),
@@ -39,6 +40,7 @@ def make_client(tmp_path, monkeypatch):
             usage=Mock(),
             files=Mock(),
         )
+        monkeypatch.setattr(client, "agent", agent, raising=False)
         client.session_id = "original-session"
         client.system_prompt = "system prompt"
         client.current_conversation_path = "/old-saved-chat.json"
@@ -74,8 +76,8 @@ def test_clear_command_new_topic_resume_and_picker_are_independent(make_client):
 
     interface = ChatInterface.__new__(ChatInterface)
     interface.client = client
-    interface._ChatInterface__clear_screen = lambda: None
-    interface._ChatInterface__welcome_message = lambda: None
+    setattr(interface, "_ChatInterface__clear_screen", lambda: None)
+    setattr(interface, "_ChatInterface__welcome_message", lambda: None)
     interface._dispatch("/clear")
 
     current = client.agent.session_log.path
@@ -87,19 +89,21 @@ def test_clear_command_new_topic_resume_and_picker_are_independent(make_client):
 
     rows = session_log.list_sessions()
     assert {row["preview"] for row in rows} == {
-        "What can I do in Las Vegas?", "Can you research Google Gemma 4?",
+        "What can I do in Las Vegas?",
+        "Can you research Google Gemma 4?",
     }
     row = next(row for row in rows if row["path"] == str(current))
     assert row["exchanges"] == row["turns"] == 1
     assert "Gemma" in _format_session_label(row)
     assert "Las Vegas" not in _format_session_label(row)
     assert not row["resumed_from"]
-    assert session_log.last_live_turn(current)["n"] == 1
+    assert require_value(session_log.last_live_turn(current))["n"] == 1
 
     resumed = make_client()
     assert resumed.resume_session(str(current))
     assert [m.content for m in resumed.agent.messages] == [
-        "Can you research Google Gemma 4?", "answer",
+        "Can you research Google Gemma 4?",
+        "answer",
     ]
     _turn(resumed, "How can I integrate it with Gmail?")
     again = make_client()
@@ -140,7 +144,10 @@ def test_clearing_a_resumed_conversation_does_not_hide_its_parent(make_client):
     resumed.clear_context()
     assert not duplicate.exists()  # unused restore adds nothing to its parent
     _turn(resumed, "Gemma")
-    assert {row["preview"] for row in session_log.list_sessions()} == {"Las Vegas", "Gemma"}
+    assert {row["preview"] for row in session_log.list_sessions()} == {
+        "Las Vegas",
+        "Gemma",
+    }
     assert original.exists()
 
 
@@ -172,7 +179,9 @@ def test_exit_keeps_the_completed_transcript(make_client):
 
 
 @pytest.mark.parametrize("ending", ["/quit", "/exit", "eof"])
-def test_plain_loop_shutdown_does_not_start_another_transcript(make_client, monkeypatch, ending):
+def test_plain_loop_shutdown_does_not_start_another_transcript(
+    make_client, monkeypatch, ending
+):
     client = make_client()
     _turn(client, "Gemma")
     log = client.agent.session_log

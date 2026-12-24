@@ -7,8 +7,10 @@ dir via monkeypatch. No LLM involved — unit tier.
 """
 
 import asyncio
+from typing import cast
 
 import pytest
+from mcp.server.fastmcp import FastMCP
 
 from mnemoai.server.tools.skill_tool import register_skill_tools
 
@@ -30,7 +32,9 @@ class _CapturingMCP:
 def _write_skill(root, name, desc, body="# Body\nDo the thing."):
     d = root / name
     d.mkdir(parents=True)
-    (d / "SKILL.md").write_text(f"---\nname: {name}\ndescription: {desc}\n---\n{body}\n")
+    (d / "SKILL.md").write_text(
+        f"---\nname: {name}\ndescription: {desc}\n---\n{body}\n"
+    )
 
 
 @pytest.fixture
@@ -41,7 +45,7 @@ def use_skill(tmp_path, monkeypatch):
     )
     _write_skill(tmp_path, "alpha", "Use when the user asks for alpha.")
     mcp = _CapturingMCP()
-    register_skill_tools(mcp)
+    register_skill_tools(cast(FastMCP, mcp))
     return mcp.registered["use_skill"]
 
 
@@ -86,11 +90,13 @@ class TestUseSkillArguments:
             "mnemoai.utils.paths.skills_dir", lambda: tmp_path, raising=True
         )
         _write_skill(
-            tmp_path, "beta", "Use for beta.",
+            tmp_path,
+            "beta",
+            "Use for beta.",
             body="Run ${SKILL_DIR}/go.sh with $ARGUMENTS please.",
         )
         mcp = _CapturingMCP()
-        register_skill_tools(mcp)
+        register_skill_tools(cast(FastMCP, mcp))
         fn = mcp.registered["use_skill"]
         fn._dir = str(tmp_path / "beta")
         return fn

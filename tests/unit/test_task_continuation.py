@@ -3,15 +3,20 @@
 import inspect
 import json
 import threading
+from typing import cast
+from unittest.mock import Mock
 
 import pytest
+from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import (
     AIMessage,
     AIMessageChunk,
+    BaseMessage,
     HumanMessage,
     SystemMessage,
     ToolMessage,
 )
+from langchain_core.tools import BaseTool
 
 from mnemoai.client.agent.agent import (
     INTERRUPTED_MARKER,
@@ -55,7 +60,7 @@ def _agent(tmp_path, *, repeat=False, steps=7):
                     "args": json.dumps({"index": index}), "index": 0,
                 }])
 
-    agent = LangGraphAgent(Model(), [Write()], "SYS", verbose=False,
+    agent = LangGraphAgent(cast(BaseChatModel, Model()), [cast(BaseTool, Write())], "SYS", verbose=False,
                            auto_approve_provider=lambda: "all")
     agent.session_log = SessionLog(cwd=str(tmp_path))
     return agent, calls, requests
@@ -80,6 +85,7 @@ def test_long_task_continues_after_checkpoints_and_compaction_without_replay(tmp
         agent._messages = agent.messages[-2:]
         agent.system_prompt = "SYS\nSummary of completed work."
         compacted.append(len(calls))
+        assert agent.session_log is not None
         agent.session_log.log_compaction(summary="Completed work.", kept=agent.messages)
         if len(compacted) == 1:
             assert agent.accept_mid_turn("Preserve my unrelated edits.")
@@ -99,8 +105,10 @@ def test_long_task_continues_after_checkpoints_and_compaction_without_replay(tmp
     transcript = agent._last_turn_messages
     assert sum(isinstance(m, ToolMessage) for m in transcript) == 7
     assert sum(isinstance(m, HumanMessage) and m.content == "ROOT REQUEST" for m in transcript) == 1
+    assert agent.session_log is not None and agent.session_log.path is not None
     records = [json.loads(line) for line in agent.session_log.path.read_text().splitlines()]
     assert sum(r.get("t") == "turn" for r in records) == 1
+    assert agent.session_log is not None
     restored = read_session(agent.session_log.path)
     assert len(restored["messages"]) == len(agent.messages)
     assert "<active-task>" not in str(restored["all_messages"])
@@ -119,7 +127,7 @@ def test_unchanged_tool_loop_stops_and_is_never_marked_complete(tmp_path):
 def test_refused_tools_do_not_renew_execution_budget(tmp_path):
     agent, calls, requests = _agent(tmp_path, repeat=True)
     agent.recursion_limit = 4
-    agent._confirm_tool = lambda *args: False
+    agent._confirm_tool = Mock(return_value=False)
     agent.invoke("Try the operation.")
     assert calls == []
     assert len(requests) <= 2
@@ -165,7 +173,7 @@ def test_cancel_during_checkpoint_does_not_start_more_tools(tmp_path):
 def test_context_overflow_compacts_current_tool_work_before_retrying(tmp_path):
     agent, calls, requests = _agent(tmp_path, steps=3)
     invoke = agent.tools[0].invoke
-    agent.tools[0].invoke = lambda args: invoke(args) + " retained evidence" * 500
+    agent.tools[0].invoke = Mock(side_effect=lambda args: invoke(args) + " retained evidence" * 500)
     stream = agent._stream_response
     overflow = []
     compacted = []
@@ -270,8 +278,10 @@ def test_preflight_failure_keeps_input_and_closes_acceptance_window(tmp_path, er
     assert calls == []
     assert not agent.accept_mid_turn("Too late")
     assert agent._last_turn_stopped
+    assert agent.session_log is not None and agent.session_log.path is not None
     records = [json.loads(line) for line in agent.session_log.path.read_text().splitlines()]
     assert sum(r.get("t") == "turn" for r in records) == 1
+    assert agent.session_log is not None
     assert "Keep this request" in str(read_session(agent.session_log.path)["messages"])
 
 
@@ -424,7 +434,7 @@ def test_worker_summary_does_not_mutate_parent_context_or_token_count(tmp_path):
                 "input_tokens": 10, "output_tokens": 4, "total_tokens": 14,
             })
     client._summary_model = lambda: SummaryModel()
-    messages = [SystemMessage(content="WORKER SYSTEM")]
+    messages: list[BaseMessage] = [SystemMessage(content="WORKER SYSTEM")]
     messages.extend(HumanMessage(content=f"Item {i} " + "detail " * 100) for i in range(30))
     before = list(messages)
     fresh = client._compact_worker_context(messages, force=True)

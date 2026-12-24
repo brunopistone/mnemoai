@@ -252,6 +252,8 @@ def run_readonly(
         instructions += "\nReturn JSON matching this schema: " + json.dumps(schema)
     messages = [SystemMessage(content=instructions), HumanMessage(content=prompt)]
     if review:
+        if validator is None:
+            raise ValueError("Review requires an output schema")
         response = bound.invoke(messages)
         result = json.loads(extract_visible_text(response.content))
         validator.validate(result)
@@ -314,8 +316,8 @@ def run_readonly(
         for rec in agent._bg_agents.list_all():
             if rec.status == "running":
                 rec.cancel.set()
-        if getattr(agent, "session_log", None) is not None:
-            agent.session_log.log_turn(messages[1:])
+        if (log := getattr(agent, "session_log", None)) is not None:
+            log.log_turn(messages[1:])
 
 
 def _workspace_turn(agent, messages, emit, max_steps, validator, wake):
@@ -414,6 +416,7 @@ def cli(command, argv):
         with contextlib.redirect_stdout(sys.stderr):
             root = Path.cwd().resolve()
             schema = None
+            evidence = None
             if command == "review":
                 root = Path(
                     _git(root, "rev-parse", "--show-toplevel").decode().strip()
@@ -451,7 +454,9 @@ def cli(command, argv):
                 writable=writable,
                 workers=getattr(args, "workers", 0),
             )
-            if command == "review":
+            if evidence is not None:
+                if not isinstance(answer, dict):
+                    raise ValueError("Review must return a JSON object")
                 check_locations(answer, evidence)
                 answer.update(
                     base=evidence["base"],

@@ -11,6 +11,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
+from langchain_core.callbacks import BaseCallbackHandler
 from langchain_core.messages import HumanMessage, SystemMessage
 from mcp import StdioServerParameters
 
@@ -222,18 +223,19 @@ class LangGraphClient:
 
     def refresh_playbook_context(self):
         """Replace only generated notes; preserve the conversation and its summary."""
-        if not getattr(self, "agent", None):
+        agent = getattr(self, "agent", None)
+        if agent is None:
             return
         self.system_prompt = "\n\n".join(filter(None, split_prompt(self.system_prompt)))
-        base, summary = split_prompt(self.agent.system_prompt)
+        base, summary = split_prompt(agent.system_prompt)
         block = self._get_playbook_context()
-        self.agent.system_prompt = "\n\n".join(filter(None, (base, block, summary)))
-        for i, msg in enumerate(self.agent.messages):
+        agent.system_prompt = "\n\n".join(filter(None, (base, block, summary)))
+        for i, msg in enumerate(agent.messages):
             if isinstance(msg, SystemMessage):
-                self.agent.messages[i] = self.agent._system_message()
+                agent.messages[i] = agent._system_message()
 
     @staticmethod
-    def _sanitize_for_path(name: str) -> str:
+    def _sanitize_for_path(name: str | None) -> str:
         """Delegate to ``utils.paths.sanitize_model_name`` (kept for callers)."""
         return sanitize_model_name(name)
 
@@ -334,6 +336,8 @@ class LangGraphClient:
                     raise ValueError("Invalid playbook capacity")
                 if self.playbook is None:
                     self._open_playbook()
+                if self.playbook is None:
+                    raise RuntimeError("Playbook did not open")
                 self.playbook.max_entries = limit
             self.refresh_playbook_context()
             if self.playbook is not None and getattr(self.playbook, "error", None):
@@ -534,7 +538,7 @@ class LangGraphClient:
         tools = self.mcp_client.finish_startup(wait=wait)
         if wait:
             self.spinner.set_label("Thinking")
-        if tools is not self.tools:
+        if tools is not self.tools and self.agent is not None:
             self.agent.rebind_tools(tools)
             self.tools = tools
 
@@ -689,9 +693,9 @@ class LangGraphClient:
                           + "\n</task-journal>\n" + prompt)
             with self.mcp_client:
                 before = list(self.agent.messages)
-                if getattr(self, "playbook", None):
+                if playbook := getattr(self, "playbook", None):
                     try:
-                        self.playbook.record_exposure(self._playbook_exposed_ids)
+                        playbook.record_exposure(self._playbook_exposed_ids)
                     except Exception:
                         logger.warning(
                             "Could not record playbook exposure",
@@ -889,6 +893,8 @@ class LangGraphClient:
 
     def _supervise_turn(self, capture, state, context, steps, time_limit=None):
         """The hook runs before the agent commits this single user turn."""
+        if self.agent is None:
+            raise RuntimeError("Client not started. Call start() first.")
         fresh = state["messages"][getattr(self.agent, "_turn_seed_len", 0) :]
         response = self.agent._last_visible_from(fresh)
         if not response or mid_turn.has_pending(self.agent):
@@ -957,7 +963,7 @@ class LangGraphClient:
         except Exception:
             logger.debug("Could not render peer-review status", exc_info=True)
 
-    def _review_options(self, context, checkpoint="completion"):
+    def _review_options(self, context, checkpoint="completion") -> dict:
         """Use the same isolated reviewer, usage accounting and policy at every checkpoint."""
         try:
             overrides = area_models.reviewer_overrides()
@@ -1112,7 +1118,7 @@ class LangGraphClient:
             controller = LangChainLLMController(verbose=self.verbose_mode)
             # Same streaming handler the boot path wires in, so tokens keep
             # reaching the UI on the rebuilt model.
-            cbs = [self.callback_handler] if self.callback_handler else None
+            cbs: list[BaseCallbackHandler] | None = [self.callback_handler] if self.callback_handler else None
             controller.initialize_model(callbacks=cbs)
             model = controller.get_model()
         except Exception as e:
@@ -1170,7 +1176,8 @@ class LangGraphClient:
         if router is not None:
             router.model = self._area_model("ROUTER") or self.model
             router.usage_model_name = self._area_usage_name("ROUTER")
-        self.agent.orchestrator_model = self._area_model("ORCHESTRATOR")
+        if self.agent is not None:
+            self.agent.orchestrator_model = self._area_model("ORCHESTRATOR")
 
     def _summary_model(self):
         """The model used for compaction summaries.
@@ -1294,7 +1301,7 @@ class LangGraphClient:
                     ),
                 )
             )
-            if cancelled():
+            if cancelled() or self.agent is None:
                 return None
             recent = self.agent._sanitize_tool_pairs(body[split:])
             fresh = (
@@ -1312,7 +1319,7 @@ class LangGraphClient:
                 return None
             return fresh
         finally:
-            if acquired:
+            if acquired and slot is not None:
                 slot.release()
 
     def _compact_now(self, force: bool = False) -> bool:
@@ -1369,7 +1376,7 @@ class LangGraphClient:
         smaller. Best-effort, like every other transcript write.
         """
         log = getattr(self.agent, "session_log", None)
-        if log is None or not self.agent.messages:
+        if self.agent is None or log is None or not self.agent.messages:
             return
         try:
             log.log_compaction(kept=list(self.agent.messages))
@@ -1380,9 +1387,10 @@ class LangGraphClient:
         """Learn locally from completed tool evidence; never build or invoke a model."""
         if not config.get("ENABLE_PLAYBOOK", True):
             return
+        playbook = self.playbook
         if (
             not self.reflector
-            or not self.playbook
+            or not playbook
             or getattr(self.playbook, "error", None)
         ):
             return
@@ -1410,17 +1418,17 @@ class LangGraphClient:
                 source=source,
                 scope=scope,
                 scope_to_last_turn=False,
-                evidence_filter=lambda evidence: self.playbook.filter_learning_evidence(
+                evidence_filter=lambda evidence: playbook.filter_learning_evidence(
                     evidence, scope
                 ),
             )
             if self.reflector.metrics["total_tool_calls"] > total_before:
-                self.playbook.record_exposure(
+                playbook.record_exposure(
                     getattr(self, "_playbook_exposed_ids", []),
                     success=self.reflector.metrics["failed_calls"] == failed_before,
                 )
             if entries:
-                stored = self.playbook.append_batch(entries)
+                stored = playbook.append_batch(entries)
                 logger.debug(
                     "Local learning: %d observations; %d records stored/updated",
                     len(entries),
@@ -1623,7 +1631,8 @@ class LangGraphClient:
 
             async def _run() -> str:
                 nonlocal text
-                async for event in model.stream(
+                legacy_stream = getattr(model, "stream")
+                async for event in legacy_stream(
                     [{"role": "user", "content": [{"text": prompt}]}]
                 ):
                     delta = (
@@ -1832,15 +1841,15 @@ class LangGraphClient:
         """Delegates to :func:`session_artifacts.initialize_chunk_cache`."""
         session_artifacts.initialize_chunk_cache(self)
 
-    def _flush_chunk_cache_store(self, session_id: str = None) -> None:
+    def _flush_chunk_cache_store(self, session_id: str | None = None) -> None:
         """Delegates to :func:`session_artifacts.flush_chunk_cache_store`."""
         session_artifacts.flush_chunk_cache_store(self, session_id)
 
-    def _flush_rag_store(self, session_id: str = None) -> None:
+    def _flush_rag_store(self, session_id: str | None = None) -> None:
         """Delegates to :func:`session_artifacts.flush_rag_store`."""
         session_artifacts.flush_rag_store(self, session_id)
 
-    def save_conversation(self, timestamp: str = None, path: str = None) -> None:
+    def save_conversation(self, timestamp: str | None = None, path: str | None = None) -> None:
         """Save the conversation to a JSON file.
 
         ``path`` may be a directory (saves ``conversation_<ts>.json`` there) or a
@@ -2024,6 +2033,8 @@ class LangGraphClient:
 
     def snapshot_for_restart(self, draft: str = "") -> dict:
         """Capture the live conversation without saving over a loaded JSON file."""
+        if self.agent is None:
+            raise RuntimeError("Client not started. Call start() first.")
         messages = [m for m in self.agent.messages if not isinstance(m, SystemMessage)]
         encoded = convert_langchain_messages_to_strands(messages)
         if len(encoded) != len(messages) or len(self._decode_restored(encoded)) != len(
@@ -2053,6 +2064,8 @@ class LangGraphClient:
     def restore_after_restart(self, data: dict) -> bool:
         """Restore current context with the new model and preserve the /save target."""
         restart_state.validate(data)
+        if self.agent is None:
+            raise RuntimeError("Client not started. Call start() first.")
         messages = self._decode_restored(data["messages"])
         if len(messages) != len(data["messages"]):
             raise ValueError("Restart messages could not be restored completely")
@@ -2169,7 +2182,7 @@ class LangGraphClient:
         source: str = "",
         label: str = "",
         summary: str = "",
-        kept: list = None,
+        kept: list | None = None,
     ) -> None:
         """Copy a just-restored conversation into THIS run's transcript.
 
@@ -2293,7 +2306,7 @@ class LangGraphClient:
         return rewind.withdraw(self)
 
     def export_transcript(
-        self, path: str = None, fmt: str = None, include_reasoning: bool = False
+        self, path: str | None = None, fmt: str | None = None, include_reasoning: bool = False
     ) -> Optional[str]:
         """Write a shareable Markdown/text transcript; returns the path written.
 
@@ -2357,7 +2370,7 @@ class LangGraphClient:
             logger.error(f"Failed to export transcript: {e}")
             return None
 
-    def branch_conversation(self, through_turn: int = None) -> Optional[str]:
+    def branch_conversation(self, through_turn: int | None = None) -> Optional[str]:
         """Fork THIS session at ``through_turn`` and switch the live chat to it.
 
         Returns the new session's path. The current transcript is copied (the
@@ -2371,7 +2384,7 @@ class LangGraphClient:
         worked.
         """
         log = getattr(self.agent, "session_log", None) if self.agent else None
-        if log is None or log.path is None:
+        if self.agent is None or log is None or log.path is None:
             return None
         try:
             new_path = branch_session(log.path, through_turn)

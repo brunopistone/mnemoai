@@ -8,7 +8,7 @@ from dataclasses import dataclass
 
 from mnemoai.utils.path_utils import clean_path_syntax
 
-_current = ContextVar("mnemoai_workspace", default=None)
+_current: "ContextVar[Workspace | None]" = ContextVar("mnemoai_workspace", default=None)
 META_KEY = "mnemoai/workspace"
 
 

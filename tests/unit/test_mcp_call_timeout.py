@@ -21,8 +21,13 @@ replaying could duplicate a commit / edit / background build.
 Pure logic — no server subprocess, no network.
 """
 
+from asyncio import AbstractEventLoop
+from typing import cast
+from unittest.mock import Mock
+
 import pytest
 from langchain_core.tools import ToolException
+from mcp.client.session import ClientSession
 
 import mnemoai.client.mcp_tool_wrapper as mod
 from mnemoai.client.agent import tool_formatting
@@ -41,10 +46,10 @@ def test_transport_failure_never_replays_a_committed_operation():
 
     async def run():
         wrapper = mod.MCPClientWrapper.__new__(mod.MCPClientWrapper)
-        wrapper._session = Session()
+        wrapper._session = cast(ClientSession, Session())
 
         async def reconnect():
-            wrapper._session = Session()
+            wrapper._session = cast(ClientSession, Session())
 
         wrapper._reconnect = reconnect
         with pytest.raises(ToolException, match="not retried"):
@@ -78,12 +83,12 @@ def test_concurrent_failures_reconnect_the_dead_session_only_once():
                 raise ConnectionError("server disconnected")
 
         wrapper = mod.MCPClientWrapper.__new__(mod.MCPClientWrapper)
-        wrapper._session = Session()
+        wrapper._session = cast(ClientSession, Session())
 
         async def reconnect():
             reconnects.append(True)
             await asyncio.sleep(0)
-            wrapper._session = object()
+            wrapper._session = Mock(spec=ClientSession)
 
         wrapper._reconnect = reconnect
         results = await asyncio.gather(
@@ -103,7 +108,7 @@ def test_completed_future_timeout_is_not_polled_until_transport_deadline(monkeyp
     future = Future()
     future.set_exception(TimeoutError("server deadline"))
     wrapper = mod.MCPClientWrapper.__new__(mod.MCPClientWrapper)
-    wrapper._loop = object()
+    wrapper._loop = cast(AbstractEventLoop, object())
     monkeypatch.setattr(mod.asyncio, "run_coroutine_threadsafe", lambda *args: future)
     with pytest.raises(MCPCallTimeout, match="reported a timeout"):
         wrapper._run_coroutine(object(), timeout=600)
@@ -241,7 +246,7 @@ class TestCancelLandsDuringABlockingCall:
 
     def _wrapper(self, monkeypatch):
         w = mod.MCPClientWrapper.__new__(mod.MCPClientWrapper)
-        w._loop = "loop"  # only needs to be non-None
+        w._loop = cast(AbstractEventLoop, "loop")  # only needs to be non-None
         w._cancel_probe = None
         return w
 
@@ -260,7 +265,7 @@ class TestCancelLandsDuringABlockingCall:
 
         w = self._wrapper(monkeypatch)
         fut = self._never_completes(monkeypatch, w)
-        w._cancel_probe = lambda: True  # cancel already requested
+        w._cancel_probe = Mock(return_value=True)  # cancel already requested
 
         t0 = _t.monotonic()
         with pytest.raises(KeyboardInterrupt):
@@ -273,7 +278,7 @@ class TestCancelLandsDuringABlockingCall:
     def test_no_cancel_still_times_out_normally(self, monkeypatch):
         w = self._wrapper(monkeypatch)
         self._never_completes(monkeypatch, w)
-        w._cancel_probe = lambda: False
+        w._cancel_probe = Mock(return_value=False)
         with pytest.raises(MCPCallTimeout, match="no response"):
             w._run_coroutine(object(), timeout=0.5)
 
@@ -282,7 +287,7 @@ class TestCancelLandsDuringABlockingCall:
         # If that aborted the disconnect, the server subprocess would be orphaned.
         w = self._wrapper(monkeypatch)
         self._never_completes(monkeypatch, w)
-        w._cancel_probe = lambda: True
+        w._cancel_probe = Mock(return_value=True)
         with pytest.raises(MCPCallTimeout):  # times out, NOT KeyboardInterrupt
             w._run_coroutine(object(), timeout=0.5, cancellable=False)
 
@@ -293,7 +298,7 @@ class TestCancelLandsDuringABlockingCall:
         def _boom():
             raise RuntimeError("probe exploded")
 
-        w._cancel_probe = _boom
+        w._cancel_probe = Mock(side_effect=_boom)
         # Must fall through to the normal timeout rather than propagate.
         with pytest.raises(MCPCallTimeout):
             w._run_coroutine(object(), timeout=0.5)

@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
+from prompt_toolkit.history import InMemoryHistory
 
 from mnemoai.client import context_injection, context_report
 from mnemoai.client.agent.agent import LangGraphAgent
@@ -33,16 +34,17 @@ def make_client(tmp_path, monkeypatch):
     def create(messages=()):
         client = LangGraphClient.__new__(LangGraphClient)
         client.system_prompt = "A short system prompt."
-        client.agent = SimpleNamespace(
+        agent = SimpleNamespace(
             messages=list(messages), system_prompt=client.system_prompt,
             _last_input_tokens=None, usage=UsageTracker(), session_log=None,
             _activity=SimpleNamespace(),
         )
+        monkeypatch.setattr(client, "agent", agent, raising=False)
         client.tools = []
         client.plan_mode_active = False
         client.conversation_manager = AgentConversationManager(max_tokens=1000)
         client.current_conversation_path = None
-        client.callback_handler = SimpleNamespace()
+        client.callback_handler = Mock(spec=[])
         client._approve_plan = lambda *a, **kw: None
         client.spinner = Mock()
         client._summary_model = lambda: object()
@@ -130,8 +132,8 @@ def test_pinned_footer_recounts_same_length_replaced_history(make_client, tmp_pa
 
     interface = chat_interface.ChatInterface.__new__(chat_interface.ChatInterface)
     interface.client = client
-    interface._completion_commands = []
-    interface.command_history = None
+    interface._completion_commands = lambda: []
+    interface.command_history = InMemoryHistory()
     monkeypatch.setattr(chat_interface, "PinnedPromptReader", Reader)
     interface._run_pinned_loop()
 
@@ -146,7 +148,8 @@ def test_pinned_footer_retains_measured_count_while_requests_run(make_client, mo
     client.conversation_manager.max_tokens = 1_000_000
     agent.callbacks = []
     agent._get_route_model = lambda state: object()
-    agent._start_spinner = agent._stop_spinner = lambda *a: None
+    agent._start_spinner = Mock()
+    agent._stop_spinner = Mock()
     agent._last_input_tokens = 505_000
     client._count_context_tokens = Mock(return_value=715_900)
 
@@ -192,8 +195,8 @@ def test_pinned_footer_retains_measured_count_while_requests_run(make_client, mo
 
     interface = chat_interface.ChatInterface.__new__(chat_interface.ChatInterface)
     interface.client = client
-    interface._completion_commands = []
-    interface.command_history = None
+    interface._completion_commands = lambda: []
+    interface.command_history = InMemoryHistory()
     monkeypatch.setattr(chat_interface, "PinnedPromptReader", Reader)
     interface._run_pinned_loop()
 

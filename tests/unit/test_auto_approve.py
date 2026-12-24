@@ -22,6 +22,7 @@ from mnemoai.client import hooks
 from mnemoai.client.agent import auto_approve, tool_loop
 from mnemoai.client.agent.agent import LangGraphAgent
 from mnemoai.client.client import LangGraphClient
+from tests.assertions import require_value
 
 
 class TestTheLadder:
@@ -49,7 +50,7 @@ class TestTheLadder:
     def test_off_has_no_badge_and_the_others_do(self):
         assert auto_approve.badge("off") is None
         for mode in ("edits", "writes", "all"):
-            label, color = auto_approve.badge(mode)
+            label, color = require_value(auto_approve.badge(mode))
             assert label and color.startswith("ansi")
 
     def test_every_mode_has_a_notice(self):
@@ -285,12 +286,12 @@ class TestItCannotWidenAnythingAboveTheGate:
         a._stop_spinner = lambda *x, **k: None
         a._effective_route = lambda state: None
         a._run_spawn_batch = lambda tool_calls: {}
-        a._is_blocked_by_plan_mode = lambda *x: blocked
+        a._is_blocked_by_plan_mode = lambda tool_name, tool_args=None: blocked
         a._auto_approve_provider = lambda: "all"
         a._trusted_confirm_categories = set()
         a._run_hooks = hook or (lambda *x, **k: hooks.Outcome())
-        a._invoke_tool = lambda t, name, args, quiet=False: t.invoke(args)
-        a._confirm_tool = lambda name, args: LangGraphAgent._confirm_tool(a, name, args)
+        a._invoke_tool = lambda tool, tool_name, tool_args, quiet=False: tool.invoke(tool_args)
+        a._confirm_tool = lambda tool_name, tool_args: LangGraphAgent._confirm_tool(a, tool_name, tool_args)
         return a
 
     def _run(self, agent, tool_name, args):

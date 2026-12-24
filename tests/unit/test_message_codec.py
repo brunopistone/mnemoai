@@ -13,6 +13,7 @@ import json
 
 from langchain_core.messages import (
     AIMessage,
+    BaseMessage,
     HumanMessage,
     SystemMessage,
     ToolMessage,
@@ -25,6 +26,7 @@ from mnemoai.client.agent.message_codec import (
 from mnemoai.client.agent.message_codec import (
     convert_strands_messages_to_langchain as dec,
 )
+from tests.assertions import require_instance
 
 
 def _legacy_wrap(text: str, layers: int) -> str:
@@ -37,13 +39,14 @@ def _legacy_wrap(text: str, layers: int) -> str:
 class TestToolResultRoundTripIsIdempotent:
     def test_repeated_round_trips_do_not_grow_the_payload(self):
         original = "def hello():\n    return 'world'  # \"quoted\" \\ backslash"
-        msgs = [ToolMessage(content=original, tool_call_id="t1")]
+        msgs: list[BaseMessage] = [ToolMessage(content=original, tool_call_id="t1")]
         sizes = []
         for _ in range(50):
             msgs = dec(enc(msgs))
             sizes.append(len(msgs[0].content))
         assert len(set(sizes)) == 1, sizes[:5]  # stable from the first cycle
         assert msgs[0].content == original  # and byte-identical
+        assert isinstance(msgs[0], ToolMessage)
         assert msgs[0].tool_call_id == "t1"
 
     def test_payload_that_looks_like_a_block_list_survives_one_trip(self):
@@ -83,10 +86,15 @@ class TestToolResultRoundTripIsIdempotent:
                 ],
             }
         ]
-        assert json.loads(dec(strands)[0].content) == {"ok": True, "n": 2}
+        assert json.loads(require_instance(dec(strands)[0].content, str)) == {
+            "ok": True,
+            "n": 2,
+        }
 
     def test_encoding_list_content_emits_blocks_not_a_repr(self):
-        out = enc([ToolMessage(content=[{"text": "a"}, {"text": "b"}], tool_call_id="t1")])
+        out = enc(
+            [ToolMessage(content=[{"text": "a"}, {"text": "b"}], tool_call_id="t1")]
+        )
         blocks = out[0]["content"][0]["toolResult"]["content"]
         assert blocks == [{"text": "a"}, {"text": "b"}]
         assert dec(out)[0].content == "ab"
@@ -162,11 +170,12 @@ class TestOtherMessageKindsStillRoundTrip:
         out = dec(enc(msgs))
         assert [type(m) for m in out] == [type(m) for m in msgs]
         assert [m.content for m in out] == ["SYS", "hello", "calling", "file body"]
+        assert isinstance(out[2], AIMessage)
         assert out[2].tool_calls[0]["name"] == "fs_read"
         assert out[2].tool_calls[0]["args"] == {"path": "a.py"}
 
     def test_reasoning_content_survives_the_trip(self):
-        msgs = [
+        msgs: list[BaseMessage] = [
             AIMessage(content="answer", additional_kwargs={"reasoning_content": "why"})
         ]
         out = dec(enc(msgs))

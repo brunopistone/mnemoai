@@ -55,6 +55,7 @@ class TestExceptionLeaves:
         leaf = McpError("Invalid request parameters")
         group = _nested(leaf)
         # The observed shape: one unwrap lands on ANOTHER group.
+        assert isinstance(group, ExceptionGroup)
         assert isinstance(group.exceptions[0], ExceptionGroup)
         assert exception_leaves(group) == [leaf]
         assert leaf_exception(group) is leaf

@@ -9,8 +9,10 @@ never sees a half-written file. No LLM.
 import asyncio
 import json
 import os
+from typing import cast
 
 import pytest
+from mcp.server.fastmcp import FastMCP
 
 import mnemoai.server.tools.todo_manager as tm
 
@@ -49,7 +51,7 @@ def tools(tmp_path, monkeypatch):
     monkeypatch.setattr(tm, "profile_dir", lambda: tmp_path)
     monkeypatch.setattr(tm, "instance_id", lambda: "testinst")
     mcp = _CapturingMCP()
-    tm.register_todo_tools(mcp)
+    tm.register_todo_tools(cast(FastMCP, mcp))
     return mcp.registered
 
 

@@ -9,7 +9,8 @@ import json
 import threading
 import time
 from contextvars import ContextVar
-from typing import Any, Dict, List, Optional
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional
 
 from langchain_core.callbacks import CallbackManagerForToolRun
 from langchain_core.tools import BaseTool, ToolException
@@ -17,7 +18,7 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from mcp.types import Tool as MCPTool
 
-from mnemoai.client.mcp_startup import MCPStartup
+from mnemoai.client.mcp_startup import MCPStartup, ServerStatus
 from mnemoai.utils import execution_context
 from mnemoai.utils.config import config
 from mnemoai.utils.console import print_error
@@ -29,7 +30,10 @@ from mnemoai.utils.paths import open_mcp_log
 # deadline above it (see _call_deadline), because a transport that gives up while
 # the tool is still legitimately working can never let that call succeed.
 MCP_CALL_TIMEOUT = config.get("LLM", {}).get("MCP_CALL_TIMEOUT", 300)
-_bound_schema = ContextVar("mnemoai_bound_mcp_schema", default=None)
+if TYPE_CHECKING:
+    from mnemoai.client.remote_mcp import RemoteServer
+
+_bound_schema: ContextVar[MCPTool | None] = ContextVar("mnemoai_bound_mcp_schema", default=None)
 
 # Tool arguments that state how long the TOOL intends to run. The transport
 # deadline is derived from these plus headroom, so `wait_for_task(1500)` isn't
@@ -55,7 +59,7 @@ _MAX_DERIVED_TIMEOUT = 3600
 
 
 def _call_deadline(
-    arguments: Dict[str, Any], default: float = MCP_CALL_TIMEOUT
+    arguments: object, default: float = MCP_CALL_TIMEOUT
 ) -> float:
     """Transport deadline for one call: the tool's own timeout + headroom, or the default.
 
@@ -105,7 +109,6 @@ class MCPToolWrapper(BaseTool):
     mcp_tool: Any = None
     mcp_client: Any = None
     external_server: str = ""
-    args_schema: Optional[dict] = None
 
     class Config:
         arbitrary_types_allowed = True
@@ -191,7 +194,16 @@ class MCPToolWrapper(BaseTool):
 class MCPClientWrapper:
     """Wrapper for MCP client with background event loop."""
 
-    def __init__(self, server_params: StdioServerParameters) -> None:
+    on_task_progress: Callable[[str, str], None] | None
+    server_name: str
+    identity: Path | None
+    descriptor: Path | None
+    permission_rules: tuple
+    default_permission: str
+    file_transfers: tuple
+    _builtin: bool
+
+    def __init__(self, server_params: "StdioServerParameters | RemoteServer | None") -> None:
         """Initialize MCP client wrapper.
 
         Args:
@@ -215,7 +227,7 @@ class MCPClientWrapper:
         # Callable returning True when the UI has asked to cancel the turn. Set by
         # the client once the agent exists; without it a blocking tool call can
         # only end at its deadline (see _run_coroutine).
-        self._cancel_probe = None
+        self._cancel_probe: Callable[[], bool] | None = None
         self._lifecycle_lock = threading.RLock()
         self._shutdown_requested = threading.Event()
 
@@ -245,8 +257,11 @@ class MCPClientWrapper:
 
     def _run_loop(self) -> None:
         """Run the event loop in the background thread."""
-        asyncio.set_event_loop(self._loop)
-        self._loop.run_forever()
+        loop = self._loop
+        if loop is None:
+            return
+        asyncio.set_event_loop(loop)
+        loop.run_forever()
 
     def _run_coroutine(
         self, coro, timeout: float = MCP_CALL_TIMEOUT, cancellable: bool = True
@@ -353,6 +368,8 @@ class MCPClientWrapper:
             async with self.server_params.connect() as session:
                 yield session
             return
+        if self.server_params is None:
+            raise RuntimeError("Missing stdio server parameters")
         errlog = None
         try:
             try:
@@ -399,6 +416,7 @@ class MCPClientWrapper:
                 if not ready.done():
                     ready.set_result(True)
                 # Keep transport entry and teardown on this same owning task.
+                assert self._close is not None  # created before the session task
                 await self._close.wait()
         except BaseException as e:  # noqa: BLE001 — must reach the waiter
             # A startup failure (missing binary, server that exits immediately)
@@ -672,7 +690,10 @@ class MCPClientWrapper:
         async def resume():
             if self._session is None:
                 await self._reconnect_current(None)
-            caps = self._session.get_server_capabilities().tasks
+            if self._session is None:
+                raise RuntimeError("MCP session unavailable after reconnect")
+            capabilities = self._session.get_server_capabilities()
+            caps = capabilities.tasks if capabilities is not None else None
             if caps is None:
                 raise ValueError("Server does not advertise task support")
             return self._parse_tool_result(
@@ -842,7 +863,7 @@ class MultiMCPClient:
             wrapper.file_transfers = getattr(server, "file_transfers", ())
             self._members.append((server.name, wrapper))
         self._tools: List[MCPToolWrapper] = []
-        self._cancel_probe = None
+        self._cancel_probe: Callable[[], bool] | None = None
         self._startup = None
         self._startup_merged = False
 
@@ -857,7 +878,7 @@ class MultiMCPClient:
                 raise
         return self._tools
 
-    def startup_status(self):
+    def startup_status(self) -> tuple[ServerStatus, ...]:
         """A cached snapshot, safe to read from the terminal's paint callback."""
         startup = getattr(self, "_startup", None)
         return startup.snapshot() if startup is not None else ()
@@ -865,6 +886,8 @@ class MultiMCPClient:
     def finish_startup(self, *, wait=True):
         """Publish all schemas together, in declaration order, on the caller."""
         startup = self._startup
+        if startup is None:
+            raise RuntimeError("MCP discovery has not started")
         if startup.closed.is_set():
             raise RuntimeError("MCP startup was closed")
         if self._startup_merged:
@@ -888,6 +911,8 @@ class MultiMCPClient:
         from mnemoai.client import hooks, mcp_inventory
 
         startup = self._startup
+        if startup is None:
+            raise RuntimeError("MCP discovery has not started")
         if startup.closed.is_set():
             raise RuntimeError("MCP startup was closed")
         # Existing hooks may match historical collision names. Preserve that

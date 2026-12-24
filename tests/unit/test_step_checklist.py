@@ -7,6 +7,8 @@ line per completion, because a printed block is frozen the moment it lands.
 These drive :meth:`_run_subtasks_scheduled` with stub subtasks (no LLM, no MCP).
 """
 
+from unittest.mock import Mock
+
 import pytest
 
 from mnemoai.client.agent.agent import LangGraphAgent
@@ -40,12 +42,12 @@ def _agent(sink=None, workers=1, boom=False):
             raise RuntimeError("worker died")
         return {"task": subtasks[i]["description"], "result": "ok"}
 
-    a._run_subtask = _run
+    a._run_subtask = Mock(side_effect=_run)
     return a
 
 
 def _plan(n=3, chain=False):
-    steps = [{"description": f"Produce artifact {i}"} for i in range(n)]
+    steps: list[dict] = [{"description": f"Produce artifact {i}"} for i in range(n)]
     if chain:
         for i in range(1, n):
             steps[i]["depends_on"] = [i - 1]

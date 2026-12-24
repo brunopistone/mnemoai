@@ -19,7 +19,9 @@ def test_complete_json_does_not_tell_the_model_that_it_was_truncated(tmp_path):
     assert "read completely" in result["message"]
 
 
-@pytest.mark.parametrize("text,expected", [("", 0), ("a", 1), ("a\n", 1), ("a\nb", 2), ("\n\n", 2)])
+@pytest.mark.parametrize(
+    "text,expected", [("", 0), ("a", 1), ("a\n", 1), ("a\nb", 2), ("\n\n", 2)]
+)
 def test_chunked_line_count_keeps_eof_semantics(text, expected):
     assert count_lines(io.StringIO(text)) == expected
 
@@ -35,9 +37,15 @@ def test_single_huge_line_is_consumed_in_bounded_pieces():
 
 
 @pytest.mark.parametrize("kind", ["line", "json", "jsonl"])
-def test_whole_file_and_single_line_reads_have_bounded_peak_memory(tmp_path, monkeypatch, kind):
+def test_whole_file_and_single_line_reads_have_bounded_peak_memory(
+    tmp_path, monkeypatch, kind
+):
     module = line_reader if kind == "line" else json_reader
-    monkeypatch.setattr(module.config, "get", lambda key, default=None: 64 if key == "DOC_MAX_TOKENS" else default)
+    monkeypatch.setattr(
+        module.config,
+        "get",
+        lambda key, default=None: 64 if key == "DOC_MAX_TOKENS" else default,
+    )
     monkeypatch.setattr(module, "count_tokens", lambda text: len(text) // 4)
     path = tmp_path / ("large." + kind)
     with path.open("w") as stream:
@@ -48,8 +56,9 @@ def test_whole_file_and_single_line_reads_have_bounded_peak_memory(tmp_path, mon
     tracemalloc.start()
     try:
         result = json.loads(
-            module.read_lines(str(path), 1, -1) if kind == "line"
-            else module.read_json(str(path))
+            line_reader.read_lines(str(path), 1, -1)
+            if kind == "line"
+            else json_reader.read_json(str(path))
         )
         _, peak = tracemalloc.get_traced_memory()
     finally:

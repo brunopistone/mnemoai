@@ -6,12 +6,18 @@ A sub-agent runs an isolated model↔tool loop and returns only its final report
 """
 
 import threading
+from typing import cast
+from unittest.mock import Mock
 
 import pytest
+from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage
+from langchain_core.tools import BaseTool
 
 from mnemoai.client.agent import subagents
-from mnemoai.client.agent.agent import LangGraphAgent
+from mnemoai.client.agent.agent import AgentState, LangGraphAgent
+from mnemoai.client.agent.router import QueryRouter
+from tests.assertions import require_value
 
 
 @pytest.fixture(autouse=True)
@@ -31,8 +37,8 @@ class TestRegistry:
         assert names == {"general-purpose", "explore", "plan"}
 
     def test_get_is_case_insensitive(self):
-        assert subagents.get_subagent("EXPLORE").name == "explore"
-        assert subagents.get_subagent("  Plan ").name == "plan"
+        assert require_value(subagents.get_subagent("EXPLORE")).name == "explore"
+        assert require_value(subagents.get_subagent("  Plan ")).name == "plan"
 
     def test_unknown_returns_none(self):
         assert subagents.get_subagent("nope") is None
@@ -40,23 +46,23 @@ class TestRegistry:
 
     def test_explore_and_plan_are_readonly(self):
         for name in ("explore", "plan"):
-            tools = subagents.get_subagent(name).tools
+            tools = require_value(subagents.get_subagent(name)).tools
             assert tools is not None
             for banned in ("fs_write", "file_edit", "execute_bash", "git_commit_safe"):
                 assert banned not in tools
 
     def test_general_purpose_has_all_tools(self):
-        assert subagents.get_subagent("general-purpose").tools is None
+        assert require_value(subagents.get_subagent("general-purpose")).tools is None
 
     def test_system_prompt_falls_back_when_absent(self, monkeypatch):
         # No prompts.yaml entry → the in-code fallback is used (crash-guard).
         monkeypatch.setattr(subagents.config, "prompt", lambda k, d=None: None)
-        p = subagents.subagent_system_prompt(subagents.get_subagent("explore"))
+        p = subagents.subagent_system_prompt(require_value(subagents.get_subagent("explore")))
         assert "read-only" in p.lower()
 
     def test_system_prompt_prefers_config(self, monkeypatch):
         monkeypatch.setattr(subagents.config, "prompt", lambda k, d=None: "CUSTOM")
-        assert subagents.subagent_system_prompt(subagents.get_subagent("plan")) == "CUSTOM"
+        assert subagents.subagent_system_prompt(require_value(subagents.get_subagent("plan"))) == "CUSTOM"
 
 
 class TestParseTools:
@@ -145,6 +151,12 @@ class TestAvailableSubagentsBlock:
         assert "grep_search" in block
 
 
+class _TestAgent(LangGraphAgent):
+    _quiet_state: dict
+    _seen: dict
+    _state: AgentState
+
+
 class _Tool:
     def __init__(self, name):
         self.name = name
@@ -153,11 +165,11 @@ class _Tool:
 def _agent(tools):
     from mnemoai.client.agent.agent_activity import AgentActivityStore
 
-    a = LangGraphAgent.__new__(LangGraphAgent)
+    a = _TestAgent.__new__(_TestAgent)
     a.tools = [_Tool(n) for n in tools]
     a._spawn_depth = 0
     a.verbose = False
-    a.model = _FakeModel()
+    a.model = cast(BaseChatModel, _FakeModel())
     a.callbacks = []  # spinner start/stop become harmless no-ops
     a._activity = AgentActivityStore()  # _run_one_subagent opens an activity run
     return a
@@ -291,7 +303,7 @@ class TestSubagentModelOverride:
             requested["name"] = name
             return sentinel
 
-        a._subagent_model_factory = _factory
+        a._subagent_model_factory = Mock(side_effect=_factory)
         assert a._subagent_base_model(self._custom("cheap")) is sentinel
         assert requested["name"] == "cheap"
 
@@ -303,7 +315,7 @@ class TestSubagentModelOverride:
             called["factory"] = True
             return object()
 
-        a._subagent_model_factory = _factory
+        a._subagent_model_factory = Mock(side_effect=_factory)
         # A built-in type has model=None → factory must NOT be consulted.
         a._subagent_base_model(subagents.get_subagent("explore"))
         assert called["factory"] is False
@@ -320,7 +332,7 @@ class TestHandleSpawnAgent:
         a = _agent(["fs_read", "grep_search"])
         # Stub the isolated loop: return a fixed report + no messages.
         a._run_worker_loop = (
-            lambda model, tools, prompt, **kw: (f"REPORT for: {prompt}", [])
+            Mock(side_effect=lambda model, tools, prompt, **kw: (f"REPORT for: {prompt}", []))
         )
         return a
 
@@ -368,9 +380,9 @@ class TestHandleSpawnAgent:
         )
         seen = {}
         a._run_worker_loop = (
-            lambda model, tools, prompt, system_prompt=None, **kw: (
+            Mock(side_effect=lambda model, tools, prompt, system_prompt=None, **kw: (
                 seen.update(sp=system_prompt) or ("ok", [])
-            )
+            ))
         )
         a._handle_spawn_agent("explore", "x")
         assert seen["sp"] == "EXPLORE-SYS-PROMPT"
@@ -382,9 +394,9 @@ class TestHandleSpawnAgent:
         a.recursion_limit = 200
         seen = {}
         a._run_worker_loop = (
-            lambda model, tools, prompt, max_iterations=10, **kw: (
+            Mock(side_effect=lambda model, tools, prompt, max_iterations=10, **kw: (
                 seen.update(mi=max_iterations) or ("ok", [])
-            )
+            ))
         )
         a._handle_spawn_agent("explore", "x")
         assert seen["mi"] == 200
@@ -394,9 +406,9 @@ class TestHandleSpawnAgent:
         a = self._spawn_agent()  # no recursion_limit attribute
         seen = {}
         a._run_worker_loop = (
-            lambda model, tools, prompt, max_iterations=10, **kw: (
+            Mock(side_effect=lambda model, tools, prompt, max_iterations=10, **kw: (
                 seen.update(mi=max_iterations) or ("ok", [])
-            )
+            ))
         )
         a._handle_spawn_agent("explore", "x")
         assert seen["mi"] == 200
@@ -412,7 +424,7 @@ class TestWorkerLoopSystemPromptOverride:
     def test_override_used_over_parent_prompt(self):
         from langchain_core.messages import SystemMessage
 
-        a = LangGraphAgent.__new__(LangGraphAgent)
+        a = _TestAgent.__new__(_TestAgent)
         a.system_prompt = "PARENT PROMPT"
         a.callbacks = []
         a._start_spinner = lambda *x, **k: None
@@ -424,8 +436,8 @@ class TestWorkerLoopSystemPromptOverride:
             captured["sys"] = msgs[0].content if isinstance(msgs[0], SystemMessage) else None
             return AIMessage(content="done"), False
 
-        a._stream_response = _stream
-        a._extract_visible = lambda c: c if isinstance(c, str) else ""
+        a._stream_response = Mock(side_effect=_stream)
+        a._extract_visible = Mock(side_effect=lambda c: c if isinstance(c, str) else "")
         text, _ = a._run_worker_loop(object(), [], "task", system_prompt="SUB PROMPT")
         assert captured["sys"] == "SUB PROMPT"
         assert text == "done"
@@ -437,12 +449,12 @@ class TestQuietWorkerLoop:
     (_stream_once) and never any print/shared formatter."""
 
     def _agent_for_quiet(self, turns):
-        a = LangGraphAgent.__new__(LangGraphAgent)
+        a = _TestAgent.__new__(_TestAgent)
         a.system_prompt = "SYS"
         a.callbacks = []
         a.verbose = False
         a.tools = []
-        a._extract_visible = lambda c: c if isinstance(c, str) else ""
+        a._extract_visible = Mock(side_effect=lambda c: c if isinstance(c, str) else "")
         # _run_worker_loop calls _stream_response; capture that it was told to be
         # quiet, and hand back the next canned turn (no real model/stream).
         state = {"i": 0, "quiet_seen": []}
@@ -453,7 +465,7 @@ class TestQuietWorkerLoop:
             state["i"] += 1
             return r, False
 
-        a._stream_response = _stream_response
+        a._stream_response = Mock(side_effect=_stream_response)
         a._quiet_state = state
         return a
 
@@ -477,7 +489,7 @@ class TestQuietWorkerLoop:
         a = self._agent_for_quiet([AIMessage(content="should-not-run")])
         a._cancel_event = threading.Event()
         a._cancel_event.set()  # already cancelled
-        a._last_visible_from = lambda msgs: ""
+        a._last_visible_from = Mock(return_value="")
         text, saveable = a._run_worker_loop(object(), [], "task", quiet=True)
         assert text == "(cancelled)"
         # It bailed at the top of the loop — never called _stream_response.
@@ -500,7 +512,7 @@ class TestQuietWorkerLoop:
 
         a = self._agent_for_quiet([AIMessage(content="should-not-run")])
         a._cancel_event = threading.Event()  # global NOT set
-        a._last_visible_from = lambda msgs: ""
+        a._last_visible_from = Mock(return_value="")
         store = AgentActivityStore()
         sink = store.open_run("explore", "d", "background")
         store.request_stop(sink._run_id)  # per-run stop only
@@ -533,11 +545,11 @@ class TestQuietWorkerLoop:
         # turn keeps going (the model resumes with the stopped agents' partials).
         import threading
 
-        a = LangGraphAgent.__new__(LangGraphAgent)
+        a = _TestAgent.__new__(_TestAgent)
         a._cancel_event = threading.Event()
         ai = AIMessage(content="")
         ai.tool_calls = [{"name": "x", "args": {}, "id": "c0", "type": "tool_call"}]
-        state = {"messages": [ai]}
+        state: AgentState = {"messages": [ai]}
         assert a._should_continue(state) == "continue"  # not cancelled → loop
         a._cancel_event.set()
         assert a._should_continue(state) == "end"  # cancelled → stop the turn
@@ -552,19 +564,19 @@ class TestQuietWorkerLoop:
         ]
         a = self._agent_for_quiet(turns)
         a._normalize_tool_args = lambda args: args
-        a._truncate_tool_result = lambda s: s
-        a._is_blocked_by_plan_mode = lambda *x: False
-        a._confirm_tool = lambda *x: True
+        a._truncate_tool_result = Mock(side_effect=lambda s: s)
+        a._is_blocked_by_plan_mode = Mock(return_value=False)
+        a._confirm_tool = Mock(return_value=True)
         invoked_quiet = []
         a._invoke_tool = (
-            lambda tool, name, args, quiet=False: invoked_quiet.append(quiet)
-            or "TOOL_OUT"
+            Mock(side_effect=lambda tool, name, args, quiet=False: invoked_quiet.append(quiet)
+            or "TOOL_OUT")
         )
         tool = _Tool("grep_search")
 
         notes = []
         text, _ = a._run_worker_loop(
-            object(), [tool], "task", quiet=True, progress=notes.append
+            object(), [cast(BaseTool, tool)], "task", quiet=True, progress=notes.append
         )
         assert text == "final"
         assert notes and "1 tool call" in notes[0]
@@ -575,7 +587,7 @@ class TestQuietWorkerLoop:
     def test_invoke_tool_quiet_touches_no_spinner(self):
         # Regression: per-tool spinner start/stop inside a quiet sub-agent would
         # clobber the batch's shared "N sub-agents running…" line (the flicker).
-        a = LangGraphAgent.__new__(LangGraphAgent)
+        a = _TestAgent.__new__(_TestAgent)
         a._SELF_REPORTING_TOOLS = set()
         touched = []
         a._start_spinner = lambda *x, **k: touched.append("start")
@@ -588,7 +600,7 @@ class TestQuietWorkerLoop:
         assert a._invoke_tool(_T(), "grep_search", {}, quiet=True) == "OUT"
         assert touched == []  # quiet path never touches the spinner
         # non-quiet path DOES manage the spinner (baseline).
-        a._tool_progress_label = lambda n, args: "lbl"
+        a._tool_progress_label = Mock(return_value="lbl")
         a._invoke_tool(_T(), "grep_search", {}, quiet=False)
         assert touched  # started/stopped for the visible path
 
@@ -599,7 +611,7 @@ class TestSpawnConcurrency:
     def test_spawn_depth_is_thread_local(self):
         import threading
 
-        a = LangGraphAgent.__new__(LangGraphAgent)
+        a = _TestAgent.__new__(_TestAgent)
         a._spawn_depth_tl = threading.local()
         # Main thread sets depth 1 (as if inside a spawn).
         a._spawn_depth = 1
@@ -619,8 +631,8 @@ class TestSpawnConcurrency:
         a._max_subagent_concurrency = 4
         # Stub the per-spawn runner so no real model/loop is needed.
         a._handle_spawn_agent = (
-            lambda at, prompt, description="", in_batch=False:
-            f"RESULT[{prompt}]"
+            Mock(side_effect=lambda at, prompt, description="", in_batch=False:
+            f"RESULT[{prompt}]")
         )
         # Only FOREGROUND spawns (run_in_background=False) join the wait-batch;
         # background is the default, so foreground must be explicit.
@@ -673,13 +685,13 @@ class TestOrchestratorScheduling:
     def _agent(self):
         from mnemoai.client.agent.agent_activity import AgentActivityStore
 
-        a = LangGraphAgent.__new__(LangGraphAgent)
+        a = _TestAgent.__new__(_TestAgent)
         a._max_subagent_concurrency = 4
         a.verbose = False
         a.callbacks = []
         a.tools = []
         a.tools_by_route = None  # → every subtask uses the full toolset
-        a.model = object()
+        a.model = cast(BaseChatModel, object())
         a.model_with_tools = object()
         a._activity = AgentActivityStore()  # orchestrator opens an activity run
         # Record the prompt each subtask received + return a marker result.
@@ -689,7 +701,7 @@ class TestOrchestratorScheduling:
             # index encoded in the description "s<i>"
             return f"RESULT<{prompt.splitlines()[-1]}>", []
 
-        a._run_worker_loop = _loop
+        a._run_worker_loop = Mock(side_effect=_loop)
         a._seen = seen
         return a
 
@@ -716,7 +728,7 @@ class TestOrchestratorScheduling:
             headless_seen.append(a._is_headless())
             return "R", []
 
-        a._run_worker_loop = _loop
+        a._run_worker_loop = Mock(side_effect=_loop)
         subtasks = [
             {"description": "s0", "category": "full", "depends_on": []},
             {"description": "s1", "category": "full", "depends_on": []},
@@ -738,7 +750,7 @@ class TestOrchestratorScheduling:
             headless_seen.append(a._is_headless())
             return "R", []
 
-        a._run_worker_loop = _loop
+        a._run_worker_loop = Mock(side_effect=_loop)
         # A dependency chain → each wave has exactly one ready subtask.
         subtasks = [
             {"description": "s0", "category": "full", "depends_on": []},
@@ -775,13 +787,13 @@ class TestOrchestratorScheduling:
             lambda key, default=None: True if key == "REQUIRE_WRITE_CONFIRMATION" else default,
         )
         prompts, decisions = [], []
-        a._prompt_confirm = lambda *args: prompts.append(args) or answer
+        a._prompt_confirm = Mock(side_effect=lambda *args: prompts.append(args) or answer)
 
         def loop(model, tools, prompt, **kwargs):
             decisions.append(a._confirm_tool("fs_write", {"path": str(tmp_path / "file")}))
             return "done", []
 
-        a._run_worker_loop = loop
+        a._run_worker_loop = Mock(side_effect=loop)
         a._run_subtasks_scheduled([
             {"description": "first", "category": "full", "depends_on": []},
             {"description": "second", "category": "full", "depends_on": [0] if chain else []},
@@ -793,14 +805,14 @@ class TestOrchestratorScheduling:
 
     def test_simple_qa_worker_keeps_the_routes_meta_and_external_tools(self):
         a = self._agent()
-        a.model = _FakeModel()
+        a.model = cast(BaseChatModel, _FakeModel())
         a.tools = [_Tool("fs_read"), _Tool("external_lookup"), _Tool("fs_write")]
         route_tools = a.tools[:2]
         a.tools_by_route = {"simple_qa": route_tools}
         seen = []
-        a._run_worker_loop = lambda model, tools, prompt, **kwargs: (
+        a._run_worker_loop = Mock(side_effect=lambda model, tools, prompt, **kwargs: (
             seen.append(tools) or "answer", []
-        )
+        ))
         a._run_subtask(0, [{
             "description": "lookup a fact", "category": "simple_qa", "depends_on": [],
         }], {})
@@ -816,7 +828,7 @@ class TestOrchestratorScheduling:
             # Return a distinctive result for s0 so we can find it in s1's prompt.
             return ("RESULT_S0" if "s0" in prompt else "RESULT_S1"), []
 
-        a._run_worker_loop = _loop
+        a._run_worker_loop = Mock(side_effect=_loop)
         subtasks = [
             {"description": "s0", "category": "full", "depends_on": []},
             {"description": "s1", "category": "full", "depends_on": [0]},
@@ -847,7 +859,7 @@ class TestOrchestratorScheduling:
             captured[prompt] = True
             return "R", []
 
-        a._run_worker_loop = _loop
+        a._run_worker_loop = Mock(side_effect=_loop)
         subtasks = [{"description": "solo", "category": "full", "depends_on": []}]
         a._run_subtasks_scheduled(subtasks)
         # A lone independent subtask's prompt is just its description.
@@ -864,7 +876,7 @@ class TestOrchestratorScheduling:
             seen.append(kw.get("history"))
             return "R", []
 
-        a._run_worker_loop = _loop
+        a._run_worker_loop = Mock(side_effect=_loop)
         from langchain_core.messages import AIMessage, HumanMessage
 
         hist = [HumanMessage(content="draft"), AIMessage(content="THE ISSUE")]
@@ -880,9 +892,9 @@ class TestOrchestratorScheduling:
         # Default None (existing callers) → workers get history=None (isolation).
         a = self._agent()
         seen = []
-        a._run_worker_loop = lambda model, tools, prompt, **kw: (
+        a._run_worker_loop = Mock(side_effect=lambda model, tools, prompt, **kw: (
             seen.append(kw.get("history")), ("R", [])
-        )[1]
+        )[1])
         subtasks = [{"description": "solo", "category": "full", "depends_on": []}]
         a._run_subtasks_scheduled(subtasks)  # no history arg
         assert seen == [None]
@@ -899,17 +911,17 @@ class TestStepChecklistProgress:
     def _agent(self, concurrency=4):
         from mnemoai.client.agent.agent_activity import AgentActivityStore
 
-        a = LangGraphAgent.__new__(LangGraphAgent)
+        a = _TestAgent.__new__(_TestAgent)
         a._max_subagent_concurrency = concurrency
         a.verbose = True
         a.callbacks = []
         a.tools = []
         a.tools_by_route = None
-        a.model = object()
+        a.model = cast(BaseChatModel, object())
         a.model_with_tools = object()
         a._activity = AgentActivityStore()
         a._headless_tl = threading.local()
-        a._run_worker_loop = lambda model, tools, prompt, **kw: ("R", [])
+        a._run_worker_loop = Mock(side_effect=lambda model, tools, prompt, **kw: ("R", []))
         return a
 
     @staticmethod
@@ -969,7 +981,7 @@ class TestPriorHistory:
     repairs tool-pairing. No text rendering, no count/token cap."""
 
     def _agent(self):
-        a = LangGraphAgent.__new__(LangGraphAgent)
+        a = _TestAgent.__new__(_TestAgent)
         return a
 
     def test_single_turn_returns_empty(self):
@@ -1025,7 +1037,7 @@ class TestWorkerLoopHistory:
     subtask, and excludes injected context from the saved messages."""
 
     def _agent(self):
-        a = LangGraphAgent.__new__(LangGraphAgent)
+        a = _TestAgent.__new__(_TestAgent)
         a.system_prompt = "WORKER_SYS"
         a.callbacks = []
         a._start_spinner = lambda *x, **k: None
@@ -1042,9 +1054,9 @@ class TestWorkerLoopHistory:
             captured["messages"] = list(messages)
             return AIMessage(content="done"), None
 
-        a._stream_response = _stream_response
-        a._extract_visible = lambda c: c if isinstance(c, str) else ""
-        a._extract_thinking = lambda r: None
+        a._stream_response = Mock(side_effect=_stream_response)
+        a._extract_visible = Mock(side_effect=lambda c: c if isinstance(c, str) else "")
+        a._extract_thinking = Mock(return_value=None)
         hist = [HumanMessage(content="draft"), AIMessage(content="THE ISSUE")]
         result, saveable = a._run_worker_loop(
             object(), [], "write it to a file", quiet=True, history=hist
@@ -1064,11 +1076,11 @@ class TestWorkerLoopHistory:
 
         a = self._agent()
         captured = {}
-        a._stream_response = lambda messages, config, **kw: (
+        a._stream_response = Mock(side_effect=lambda messages, config, **kw: (
             captured.update(messages=list(messages)), (AIMessage(content="done"), None)
-        )[1]
-        a._extract_visible = lambda c: c if isinstance(c, str) else ""
-        a._extract_thinking = lambda r: None
+        )[1])
+        a._extract_visible = Mock(side_effect=lambda c: c if isinstance(c, str) else "")
+        a._extract_thinking = Mock(return_value=None)
         a._run_worker_loop(object(), [], "solo task", quiet=True)  # history=None
         msgs = captured["messages"]
         # Old shape preserved: [System, Human(subtask)] exactly — isolation intact.
@@ -1086,23 +1098,23 @@ class TestOrchestrateEndToEnd:
 
         from mnemoai.client.agent.agent_activity import AgentActivityStore
 
-        a = LangGraphAgent.__new__(LangGraphAgent)
+        a = _TestAgent.__new__(_TestAgent)
         a._max_subagent_concurrency = 4
         a.verbose = False
         a.callbacks = []
         a.tools = []
         a.tools_by_route = None
-        a.model = object()
+        a.model = cast(BaseChatModel, object())
         a.model_with_tools = object()
         a._activity = AgentActivityStore()
         a._external_tools_prompt_block = lambda: ""
-        a._decompose_task = lambda q, p, cats, history=None: subtasks
+        a._decompose_task = Mock(side_effect=lambda q, p, cats, history=None: subtasks)
         a._run_worker_loop = (
-            lambda model, tools, prompt, **kw: (f"RESULT[{prompt[:20]}]", [])
+            Mock(side_effect=lambda model, tools, prompt, **kw: (f"RESULT[{prompt[:20]}]", []))
         )
         a._aggregate_results = (
-            lambda query, results, prompt:
-            "AGGREGATED(" + "+".join(r["result"] for r in results) + ")"
+            Mock(side_effect=lambda query, results, prompt:
+            "AGGREGATED(" + "+".join(r["result"] for r in results) + ")")
         )
         a._state = {"messages": [HumanMessage(content="do a multi-part task")]}
         return a
@@ -1152,7 +1164,7 @@ class TestOrchestrateEndToEnd:
         a._decompose_task = lambda *x, **k: (_ for _ in ()).throw(
             AssertionError("must not re-decompose when subtasks are in state")
         )
-        state = dict(a._state)
+        state = a._state.copy()
         state["subtasks"] = subtasks
         out = a._orchestrate(state)  # must not call _decompose_task
         assert "AGGREGATED(" in out["messages"][-1].content
@@ -1163,7 +1175,7 @@ class TestDecomposeNode:
     messages (so a fallback to the streaming agent keeps history pristine)."""
 
     def _agent(self, subtasks):
-        a = LangGraphAgent.__new__(LangGraphAgent)
+        a = _TestAgent.__new__(_TestAgent)
         a._external_tools_prompt_block = lambda: ""
         self._captured = {}
 
@@ -1172,7 +1184,7 @@ class TestDecomposeNode:
             self._captured["history"] = history
             return subtasks
 
-        a._decompose_task = _decompose_task
+        a._decompose_task = Mock(side_effect=_decompose_task)
         return a
 
     def test_stashes_subtasks_and_adds_no_messages(self):
@@ -1184,7 +1196,7 @@ class TestDecomposeNode:
         ]
         a = self._agent(subtasks)
         prior_ai = AIMessage(content="prior artifact")
-        state = {
+        state: AgentState = {
             "messages": [
                 SystemMessage(content="SYS"),
                 HumanMessage(content="first ask"),
@@ -1211,11 +1223,11 @@ class TestRouteAfterDecompose:
     """A multi-step checklist alone must not create worker agents."""
 
     def _agent(self):
-        return LangGraphAgent.__new__(LangGraphAgent)
+        return _TestAgent.__new__(_TestAgent)
 
     def test_independent_subtasks_go_to_orchestrator(self):
         a = self._agent()
-        assert a._route_after_decompose({"subtasks": [{}, {}]}) == "orchestrator"
+        assert a._route_after_decompose({"messages": [], "subtasks": [{}, {}]}) == "orchestrator"
 
     def test_dependent_read_edit_test_workflow_stays_in_main_agent(self):
         a = self._agent()
@@ -1224,7 +1236,7 @@ class TestRouteAfterDecompose:
             {"description": "edit", "depends_on": [0]},
             {"description": "test", "depends_on": [0, 1]},
         ]
-        assert a._route_after_decompose({"subtasks": steps}) == "agent"
+        assert a._route_after_decompose({"messages": [], "subtasks": steps}) == "agent"
 
     def test_independent_work_after_shared_preparation_can_use_workers(self):
         a = self._agent()
@@ -1234,17 +1246,17 @@ class TestRouteAfterDecompose:
             {"description": "inspect packaging", "depends_on": [0]},
             {"description": "combine", "depends_on": [1, 2]},
         ]
-        assert a._route_after_decompose({"subtasks": steps}) == "orchestrator"
+        assert a._route_after_decompose({"messages": [], "subtasks": steps}) == "orchestrator"
 
     def test_single_subtask_goes_to_agent(self):
         # The core user decision: the old "Step 1/1" now streams via the agent.
         a = self._agent()
-        assert a._route_after_decompose({"subtasks": [{}]}) == "agent"
+        assert a._route_after_decompose({"messages": [], "subtasks": [{}]}) == "agent"
 
     def test_zero_or_missing_goes_to_agent(self):
         a = self._agent()
-        assert a._route_after_decompose({"subtasks": []}) == "agent"
-        assert a._route_after_decompose({}) == "agent"
+        assert a._route_after_decompose({"messages": [], "subtasks": []}) == "agent"
+        assert a._route_after_decompose({"messages": []}) == "agent"
 
 
 class TestRouteAfterClassify:
@@ -1252,14 +1264,14 @@ class TestRouteAfterClassify:
     node (not straight to the orchestrator); trivial/plan turns skip it."""
 
     def _agent(self):
-        return LangGraphAgent.__new__(LangGraphAgent)
+        return _TestAgent.__new__(_TestAgent)
 
     def test_nontrivial_full_goes_to_decompose(self):
         from langchain_core.messages import HumanMessage
 
         a = self._agent()
         a._execute_plan_route = False
-        state = {
+        state: AgentState = {
             "route": "full",
             "messages": [
                 HumanMessage(
@@ -1274,7 +1286,7 @@ class TestRouteAfterClassify:
 
         a = self._agent()
         a._execute_plan_route = False
-        state = {"route": "full", "messages": [HumanMessage(content="hi")]}
+        state: AgentState = {"route": "full", "messages": [HumanMessage(content="hi")]}
         assert a._route_after_classify(state) == "agent"  # no decompose LLM call
 
     def test_plan_exec_pinned_goes_to_agent(self):
@@ -1282,7 +1294,7 @@ class TestRouteAfterClassify:
 
         a = self._agent()
         a._execute_plan_route = True  # approved-plan execution pins the full route
-        state = {
+        state: AgentState = {
             "route": "full",
             "messages": [
                 HumanMessage(
@@ -1296,7 +1308,7 @@ class TestRouteAfterClassify:
         from langchain_core.messages import HumanMessage
 
         a = self._agent()
-        state = {"route": "full", "messages": [
+        state: AgentState = {"route": "full", "messages": [
             HumanMessage(
                 content="Review of api.py and release.py completed. Incorporate both findings.",
                 additional_kwargs={"mnemoai_background_report": "completed-agent"},
@@ -1308,7 +1320,7 @@ class TestRouteAfterClassify:
         from langchain_core.messages import HumanMessage
 
         a = self._agent()
-        state = {"route": "full", "messages": [
+        state: AgentState = {"route": "full", "messages": [
             HumanMessage(content="Report", additional_kwargs={"mnemoai_background_report": "completed-agent"}),
             HumanMessage(content="Investigate the independent issues in api.py and release.py."),
         ]}
@@ -1320,8 +1332,8 @@ class TestGraphShape:
     agent-vs-orchestrator branch when orchestration is on."""
 
     def test_decompose_node_present_when_orchestration_enabled(self):
-        a = LangGraphAgent.__new__(LangGraphAgent)
-        a.router = object()  # any truthy router
+        a = _TestAgent.__new__(_TestAgent)
+        a.router = cast(QueryRouter, object())  # any truthy router
         a.orchestrator_enabled = True
         graph = a._build_graph()
         nodes = set(graph.get_graph().nodes)
@@ -1329,8 +1341,8 @@ class TestGraphShape:
         assert "orchestrator" in nodes and "agent" in nodes
 
     def test_no_decompose_node_without_orchestration(self):
-        a = LangGraphAgent.__new__(LangGraphAgent)
-        a.router = object()
+        a = _TestAgent.__new__(_TestAgent)
+        a.router = cast(QueryRouter, object())
         a.orchestrator_enabled = False
         graph = a._build_graph()
         nodes = set(graph.get_graph().nodes)

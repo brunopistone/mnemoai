@@ -98,7 +98,8 @@ class TestToolCall:
         already use, so the two kinds of tool block can't drift apart again."""
         generic = render_tool_call("web_search", {"query": "x"})
         file_op = render_tool_call(
-            "file_edit", {"file_path": "/tmp/a.py", "old_string": "a", "new_string": "b"}
+            "file_edit",
+            {"file_path": "/tmp/a.py", "old_string": "a", "new_string": "b"},
         )
         accent = file_op.split("Update")[0]
         assert accent and accent in generic.split("web_search")[0]
@@ -134,9 +135,7 @@ class TestStepList:
 
     def test_a_parallel_wave_marks_several_steps_running(self):
         out = render_step_list(self._STEPS, running={0, 1}, done=set())
-        green_rows = [
-            ln for ln in out.split("\n")[1:] if "\033[32m[ ]" in ln
-        ]
+        green_rows = [ln for ln in out.split("\n")[1:] if "\033[32m[ ]" in ln]
         assert len(green_rows) == 2
 
     def test_long_descriptions_are_truncated(self):
@@ -147,10 +146,10 @@ class TestStepList:
     def test_long_plan_is_windowed_and_says_what_it_elided(self):
         steps = [f"step {i}" for i in range(20)]
         out = render_step_list(steps, running={12}, done=set(range(12)))
-        assert "step 12" in out              # the running step is always shown
-        assert "earlier step" in out         # elided head is counted
-        assert "more step" in out            # elided tail too
-        assert len(out.split("\n")) <= 11    # header + 8 rows + 2 elision markers
+        assert "step 12" in out  # the running step is always shown
+        assert "earlier step" in out  # elided head is counted
+        assert "more step" in out  # elided tail too
+        assert len(out.split("\n")) <= 11  # header + 8 rows + 2 elision markers
 
     def test_out_of_range_indices_are_ignored(self):
         out = render_step_list(self._STEPS, running={99}, done={-1})
@@ -211,9 +210,7 @@ class TestStepStatus:
         s.set_running([0, 1])
         s.mark_done(0)
         s.set_running([0, 1])  # a later wave update must not un-tick it
-        assert "[✓]" in next(
-            r for r in s.render().split("\n") if self._STEPS[0] in r
-        )
+        assert "[✓]" in next(r for r in s.render().split("\n") if self._STEPS[0] in r)
 
     def test_stop_hands_the_region_back(self):
         s = StepStatus()
@@ -297,66 +294,92 @@ class TestFileOpRendering:
     a red/green diff or numbered content) instead of a flattened ↳ arg line."""
 
     def test_file_edit_shows_update_header_and_diff(self):
-        out = render_tool_call("file_edit", {
-            "file_path": "/tmp/x/requirements.txt",
-            "old_string": "pkg>=1.0",
-            "new_string": "pkg==1.2\nother==2.0",
-        })
+        out = render_tool_call(
+            "file_edit",
+            {
+                "file_path": "/tmp/x/requirements.txt",
+                "old_string": "pkg>=1.0",
+                "new_string": "pkg==1.2\nother==2.0",
+            },
+        )
         assert "Update" in out and "requirements.txt" in out
-        assert "- pkg>=1.0" in out           # removed line
-        assert "+ pkg==1.2" in out           # added lines
+        assert "- pkg>=1.0" in out  # removed line
+        assert "+ pkg==1.2" in out  # added lines
         assert "+ other==2.0" in out
         # NOT flattened onto an ↳ old_string=… line
         assert "old_string=" not in out
 
     def test_file_edit_delete_and_insert_summaries(self):
-        deleted = render_tool_call("file_edit", {
-            "file_path": "a.txt", "old_string": "x", "new_string": ""})
+        deleted = render_tool_call(
+            "file_edit", {"file_path": "a.txt", "old_string": "x", "new_string": ""}
+        )
         assert "deleted text" in deleted
-        inserted = render_tool_call("file_edit", {
-            "file_path": "a.txt", "old_string": "", "new_string": "x"})
+        inserted = render_tool_call(
+            "file_edit", {"file_path": "a.txt", "old_string": "", "new_string": "x"}
+        )
         assert "inserted text" in inserted
 
     def test_fs_write_create_numbers_lines(self):
-        out = render_tool_call("fs_write", {
-            "path": "Desktop/note.md", "command": "create",
-            "file_text": "# Title\n\nbody\n",
-        })
+        out = render_tool_call(
+            "fs_write",
+            {
+                "path": "Desktop/note.md",
+                "command": "create",
+                "file_text": "# Title\n\nbody\n",
+            },
+        )
         assert "Create file" in out and "Desktop/note.md" in out
         # numbered content lines (trailing newline trimmed -> 3 lines). The line
         # number and text are separated by an ANSI reset, so check them loosely.
         import re
+
         plain = re.sub(r"\x1b\[[0-9;]*m", "", out)
         assert "1 # Title" in plain
         assert "3 body" in plain
         assert "file_text=" not in out
 
     def test_fs_write_str_replace_is_a_diff(self):
-        out = render_tool_call("fs_write", {
-            "path": "c.yaml", "command": "str_replace",
-            "old_str": "a: 1", "new_str": "a: 2",
-        })
+        out = render_tool_call(
+            "fs_write",
+            {
+                "path": "c.yaml",
+                "command": "str_replace",
+                "old_str": "a: 1",
+                "new_str": "a: 2",
+            },
+        )
         assert "Update" in out and "c.yaml" in out
         assert "- a: 1" in out and "+ a: 2" in out
 
     def test_home_path_shortened(self):
         import os
+
         home = os.path.expanduser("~")
-        out = render_tool_call("file_edit", {
-            "file_path": f"{home}/proj/file.py", "old_string": "a", "new_string": "b"})
+        out = render_tool_call(
+            "file_edit",
+            {"file_path": f"{home}/proj/file.py", "old_string": "a", "new_string": "b"},
+        )
         assert "~/proj/file.py" in out
         assert home not in out.replace("~/proj/file.py", "")  # no full home path
 
     def test_conflicting_append_payload_is_not_shown_as_an_edit(self):
-        out = render_tool_call("fs_write", {
-            "path": "file", "command": "append", "file_text": "one", "new_str": "two",
-        })
+        out = render_tool_call(
+            "fs_write",
+            {
+                "path": "file",
+                "command": "append",
+                "file_text": "one",
+                "new_str": "two",
+            },
+        )
         assert "conflicting" in out
         assert "+ one" not in out and "+ two" not in out
 
     @pytest.mark.parametrize("key", ["new_str", "file_text"])
     def test_append_preview_uses_the_same_payload_as_the_server(self, key):
-        out = render_tool_call("fs_write", {"path": "file", "command": "append", key: ".claude/\n.codex/"})
+        out = render_tool_call(
+            "fs_write", {"path": "file", "command": "append", key: ".claude/\n.codex/"}
+        )
         assert "+ .claude/" in out and "+ .codex/" in out
 
 
@@ -405,8 +428,8 @@ class TestLineLevelDiff:
         new = f"first new\n{middle}\nlast new"
         out = self._diff(old, new)
         assert "unchanged line" in out
-        assert "pad 0" in out and "pad 19" in out   # kept ends
-        assert "pad 10" not in out                  # elided middle
+        assert "pad 0" in out and "pad 19" in out  # kept ends
+        assert "pad 10" not in out  # elided middle
 
     def test_leading_and_trailing_context_is_trimmed_to_the_change(self):
         # 20 unchanged lines BEFORE the only change: only the ones next to it
@@ -414,8 +437,8 @@ class TestLineLevelDiff:
         pad = "\n".join(f"pad {i}" for i in range(20))
         out = self._diff(f"{pad}\nold tail", f"{pad}\nnew tail")
         assert "- old tail" in out and "+ new tail" in out
-        assert "pad 19" in out      # adjacent to the change
-        assert "pad 0" not in out   # far from it
+        assert "pad 19" in out  # adjacent to the change
+        assert "pad 0" not in out  # far from it
 
     def test_whole_block_insert_and_delete_are_all_one_sign(self):
         inserted = self._diff("", "a\nb")
@@ -474,7 +497,10 @@ class TestExitPlanModeInConversation:
     def test_exit_plan_mode_rendered_as_plan_not_flattened(self):
         msg = _ai(
             tool_calls=[
-                {"name": "exit_plan_mode", "args": {"plan": "## P\n- step one\n- step two"}}
+                {
+                    "name": "exit_plan_mode",
+                    "args": {"plan": "## P\n- step one\n- step two"},
+                }
             ]
         )
         out = render_conversation([msg])
@@ -500,36 +526,53 @@ class TestReasoningStatus:
 
     def test_active_renders_appended_text(self):
         s = ReasoningStatus()
-        s.start(now=0.0)
-        s.append("first ")
-        s.append("second")
+        s.update("first ", "", started=0.0, seconds=0, prefix="")
+        s.update("second", "", started=0.0, seconds=0, prefix="")
         out = s.render(now=4.0)
         assert "first second" in out
         assert "4s" in out  # elapsed = now - started
 
     def test_stop_clears(self):
         s = ReasoningStatus()
-        s.start(now=0.0)
-        s.append("thinking")
+        s.update("thinking", "draft", started=None, seconds=1, prefix="● ")
         assert s.render(now=1.0) != ""
         s.stop()
         assert s.render(now=2.0) == ""
 
     def test_restart_resets_text_and_clock(self):
         s = ReasoningStatus()
-        s.start(now=0.0)
-        s.append("old")
-        s.start(now=10.0)  # new turn
-        s.append("new")
+        s.update("old", "draft", started=None, seconds=5, prefix="● ")
+        s.stop()
+        s.update("new", "", started=10.0, seconds=0, prefix="")
         out = s.render(now=12.0)
         assert "new" in out
         assert "old" not in out
+        assert "draft" not in out
         assert "2s" in out
+
+    def test_thought_stays_above_every_line_of_formatted_answer(self):
+        s = ReasoningStatus()
+        s.update("checked the result", "", started=0.0, seconds=0, prefix="● ")
+        s.update("", "### **Comparison**\n", started=None, seconds=2, prefix="● ")
+        for i in range(20):
+            s.update(
+                "", f"* **row {i}** {'x' * 90}\n", started=None, seconds=2, prefix="● "
+            )
+            live = s.render(now=60.0)
+            assert live.count("●") == 1
+            assert (
+                live.index("Thought for 2s")
+                < live.index("checked the result")
+                < live.index("●")
+            )
+            assert "Responding" not in live and "###" not in live and "**" not in live
+            assert "Comparison" in live and "• " in live
+            assert all(f"row {j}\x1b" in live for j in range(i + 1))
 
 
 # Duck-typed message stubs: render_conversation reads by class NAME + attributes
 # (no langchain import), so a per-role dynamic type with the right attrs suffices.
-def _msg(cls, content="", tool_calls=None, reasoning=None):
+def _msg(cls, content: str | list = "", tool_calls=None, reasoning=None):
     m = type(cls, (), {})()
     m.content = content
     m.tool_calls = tool_calls or []
@@ -541,8 +584,10 @@ def _human(text):
     return _msg("HumanMessage", content=text)
 
 
-def _ai(content="", tool_calls=None, reasoning=None):
-    return _msg("AIMessage", content=content, tool_calls=tool_calls, reasoning=reasoning)
+def _ai(content: str | list = "", tool_calls=None, reasoning=None):
+    return _msg(
+        "AIMessage", content=content, tool_calls=tool_calls, reasoning=reasoning
+    )
 
 
 def _tool(content):
@@ -568,9 +613,9 @@ class TestRenderConversation:
         md = "This is **important**\n\n```python\ndef f():\n    return 1\n```"
         out = render_conversation([_ai(md)])
         assert "**important**" not in out  # bold markers consumed
-        assert "```" not in out            # fence consumed by the parser
-        assert "important" in out          # the text survives
-        assert "\033[" in out              # ANSI styling was applied
+        assert "```" not in out  # fence consumed by the parser
+        assert "important" in out  # the text survives
+        assert "\033[" in out  # ANSI styling was applied
 
     def test_tool_calls_rendered(self):
         msg = _ai(tool_calls=[{"name": "web_search", "args": {"query": "x"}}])
@@ -603,7 +648,7 @@ class TestReplayShowsOnlyWhatTheUserTyped:
     """
 
     EPISODIC = (
-        '[Episodic Memory - Similar Past Tasks]\n'
+        "[Episodic Memory - Similar Past Tasks]\n"
         '1. "please continue" \u2192 execute_bash, fs_read (similarity: 0.72)\n\n'
         "Remember the word RED."
     )
@@ -697,14 +742,14 @@ class TestRenderAgentDetail:
     def test_renders_header_tools_and_answer(self):
         out = render_agent_detail(self._run())
         assert "explore" in out and "spawn" in out
-        assert "Find Ray script" in out          # description
-        assert "grep_search" in out              # tool call block
-        assert "pattern=fully_shard" in out      # tool arg
-        assert "3 matches" in out                # result line
+        assert "Find Ray script" in out  # description
+        assert "grep_search" in out  # tool call block
+        assert "pattern=fully_shard" in out  # tool arg
+        assert "3 matches" in out  # result line
         assert "glob_search" in out and "error executing tool" in out  # error line
-        assert "Found it" in out                 # final answer text
-        assert "**train.py**" not in out         # markdown consumed, not raw
-        assert "\033[" in out                    # ANSI styling applied
+        assert "Found it" in out  # final answer text
+        assert "**train.py**" not in out  # markdown consumed, not raw
+        assert "\033[" in out  # ANSI styling applied
 
     def test_running_run_shows_running_marker(self):
         from mnemoai.client.agent.agent_activity import AgentActivityStore

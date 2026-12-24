@@ -6,6 +6,7 @@ top level) and that the rich prompt blocks survive as valid YAML.
 """
 
 import textwrap
+from unittest.mock import Mock
 
 import pytest
 
@@ -475,24 +476,29 @@ def test_tunable_params_excludes_connection_keys():
     # tunable_params == supported_keys minus connection/auth (HOST/PORT/REGION/…).
     from mnemoai.models.provider_params import supported_keys, tunable_params
 
+    def known_params(section, provider):
+        params = tunable_params(section, provider)
+        assert params is not None
+        return params
+
     # ollama chat: keeps the inference knobs, drops HOST/PORT.
-    t = tunable_params("MODEL_ID", "ollama")
+    t = known_params("MODEL_ID", "ollama")
     assert "TEMPERATURE" in t and "FREQUENCY_PENALTY" in t and "STOP" in t
     assert "HOST" not in t and "PORT" not in t
     # bedrock chat: reasoning specials are tunable; REGION (connection) is not.
-    tb = tunable_params("MODEL_ID", "bedrock")
+    tb = known_params("MODEL_ID", "bedrock")
     assert {"REASONING", "REASONING_EFFORT", "THINKING_TOKENS"} <= tb
     assert "REGION" not in tb
     # Capability filtering: /params only offers params a provider supports.
     # Anthropic has no OpenAI-style penalties — they must NOT be offered/written.
-    ta = tunable_params("MODEL_ID", "anthropic")
+    ta = known_params("MODEL_ID", "anthropic")
     assert "FREQUENCY_PENALTY" not in ta and "PRESENCE_PENALTY" not in ta
     assert "REASONING_EFFORT" in ta  # but reasoning effort IS supported
     # litellm gains a first-class REASONING_EFFORT (LiteLLM translates per backend).
-    assert "REASONING_EFFORT" in tunable_params("MODEL_ID", "litellm")
+    assert "REASONING_EFFORT" in known_params("MODEL_ID", "litellm")
     # mantle: connection (REGION/API_PROTOCOL) excluded, specials kept —
     # including REASONING_EFFORT (translated per protocol by the factory).
-    tm = tunable_params("MODEL_ID", "mantle")
+    tm = known_params("MODEL_ID", "mantle")
     assert "REGION" not in tm and "API_PROTOCOL" not in tm
     assert {
         "TEMPERATURE", "MAX_TOKENS", "TOP_P", "STREAM", "REASONING_EFFORT",
@@ -505,18 +511,18 @@ def test_tunable_params_excludes_connection_keys():
     for prov in ("ollama", "bedrock", "openai", "sagemaker", "litellm", "mlx"):
         conn = _TABLES["MODEL_ID"][prov]["connection"]
         expected = supported_keys("MODEL_ID", prov) - conn - {"EXTRA_PARAMS"}
-        assert tunable_params("MODEL_ID", prov) == expected
+        assert known_params("MODEL_ID", prov) == expected
     # EXTRA_PARAMS is supported but never tunable via /params.
-    assert "EXTRA_PARAMS" not in tunable_params("MODEL_ID", "openai")
+    assert "EXTRA_PARAMS" not in known_params("MODEL_ID", "openai")
     # Embeddings expose runtime controls; connection keys stay excluded.
-    assert tunable_params("EMBED_MODEL_ID", "ollama") == {"DIMENSION", "NUM_BATCH"}
-    assert tunable_params("EMBED_MODEL_ID", "openai") == {"DIMENSION"}
-    assert "HOST" not in tunable_params("EMBED_MODEL_ID", "ollama")
-    assert "API_BASE" not in tunable_params("EMBED_MODEL_ID", "openai")
+    assert known_params("EMBED_MODEL_ID", "ollama") == {"DIMENSION", "NUM_BATCH"}
+    assert known_params("EMBED_MODEL_ID", "openai") == {"DIMENSION"}
+    assert "HOST" not in known_params("EMBED_MODEL_ID", "ollama")
+    assert "API_BASE" not in known_params("EMBED_MODEL_ID", "openai")
     # mlx embeddings add KEEP_ALIVE (model residency) to the DIMENSION override.
-    assert tunable_params("EMBED_MODEL_ID", "mlx") == {"DIMENSION", "KEEP_ALIVE"}
+    assert known_params("EMBED_MODEL_ID", "mlx") == {"DIMENSION", "KEEP_ALIVE"}
     # mlx chat: MIN_P is tunable here (its first consumer) and HOST/PORT are not.
-    tx = tunable_params("MODEL_ID", "mlx")
+    tx = known_params("MODEL_ID", "mlx")
     assert {"MIN_P", "TOP_K", "REPETITION_PENALTY", "KEEP_ALIVE"} <= tx
     assert "HOST" not in tx and "PORT" not in tx and "API_BASE" not in tx
     # Unknown provider -> None.
@@ -571,7 +577,9 @@ def test_num_batch_is_only_offered_for_ollama():
 
     for section in ("MODEL_ID", "VISION_MODEL_ID", "EMBED_MODEL_ID"):
         for provider in providers(section):
-            assert ("NUM_BATCH" in tunable_params(section, provider)) == (provider == "ollama")
+            params = tunable_params(section, provider)
+            assert params is not None
+            assert ("NUM_BATCH" in params) == (provider == "ollama")
     text = "MODEL_ID:\n  TYPE: bedrock\n  NAME: model\n  NUM_BATCH: 512\n"
     assert "NUM_BATCH" not in _prune_unsupported_params(text, "MODEL_ID", "bedrock")
 
@@ -2034,6 +2042,7 @@ class TestModelOverrideReportsWhatItWrote:
 
     def test_the_chat_model_row_names_its_own_section(self, monkeypatch, tmp_path):
         written, dest = self._run(monkeypatch, tmp_path, "1")
+        assert written is not None
         assert written.section == "MODEL_ID"
         assert written.enabled_feature is False
         # The old contract survives: a truthy result naming the file it wrote.
@@ -2057,6 +2066,7 @@ class TestModelOverrideReportsWhatItWrote:
             "  TYPE: ollama\n", "  TYPE: ollama\n  TEMPERATURE: 0.3\n", 1
         ))
         written, dest = self._run(monkeypatch, tmp_path, "1")
+        assert written is not None
         assert written.parameters_reset is True
         assert "TEMPERATURE" not in yaml.safe_load(dest.read_text())["MODEL_ID"]
 
@@ -2082,6 +2092,7 @@ class TestModelOverrideReportsWhatItWrote:
             lambda text, section, is_llm, **kwargs: C._clear_area_override(text, section),
         )
         written, _ = self._run(monkeypatch, tmp_path, "5")
+        assert written is not None
         assert written.follows_chat is True
         assert written.model_name == "llama3.1:8b"
         assert written.model_type == "ollama"
@@ -2098,6 +2109,7 @@ class TestModelOverrideReportsWhatItWrote:
             lambda text, *args, **kwargs: C._copy_chat_to_vision(text),
         )
         written, dest = self._run(monkeypatch, tmp_path, "2")
+        assert written is not None
         assert written.model_name == "llama3.1:8b"
         assert written.parameters_reset is False
         assert yaml.safe_load(dest.read_text())["VISION_MODEL_ID"]["TEMPERATURE"] == 0.3
@@ -2116,6 +2128,7 @@ class TestModelOverrideReportsWhatItWrote:
     def test_an_area_row_names_the_area(self, monkeypatch, tmp_path):
         # Orchestration is already on, so nothing but the area block changed.
         written, _ = self._run(monkeypatch, tmp_path, "5")
+        assert written is not None
         assert written.section == "ORCHESTRATOR"
         assert written.enabled_feature is False
 
@@ -2123,6 +2136,7 @@ class TestModelOverrideReportsWhatItWrote:
         # Routing is off, so this edit also flips ENABLE_ROUTING — a change the
         # running process can't absorb, and the caller can't see any other way.
         written, dest = self._run(monkeypatch, tmp_path, "4")
+        assert written is not None
         assert written.section == "ROUTER"
         assert written.enabled_feature is True
         assert yaml.safe_load(dest.read_text())["ENABLE_ROUTING"] is True
@@ -2193,13 +2207,14 @@ class TestChoiceDialogTracksTheArrowKeys:
         radio = RadioList(
             values=[("a", "a"), ("b", "b"), ("c", "c")], select_on_focus=True
         )
+        assert radio.control.key_bindings is not None
         down = next(
             b.handler for b in radio.control.key_bindings.bindings
             if b.keys == (Keys.Down,)
         )
-        down(None)
+        down(Mock())
         assert radio.current_value == "b"
-        down(None)
+        down(Mock())
         assert radio.current_value == "c"
 
     def test_multi_select_keeps_space_to_toggle(self, monkeypatch):
@@ -2226,6 +2241,7 @@ def test_params_edit_the_config_selected_by_environment(tmp_path, monkeypatch):
         lambda text, section: text.replace("TEMPERATURE: 0.1", "TEMPERATURE: 0.2"),
     )
     written = configurator.run_params_override()
+    assert written is not None
     assert written.path == selected and written.section == "MODEL_ID"
     assert "TEMPERATURE: 0.2" in selected.read_text()
     assert not default.exists()

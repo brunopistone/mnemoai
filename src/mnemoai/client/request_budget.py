@@ -29,8 +29,11 @@ class RequestBudget:
         window = int(config.get("MAX_CONVERSATION_TOKENS", 8192))
         llm = config.get("LLM", {}) or {}
         requested = (config.get("MODEL_ID", {}) or {}).get("MAX_TOKENS")
+        configured = llm.get("OUTPUT_RESERVE_TOKENS", requested)
         try:
-            reserve = int(llm.get("OUTPUT_RESERVE_TOKENS", requested))
+            reserve = (
+                int(configured) if configured is not None else min(1024, window // 8)
+            )
         except (TypeError, ValueError, OverflowError):
             reserve = min(1024, window // 8)
         selected = 0

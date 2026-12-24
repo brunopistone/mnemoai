@@ -15,6 +15,7 @@ from mnemoai.server.tools.web_search_controller import WebSearchController
 from mnemoai.server.tools.web_search_providers import tavily as T
 from mnemoai.utils import configurator as C
 from mnemoai.utils.web_search_config import api_key_for, provider_for
+from tests.assertions import require_value
 
 
 def run(coro):
@@ -471,7 +472,7 @@ def test_research_and_readonly_routes_include_tavily():
     from mnemoai.client.agent.subagents import _READONLY_TOOLS
 
     tools = set(T.TavilySearchProvider.web_tools)
-    assert tools <= set(ROUTE_TOOLS["research"])
+    assert tools <= set(require_value(ROUTE_TOOLS["research"]))
     assert tools <= PLAN_ALLOWED_TOOLS and tools <= set(_READONLY_TOOLS)
 
 

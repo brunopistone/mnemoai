@@ -15,10 +15,13 @@ from mnemoai.utils.path_utils import normalize_path
 
 _locks = WeakValueDictionary()
 _registry_lock = threading.Lock()
-_baseline = ContextVar("file_mutation_baseline", default=None)
+_FileVersion = tuple[int, int, int, int, int]
+_baseline: ContextVar[tuple[str, _FileVersion | None] | None] = ContextVar(
+    "file_mutation_baseline", default=None
+)
 
 
-def _version(path):
+def _version(path) -> _FileVersion | None:
     try:
         info = os.stat(path)
         return (
@@ -96,7 +99,7 @@ def write_bytes(path, data, *, checkpoint=True):
             raise OSError(
                 "File changed during this edit; read it again before retrying."
             )
-        if entry is not None:
+        if checkpoints is not None and entry is not None:
             # Preserve the inverse before publication so a checkpoint I/O
             # failure cannot turn a successful file edit into a reported error.
             checkpoints.record(entry)
@@ -105,7 +108,7 @@ def write_bytes(path, data, *, checkpoint=True):
                 raise OSError("File changed while checkpointing; read it again.")
             os.replace(temporary, target)
         except BaseException:
-            if entry is not None:
+            if checkpoints is not None and entry is not None:
                 checkpoints.discard(entry)
             raise
     finally:

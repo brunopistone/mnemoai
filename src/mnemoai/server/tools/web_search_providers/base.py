@@ -18,7 +18,7 @@ class WebSearchProvider(ABC):
         self.api_key = api_key
 
     @abstractmethod
-    def search(self, query: str, **kwargs) -> Awaitable[str]:
+    def search(self, query: str) -> Awaitable[str]:
         """Return an awaitable yielding JSON results or a structured error.
 
         Concrete adapters implement this with an async method. The abstract

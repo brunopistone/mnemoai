@@ -2,6 +2,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 from mnemoai.client.tool_catalog import ExternalToolCatalog
+from tests.assertions import require_value
 
 
 def test_optional_server_does_not_hold_local_turn_and_only_selected_schema_is_bound():
@@ -92,7 +93,7 @@ def test_slow_peer_does_not_delay_explicit_server_and_cached_names_never_authori
         )
         assert "clock" in catalog.discover("clock", server="clock")
         assert ready.enters == 1 and client.tools[-1].mcp_tool.name == "clock"
-        assert all(t.name != "obsolete_schema" for t in client.tools)
+        assert all(t.name != "obsolete_schema" for t in require_value(client.tools))
         assert not release.is_set()
     finally:
         release.set()
@@ -186,7 +187,9 @@ mcp.run()
             )
             if result:
                 return AIMessage(content=result.content), False
-            (lookup,) = [t for t in client.tools if t.name.endswith("__lookup")]
+            (lookup,) = [
+                t for t in require_value(client.tools) if t.name.endswith("__lookup")
+            ]
             calls.append(lookup.name)
             return (
                 AIMessage(
@@ -198,8 +201,11 @@ mcp.run()
 
         monkeypatch.setattr(client.agent, "_stream_once", stream)
         assert client.query("Hello") == "Hello"
+        assert client.agent is not None
+        assert client.agent._request_budget.last is not None
         assert client.agent._request_budget.last["tools"] == 0
         waiting = threading.Event()
+        assert client.mcp_client._startup is not None
         wait = client.mcp_client._startup.wait
 
         def handshake(*args):

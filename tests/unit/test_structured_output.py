@@ -5,6 +5,7 @@ from pathlib import Path
 
 import yaml
 from langchain_core.messages import AIMessage, HumanMessage
+from langchain_core.runnables import RunnableBinding
 from pydantic import BaseModel
 
 from mnemoai.client.work_review import parse_strategy
@@ -23,6 +24,8 @@ def test_native_schema_reaches_sdk_request_without_mutating_model_or_binding():
     }
     constrained = with_json_schema(bound, schema)
     schema["properties"]["value"]["enum"].append("changed later")
+    assert isinstance(constrained, RunnableBinding)
+    assert isinstance(constrained.bound, ChatOllamaWrapper)
     params = constrained.bound._chat_params(
         [HumanMessage("Return the verified value.")],
         **constrained.kwargs,

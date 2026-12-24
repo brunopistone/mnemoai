@@ -6,7 +6,9 @@ scrollback), while `/clear` must erase the scrollback as well. No real terminal
 is involved — the writer takes the stream, so a pipe and a CI log are covered too.
 """
 
+import os
 import shutil
+from io import StringIO
 
 import pytest
 
@@ -15,7 +17,7 @@ from mnemoai.client.ui import screen
 ESC = "\033"
 
 
-class _FakeTTY:
+class _FakeTTY(StringIO):
     """Stands in for stdout: records raw writes, claims to be a terminal."""
 
     def __init__(self, tty=True, fail=False):
@@ -27,6 +29,7 @@ class _FakeTTY:
         if self._fail:
             raise OSError("closed")
         self.text += text
+        return len(text)
 
     def flush(self):
         pass
@@ -55,7 +58,7 @@ def test_fresh_sequence_always_scrolls_at_least_one_row(rows):
 
 def test_terminal_rows_clamps_an_implausible_height(monkeypatch):
     monkeypatch.setattr(
-        shutil, "get_terminal_size", lambda *_: shutil.os.terminal_size((80, 99999))
+        shutil, "get_terminal_size", lambda *_: os.terminal_size((80, 99999))
     )
     assert screen.terminal_rows() == screen._MAX_ROWS
 

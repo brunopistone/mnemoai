@@ -25,6 +25,7 @@ from mnemoai.client import session_log as slog
 from mnemoai.client.client import LangGraphClient
 from mnemoai.client.ui.chat_interface import ChatInterface
 from mnemoai.utils import paths
+from tests.assertions import require_value
 
 
 @pytest.fixture
@@ -281,6 +282,7 @@ class TestWithdrawnTurnRecord:
         log.log_turn(_turn("q1", "a1"))
         log.log_rewind(1)
         # Append-only is the point: the withdrawal is a record, not a redaction.
+        assert log.path is not None
         assert "q1" in log.path.read_text(encoding="utf-8")
 
     def test_turn_summaries_skips_it_and_renumbers(self, home):
@@ -319,6 +321,7 @@ class TestWithdrawnTurnRecord:
         log.log_rewind(1)
         path = log.path
         assert log.discard_if_empty() is True
+        assert path is not None
         assert not path.exists()
 
     def test_a_rewind_without_a_transcript_is_not_recorded(self, home):
@@ -361,6 +364,7 @@ class TestWithdrawingInheritedHistory:
         assert _texts(data["all_messages"]) == ["q1", "a1"]
         assert data["exchanges"] == 1
         # The raw text is still on disk, though — an undo, not a redaction.
+        assert log.path is not None
         assert "q2" in log.path.read_text(encoding="utf-8")
 
     def test_the_withdrawal_survives_a_resume(self, home):
@@ -372,7 +376,10 @@ class TestWithdrawingInheritedHistory:
         restored = slog.read_session(log.path)["messages"]
         again = slog.SessionLog(cwd="/proj/a")
         again.seed_history(
-            [HumanMessage(content=slog._message_text(restored[0])), AIMessage(content="a1")],
+            [
+                HumanMessage(content=slog._message_text(restored[0])),
+                AIMessage(content="a1"),
+            ],
             source=str(log.path),
             kept=None,
         )
@@ -396,6 +403,7 @@ class TestWithdrawingInheritedHistory:
         # "mine" was withdrawn by number, "inherited" by the rebase — the second
         # rewind must not have re-withdrawn the first one's record on top.
         assert data["turns"] == 0
+        assert log.path is not None
         raw = log.path.read_text(encoding="utf-8")
         assert raw.count('"t": "rewind"') == 2
 
@@ -406,6 +414,7 @@ class TestWithdrawingInheritedHistory:
         agent = _StubAgent([*_turn("q1", "a1"), *_turn("q2", "a2")], session_log=log)
         _client(agent).rewind_turn()
         assert log.discard_if_empty() is False
+        assert log.path is not None
         assert log.path.exists()
 
     def test_a_branch_forks_the_rebased_state(self, home):
@@ -419,6 +428,7 @@ class TestWithdrawingInheritedHistory:
 
     def test_an_unencodable_window_records_nothing(self, home):
         log = self._resumed(home, _turn("q1", "a1"))
+        assert log.path is not None
         before = log.path.read_text(encoding="utf-8")
         assert log.log_rewind(kept=[object()]) is False
         assert log.path.read_text(encoding="utf-8") == before
@@ -438,6 +448,7 @@ class TestLastLiveTurn:
         log.log_turn(_turn("q1", "a1"))
         log.log_turn(_turn("q2", "a2"))
         target = slog.last_live_turn(log.path)
+        assert target is not None
         assert target["n"] == 2
         assert target["preview"] == "q2"
         assert target["compacted"] is False
@@ -448,7 +459,7 @@ class TestLastLiveTurn:
         log.log_turn(_turn("q2", "a2"))
         log.log_rewind(2)
         # Two rewinds in a row walk back two turns, not the same one twice.
-        assert slog.last_live_turn(log.path)["preview"] == "q1"
+        assert require_value(slog.last_live_turn(log.path))["preview"] == "q1"
 
     def test_nothing_left(self, home):
         log = slog.SessionLog(cwd="/proj/a")
@@ -460,7 +471,7 @@ class TestLastLiveTurn:
         log = slog.SessionLog(cwd="/proj/a")
         log.log_turn(_turn("q1", "a1"))
         log.log_compaction(summary="…", kept=_turn("q1", "a1"))
-        assert slog.last_live_turn(log.path)["compacted"] is True
+        assert require_value(slog.last_live_turn(log.path))["compacted"] is True
 
     def test_a_checkpoint_just_before_the_turn_blocks_it(self, home):
         # A mid-turn compaction is written before the turn record it belongs to,
@@ -469,7 +480,7 @@ class TestLastLiveTurn:
         log.log_turn(_turn("q1", "a1"))
         log.log_compaction(summary="…", kept=_turn("q1", "a1"))
         log.log_turn(_turn("q2", "a2"))
-        assert slog.last_live_turn(log.path)["compacted"] is True
+        assert require_value(slog.last_live_turn(log.path))["compacted"] is True
 
     def test_an_older_checkpoint_does_not_block(self, home):
         log = slog.SessionLog(cwd="/proj/a")
@@ -477,7 +488,7 @@ class TestLastLiveTurn:
         log.log_compaction(summary="…", kept=_turn("q1", "a1"))
         log.log_turn(_turn("q2", "a2"))
         log.log_turn(_turn("q3", "a3"))
-        assert slog.last_live_turn(log.path)["compacted"] is False
+        assert require_value(slog.last_live_turn(log.path))["compacted"] is False
 
     def test_a_seeded_checkpoint_does_not_block_the_first_turn(self, home):
         # seed_history re-states the checkpoint that was CARRIED IN, so the first
@@ -485,7 +496,7 @@ class TestLastLiveTurn:
         log = slog.SessionLog(cwd="/proj/a")
         log.seed_history(_turn("earlier", "a0"), source="x", summary="…", kept=[])
         log.log_turn(_turn("q1", "a1"))
-        assert slog.last_live_turn(log.path)["compacted"] is False
+        assert require_value(slog.last_live_turn(log.path))["compacted"] is False
 
 
 class TestCommandSurface:

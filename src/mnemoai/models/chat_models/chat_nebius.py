@@ -1,6 +1,9 @@
 """Nebius chat completions, including reasoning across tool-call turns."""
 
-from typing import Any
+from typing import Any, cast
+
+from langchain_core.messages import AIMessageChunk
+from langchain_core.messages.ai import UsageMetadata
 
 from mnemoai.models.chat_models.chat_openai_reasoning import (
     ChatOpenAIReasoning,
@@ -26,15 +29,25 @@ class ChatNebius(ChatOpenAIReasoning):
     def _stream(self, *args, **kwargs):
         previous = {}
         for chunk in super()._stream(*args, **kwargs):
-            if chunk.message.usage_metadata is not None:
-                chunk.message.usage_metadata = _usage_delta(chunk.message.usage_metadata, previous)
+            if (
+                isinstance(chunk.message, AIMessageChunk)
+                and chunk.message.usage_metadata is not None
+            ):
+                chunk.message.usage_metadata = cast(
+                    UsageMetadata, _usage_delta(chunk.message.usage_metadata, previous)
+                )
             yield chunk
 
     async def _astream(self, *args, **kwargs):
         previous = {}
         async for chunk in super()._astream(*args, **kwargs):
-            if chunk.message.usage_metadata is not None:
-                chunk.message.usage_metadata = _usage_delta(chunk.message.usage_metadata, previous)
+            if (
+                isinstance(chunk.message, AIMessageChunk)
+                and chunk.message.usage_metadata is not None
+            ):
+                chunk.message.usage_metadata = cast(
+                    UsageMetadata, _usage_delta(chunk.message.usage_metadata, previous)
+                )
             yield chunk
 
     def _get_request_payload(self, input_: Any, *, stop=None, **kwargs):

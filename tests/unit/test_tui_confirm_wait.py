@@ -16,10 +16,14 @@ the echo dispatch faked, so they're pure and fast.
 """
 
 import threading
+from asyncio import AbstractEventLoop
+from typing import cast
 
 import pytest
+from prompt_toolkit.application import Application
 
 from mnemoai.client.ui.tui import PinnedPromptReader
+from tests.assertions import require_value
 
 
 class _FakeLoop:
@@ -53,8 +57,8 @@ class _FakeApp:
 
 def _reader(monkeypatch, echo_raises=False):
     r = PinnedPromptReader.__new__(PinnedPromptReader)
-    r._app = _FakeApp()
-    r._loop = _FakeLoop()
+    r._app = cast(Application, _FakeApp())
+    r._loop = cast(AbstractEventLoop, _FakeLoop())
     r._confirm_prompt = None
     r._confirm_keys = None
     r._confirm_answer = None
@@ -102,6 +106,7 @@ class TestConfirmWaitCannotHang:
         r = _reader(monkeypatch)
 
         def answer_soon():
+            assert r._confirm_answer is not None
             r._confirm_answer("yes")
 
         threading.Timer(0.05, answer_soon).start()
@@ -114,7 +119,7 @@ class TestConfirmWaitCannotHang:
         def boom():
             raise RuntimeError("terminal write failed")
 
-        threading.Timer(0.05, lambda: r._confirm_answer("all")).start()
+        threading.Timer(0.05, lambda: require_value(r._confirm_answer)("all")).start()
         assert r._await_confirm("▶ Run?", "[y/n]", boom) == "all"
 
     def test_pending_state_is_torn_down(self, monkeypatch):
@@ -133,9 +138,11 @@ class TestEchoIsAwaited:
     def test_echo_runs_and_is_dispatched_as_a_task(self, monkeypatch):
         r = _reader(monkeypatch)
         wrote = []
-        threading.Timer(0.05, lambda: r._confirm_answer("yes")).start()
+        threading.Timer(0.05, lambda: require_value(r._confirm_answer)("yes")).start()
         r._await_confirm("▶ Run?", "[y/n]", lambda: wrote.append(1))
         assert wrote == [1]  # the scrollback echo still happened
+        assert r._loop is not None
+        assert isinstance(r._loop, _FakeLoop)
         assert r._loop.tasks  # via a real task (awaitable not dropped)
 
 
@@ -178,7 +185,7 @@ class TestNotice:
                 coro.close()
                 raise RuntimeError("Event loop is closed")
 
-        r._loop = _Closing()
+        r._loop = cast(AbstractEventLoop, _Closing())
         r._notice("x")  # must not raise
 
 

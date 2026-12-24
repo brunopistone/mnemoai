@@ -7,9 +7,12 @@ so a fresh conversation saves to a new file. These drive ``save_conversation`` /
 """
 
 import json
+from typing import cast
 
 import mnemoai.client.client as client_module
+from mnemoai.client.agent.agent import LangGraphAgent
 from mnemoai.client.client import LangGraphClient
+from mnemoai.client.managers.agent_conversation_manager import AgentConversationManager
 from mnemoai.utils import atomic_write
 
 
@@ -33,8 +36,8 @@ class _StubManager:
 def _client(tmp_path, summary_text=""):
     """A bare client with just the attributes save/load touch."""
     c = LangGraphClient.__new__(LangGraphClient)
-    c.agent = _StubAgent()
-    c.conversation_manager = _StubManager(summary_text)
+    c.agent = cast(LangGraphAgent, _StubAgent())
+    c.conversation_manager = cast(AgentConversationManager, _StubManager(summary_text))
     c.system_prompt = "sys"
     c.tools = []
     c.current_conversation_path = None
@@ -159,6 +162,7 @@ class TestTheActiveSummaryIsSavedAndRestored:
         client = _client(tmp_path)
         log = SessionLog(cwd=str(tmp_path))
         log.log_turn([HumanMessage("old question"), AIMessage("old answer")])
+        assert client.agent is not None
         client.agent.session_log = log
         target = tmp_path / "loaded.json"
         target.write_text(json.dumps({
@@ -195,6 +199,7 @@ class TestTheActiveSummaryIsSavedAndRestored:
         f.write_text(json.dumps({"messages": [], "summary": "Earlier: X."}))
         c = _client(tmp_path)
         assert c.load_conversation(str(f)) is True
+        assert isinstance(c.conversation_manager, _StubManager)
         assert c.conversation_manager.applied == "Earlier: X."
 
     def test_loading_a_file_without_a_summary_applies_nothing(self, tmp_path, monkeypatch):
@@ -206,6 +211,7 @@ class TestTheActiveSummaryIsSavedAndRestored:
         f.write_text(json.dumps({"messages": []}))
         c = _client(tmp_path)
         assert c.load_conversation(str(f)) is True
+        assert isinstance(c.conversation_manager, _StubManager)
         assert c.conversation_manager.applied == ""
 
     def test_a_bare_list_conversation_still_loads(self, tmp_path, monkeypatch):
@@ -218,6 +224,7 @@ class TestTheActiveSummaryIsSavedAndRestored:
         f.write_text(json.dumps([{"role": "user", "content": [{"text": "hi"}]}]))
         c = _client(tmp_path)
         assert c.load_conversation(str(f)) is True
+        assert isinstance(c.conversation_manager, _StubManager)
         assert c.conversation_manager.applied == ""
 
 

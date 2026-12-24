@@ -6,22 +6,30 @@ used to return "" — a silent turn. It must instead salvage the last tool resul
 or fall back to a message, never an empty string.
 """
 
+from unittest.mock import Mock
+
 import pytest
-from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
 from pydantic import BaseModel
 
 from mnemoai.client.agent.agent import LangGraphAgent
+from mnemoai.client.ui.turn_view import ReasoningStatus
+
+
+class _TestAgent(LangGraphAgent):
+    _marker_calls: int
+    reasoning_sink: ReasoningStatus | None
 
 
 def _agent():
-    a = LangGraphAgent.__new__(LangGraphAgent)
+    a = _TestAgent.__new__(_TestAgent)
     # _extract_visible is a plain method; bind nothing else needed for these.
     return a
 
 
 def test_last_tool_result_returns_most_recent():
     a = _agent()
-    msgs = [
+    msgs: list[BaseMessage] = [
         HumanMessage(content="run it"),
         ToolMessage(content="first result", tool_call_id="1", name="x"),
         ToolMessage(
@@ -36,14 +44,14 @@ def test_last_tool_result_returns_most_recent():
 
 def test_last_tool_result_empty_when_no_tool():
     a = _agent()
-    msgs = [HumanMessage(content="hi"), AIMessage(content="hello")]
+    msgs: list[BaseMessage] = [HumanMessage(content="hi"), AIMessage(content="hello")]
     assert a._last_tool_result(msgs) == ""
 
 
 def test_last_tool_result_truncates():
     a = _agent()
     big = "x" * 1000
-    msgs = [ToolMessage(content=big, tool_call_id="1", name="x")]
+    msgs: list[BaseMessage] = [ToolMessage(content=big, tool_call_id="1", name="x")]
     assert len(a._last_tool_result(msgs)) <= 500
 
 
@@ -79,10 +87,10 @@ def test_stream_error_reraises_no_blocking_fallback():
     a.styled_turn_view = False
     a.reasoning_sink = None
     a._stream_idle_timeout = 0
-    a._code_formatter = type("F", (), {"process_chunk": lambda s, c: None})()
+    a._code_formatter = Mock()
     a._stop_spinner = lambda: None
     a._start_spinner = lambda *x, **k: None
-    a._extract_content = lambda chunk: (getattr(chunk, "content", ""), None)
+    a._extract_content = lambda chunk: (getattr(chunk, "content", ""), "")
 
     # A non-transient ValueError isn't retried by the wrapper → it propagates.
     with pytest.raises(ValueError, match="mid-stream parse error"):
@@ -92,7 +100,7 @@ def test_stream_error_reraises_no_blocking_fallback():
 
 def test_last_visible_from_skips_empty_ai_turns():
     a = _agent()
-    msgs = [
+    msgs: list[BaseMessage] = [
         AIMessage(content="real answer"),
         ToolMessage(content="tool out", tool_call_id="1", name="x"),
         AIMessage(content=""),  # trailing empty turn
@@ -151,10 +159,10 @@ class _AgentStreamHarness:
         a.callbacks = []
         a.verbose = False
         a._empty_response_retries = retries
-        a._code_formatter = type("F", (), {"process_chunk": lambda s, c: None})()
+        a._code_formatter = Mock()
         a._stop_spinner = lambda: None
-        a._start_spinner = lambda: None
-        a._extract_content = lambda chunk: (getattr(chunk, "content", ""), None)
+        a._start_spinner = lambda label="Thinking": None
+        a._extract_content = lambda chunk: (getattr(chunk, "content", ""), "")
         return a
 
 
@@ -270,9 +278,9 @@ def test_answer_marker_printed_after_reasoning():
     # once, before the first answer chunk (not before the reasoning).
     a = _harness_counting_marker()
     a.verbose = True
-    a._extract_content = lambda ch: (
-        getattr(ch, "content", ""),
-        getattr(ch, "reasoning", ""),
+    a._extract_content = lambda chunk: (
+        getattr(chunk, "content", ""),
+        getattr(chunk, "reasoning", ""),
     )
 
     class _ReasoningChunk(_Chunk):
@@ -333,9 +341,9 @@ def test_spinner_kept_running_through_hidden_reasoning():
     streamed = {"text": ""}
     stops = []
     a._stop_spinner = lambda: stops.append(streamed["text"])
-    a._extract_content = lambda ch: (
-        getattr(ch, "content", ""),
-        getattr(ch, "reasoning", ""),
+    a._extract_content = lambda chunk: (
+        getattr(chunk, "content", ""),
+        getattr(chunk, "reasoning", ""),
     )
 
     class _RC(_Chunk):
@@ -371,16 +379,16 @@ def test_spinner_kept_running_through_buffered_reasoning_styled():
     a.verbose = True  # verbose, but styled → reasoning is buffered, not streamed
     a.styled_turn_view = True
     a.callbacks = ["cb"]
-    a._flush_reasoning_block = lambda parts, started: None
+    a._flush_reasoning_block = lambda parts, seconds: None
 
     # Track how many reasoning chunks had been consumed when the spinner stopped.
     seen = {"reasoning_chunks": 0, "answer": False}
     stop_state = []
     a._stop_spinner = lambda: stop_state.append(dict(seen))
 
-    def _extract(ch):
-        content = getattr(ch, "content", "")
-        reasoning = getattr(ch, "reasoning", "")
+    def _extract(chunk):
+        content = getattr(chunk, "content", "")
+        reasoning = getattr(chunk, "reasoning", "")
         if reasoning:
             seen["reasoning_chunks"] += 1
         if content:
@@ -419,19 +427,17 @@ def test_reasoning_sink_fed_live_then_stopped():
     import contextlib
     import io
 
-    from mnemoai.client.ui.turn_view import ReasoningStatus
 
     a = _AgentStreamHarness.make(retries=0)
     a.verbose = True
     a.styled_turn_view = True
     a.callbacks = ["cb"]
-    a.reasoning_sink = ReasoningStatus()
+    sink = ReasoningStatus()
+    a.reasoning_sink = sink
 
-    appended = []
-    a.reasoning_sink.append = lambda t: appended.append(t)
-    a._extract_content = lambda ch: (
-        getattr(ch, "content", ""),
-        getattr(ch, "reasoning", ""),
+    a._extract_content = lambda chunk: (
+        getattr(chunk, "content", ""),
+        getattr(chunk, "reasoning", ""),
     )
 
     class _RC(_Chunk):
@@ -442,27 +448,34 @@ def test_reasoning_sink_fed_live_then_stopped():
     class _Model:
         def stream(self, messages, config=None):
             yield _RC(reasoning="step 1 ")
+            assert "step 1" in sink.render(0)
             yield _RC(reasoning="step 2")
+            assert "step 1 step 2" in sink.render(0)
             yield _RC(content="answer")
+            live = sink.render(0)
+            assert live.index("step 1 step 2") < live.index("●") < live.index("answer")
 
     with contextlib.redirect_stdout(io.StringIO()):
         a._stream_response(["msg"], {}, model=_Model(), mark_answer=True)
 
     # Both reasoning chunks were fed live, and the sink ended stopped (cleared).
-    assert appended == ["step 1 ", "step 2"]
-    assert a.reasoning_sink.active is False
+    assert sink.render(0) == ""
 
 
-@pytest.mark.parametrize("block_content", [False, True], ids=["reasoning-field", "content-blocks"])
-def test_interleaved_reasoning_commits_before_the_complete_answer(capsys, block_content):
+@pytest.mark.parametrize(
+    "block_content", [False, True], ids=["reasoning-field", "content-blocks"]
+)
+def test_interleaved_reasoning_commits_before_the_complete_answer(
+    capsys, block_content
+):
     from langchain_core.messages import AIMessageChunk
 
     from mnemoai.client.agent.response_parsing import extract_content
-    from mnemoai.client.ui.turn_view import ReasoningStatus
 
     agent = _AgentStreamHarness.make(retries=0)
     agent.verbose = agent.styled_turn_view = True
-    agent.reasoning_sink = ReasoningStatus()
+    sink = ReasoningStatus()
+    agent.reasoning_sink = sink
     agent._extract_content = extract_content
 
     def delta(visible="", reasoning=""):
@@ -473,24 +486,66 @@ def test_interleaved_reasoning_commits_before_the_complete_answer(capsys, block_
             if reasoning:
                 blocks.append({"type": "thinking", "thinking": reasoning})
             return AIMessageChunk(content=blocks)
-        return AIMessageChunk(content=visible, additional_kwargs={"reasoning_content": reasoning})
+        return AIMessageChunk(
+            content=visible, additional_kwargs={"reasoning_content": reasoning}
+        )
 
     class Model:
         def stream(self, messages, config=None):
             yield delta("---\n")
             yield delta(reasoning="phase one. ")
+            live = sink.render(0)
+            assert live.index("phase one.") < live.index("●") < live.index("─")
             yield delta("first paragraph\n\n")
-            assert "first paragraph" in agent.reasoning_sink.render(0)
+            live = sink.render(0)
+            assert (
+                live.index("Thought for")
+                < live.index("phase one.")
+                < live.index("first paragraph")
+            )
             yield delta("last paragraph", "phase two. ")
             yield delta(reasoning="phase three.")
+            live = sink.render(0)
+            assert live.index("phase one. phase two. phase three.") < live.index("●")
+            assert (
+                live.index("●")
+                < live.index("first paragraph")
+                < live.index("last paragraph")
+            )
 
     response, _ = agent._stream_response([], {}, model=Model(), mark_answer=True)
-    assert agent._extract_visible(response.content) == "---\nfirst paragraph\n\nlast paragraph"
+    assert (
+        agent._extract_visible(response.content)
+        == "---\nfirst paragraph\n\nlast paragraph"
+    )
     output = capsys.readouterr().out
     assert output.count("Thought for") == output.count("●") == 1
     assert output.index("phase one. phase two. phase three.") < output.index("●")
     assert output.count("first paragraph") == output.count("last paragraph") == 1
-    assert agent.reasoning_sink.render(0) == ""
+    assert sink.render(0) == ""
+
+
+@pytest.mark.parametrize("interrupted", [KeyboardInterrupt, ValueError])
+def test_abandoned_preview_does_not_leak_into_next_answer(capsys, interrupted):
+
+    agent = _AgentStreamHarness.make(retries=0)
+    agent.verbose = agent.styled_turn_view = True
+    sink = ReasoningStatus()
+    agent.reasoning_sink = sink
+
+    class Broken:
+        def stream(self, messages, config=None):
+            yield _Chunk(content="abandoned")
+            assert "abandoned" in sink.render(0)
+            raise interrupted("interrupted")
+
+    with pytest.raises(interrupted):
+        agent._stream_once(Broken(), [], {}, mark_answer=True)
+    assert sink.render(0) == ""
+    agent._stream_once(_SeqModel(["replacement"]), [], {}, mark_answer=True)
+    output = capsys.readouterr().out
+    assert "abandoned" not in output
+    assert output.count("replacement") == output.count("●") == 1
 
 
 # --- Worker-loop (orchestrator) empty-turn salvage ---------------------------
@@ -504,8 +559,8 @@ def _salvage_agent():
     a = _agent()
     a._start_spinner = lambda label="Thinking": None
     a._stop_spinner = lambda: None
-    a._disable_reasoning = lambda: {}
-    a._restore_reasoning = lambda saved: None
+    a._disable_reasoning = lambda model=None: {}
+    a._restore_reasoning = lambda saved, model=None: None
     return a
 
 
@@ -529,16 +584,16 @@ def test_call_model_reasoning_retry_uses_a_twin_of_the_bound_model():
     # its own — so the old in-place disable of self.model never reached the object
     # being invoked and the retry re-ran with reasoning on.
     a = _agent()
-    a.system_prompt = None
+    a.system_prompt = ""
     a.callbacks = []
     a._start_spinner = lambda label="Thinking": None
     a._stop_spinner = lambda: None
-    a._sanitize_tool_pairs = lambda msgs: list(msgs)
-    a._extract_thinking = lambda r: "pondering"
-    a._extract_visible = lambda c: c if isinstance(c, str) else ""
-    a._was_truncated_by_tokens = lambda r: False
-    a._capture_input_tokens = lambda r, **kwargs: None
-    a._disable_reasoning = lambda: (_ for _ in ()).throw(
+    a._sanitize_tool_pairs = lambda messages: list(messages)
+    a._extract_thinking = lambda response: "pondering"
+    a._extract_visible = lambda content: content if isinstance(content, str) else ""
+    a._was_truncated_by_tokens = lambda response: False
+    a._capture_input_tokens = lambda response, **kwargs: None
+    a._disable_reasoning = lambda model=None: (_ for _ in ()).throw(
         AssertionError("must not mutate the shared model when a twin is available")
     )
     bound = _CopyableBoundModel(reasoning=True)
@@ -551,7 +606,7 @@ def test_call_model_reasoning_retry_uses_a_twin_of_the_bound_model():
         # First (reasoning-only) turn, then the retry answers.
         return AIMessage(content="ANSWER" if len(seen) > 1 else ""), True
 
-    a._stream_response = _stream
+    a._stream_response = Mock(side_effect=_stream)
     out = a._call_model({"messages": [HumanMessage("hi")]})
 
     assert out["messages"][0].content == "ANSWER"
@@ -564,7 +619,7 @@ def test_worker_salvage_retries_and_recovers_visible_answer():
     a = _salvage_agent()
     # The retry stream yields a real answer.
     a._stream_response = lambda *args, **kw: (AIMessage(content="RECOVERED"), False)
-    msgs = [HumanMessage(content="please do it")]
+    msgs: list[BaseMessage] = [HumanMessage(content="please do it")]
     out = a._salvage_empty_worker_turn(msgs, {}, object())
     assert out == "RECOVERED"
     # The recovered message is appended for saving.
@@ -577,7 +632,7 @@ def test_worker_salvage_retries_on_a_twin_of_the_model_it_calls():
     # on the scalar-attribute providers the retry re-ran with reasoning still on —
     # exactly the failure it exists to fix — and left the shared model corrupted.
     a = _salvage_agent()
-    a._disable_reasoning = lambda: (_ for _ in ()).throw(
+    a._disable_reasoning = lambda model=None: (_ for _ in ()).throw(
         AssertionError("must not mutate the shared model when a twin is available")
     )
     worker_model = _CopyableModel(reasoning=True)
@@ -587,7 +642,7 @@ def test_worker_salvage_retries_on_a_twin_of_the_model_it_calls():
         called["model"] = model
         return AIMessage(content="RECOVERED"), False
 
-    a._stream_response = _stream
+    a._stream_response = Mock(side_effect=_stream)
     assert a._salvage_empty_worker_turn([], {}, worker_model) == "RECOVERED"
     assert called["model"].reasoning is False
     assert called["model"] is not worker_model
@@ -598,7 +653,7 @@ def test_worker_quiet_salvage_retries_on_a_twin_too():
     # Same on the quiet path, which runs on a pool/daemon thread — where an
     # in-place mutation reaches into whatever the main turn is doing.
     a = _salvage_agent()
-    a._disable_reasoning = lambda: (_ for _ in ()).throw(
+    a._disable_reasoning = lambda model=None: (_ for _ in ()).throw(
         AssertionError("must not mutate a shared model from a worker thread")
     )
     worker_model = _CopyableModel(reasoning=True)
@@ -608,7 +663,7 @@ def test_worker_quiet_salvage_retries_on_a_twin_too():
         called["model"] = model
         return AIMessage(content="RECOVERED"), False
 
-    a._stream_response = _stream
+    a._stream_response = Mock(side_effect=_stream)
     assert a._salvage_empty_worker_quiet([], worker_model) == "RECOVERED"
     assert called["model"].reasoning is False
     assert worker_model.reasoning is True
@@ -618,9 +673,9 @@ def test_worker_salvage_falls_back_to_in_place_disable_when_untwinnable():
     # A model that can't be copied must still get reasoning disabled the old way.
     a = _salvage_agent()
     disabled = []
-    a._disable_reasoning = lambda: disabled.append(True) or {"reasoning": True}
+    a._disable_reasoning = lambda model=None: disabled.append(True) or {"reasoning": True}
     restored = []
-    a._restore_reasoning = lambda saved: restored.append(saved)
+    a._restore_reasoning = lambda saved, model=None: restored.append(saved)
     a._stream_response = lambda *args, **kw: (AIMessage(content="RECOVERED"), False)
     assert a._salvage_empty_worker_turn([], {}, object()) == "RECOVERED"
     assert disabled == [True]
@@ -633,7 +688,7 @@ def test_worker_salvage_falls_back_when_retry_still_empty():
 
     a = _salvage_agent()
     a._stream_response = lambda *args, **kw: (AIMessage(content=""), False)
-    msgs = [HumanMessage(content="please do it")]
+    msgs: list[BaseMessage] = [HumanMessage(content="please do it")]
     buf = io.StringIO()
     with contextlib.redirect_stdout(buf):
         out = a._salvage_empty_worker_turn(msgs, {}, object())
@@ -671,8 +726,8 @@ def _continue_agent(retries=3):
     a._start_spinner = lambda label="Thinking": None
     a._stop_spinner = lambda: None
     a._max_continue_retries = retries
-    a._capture_input_tokens = lambda r, **kwargs: None
-    a._extract_thinking = lambda r: None
+    a._capture_input_tokens = lambda response, **kwargs: None
+    a._extract_thinking = lambda response: None
     return a
 
 
@@ -714,8 +769,9 @@ def test_continue_loops_until_not_truncated():
         calls["n"] += 1
         return (r, False)
 
-    a._stream_response = _stream
+    a._stream_response = Mock(side_effect=_stream)
     out = a._continue_truncated_turn(["m"], _truncated("A"), "A", None, object(), {})
+    assert out is not None
     assert out["messages"][0].content == "ABCD"
     assert calls["n"] == 3
 

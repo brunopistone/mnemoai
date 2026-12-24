@@ -7,9 +7,14 @@ to a conversation file). Otherwise a saved/reloaded chat makes the model believe
 it's still in plan mode even after /plan is toggled off.
 """
 
+from typing import cast
+from unittest.mock import Mock
+
 from langchain_core.messages import AIMessage, HumanMessage
+from langgraph.graph.state import CompiledStateGraph
 
 from mnemoai.client.agent.agent import LangGraphAgent
+from tests.assertions import require_instance
 
 BANNER = (
     "<plan-mode-active>\n"
@@ -40,9 +45,9 @@ def _agent():
     a.system_prompt = ""
     a.recursion_limit = 50
     a._thinking = None
-    a.graph = _Graph()
+    a.graph = cast(CompiledStateGraph, _Graph())
     a._stop_spinner = lambda: None
-    a._extract_visible = lambda c: c if isinstance(c, str) else ""
+    a._extract_visible = Mock(side_effect=lambda c: c if isinstance(c, str) else "")
     return a
 
 
@@ -67,7 +72,10 @@ class TestInvokePersistsCleanTurn:
         a = _agent()
         a.invoke(BANNER + "analyze the repo")
         # The model received the banner this turn (plan mode still enforced).
-        assert any("plan-mode-active" in h for h in a.graph.seen_human)
+        assert any(
+            "plan-mode-active" in h
+            for h in require_instance(a.graph, _Graph).seen_human
+        )
         # But stored history holds only the clean user prompt.
         stored = [m.content for m in a._messages if isinstance(m, HumanMessage)]
         assert stored == ["analyze the repo"]

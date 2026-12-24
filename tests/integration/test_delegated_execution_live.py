@@ -5,6 +5,7 @@ import json
 import threading
 import time
 import uuid
+from unittest.mock import Mock
 
 import pytest
 
@@ -91,7 +92,6 @@ def test_live_last_background_agent_triggers_one_consolidated_answer(
     record_testsuite_property,
 ):
     """Real parent and worker models; controlled timing, actual UI delivery queue."""
-    from types import SimpleNamespace
 
     from mnemoai.client.agent import subagents
     from mnemoai.client.agent.agent import LangGraphAgent
@@ -104,7 +104,7 @@ def test_live_last_background_agent_triggers_one_consolidated_answer(
         "begin your reply with INTERIM and state what is missing. Once both "
         "arrive, begin with FINAL and give both reported numbers and their sum.",
         verbose=False,
-        router=SimpleNamespace(classify=lambda query, context: "full"),
+        router=Mock(spec=["classify"], classify=lambda query, context: "full"),
         orchestrator_enabled=True,
     )
     decomposed = []
@@ -143,7 +143,7 @@ def test_live_last_background_agent_triggers_one_consolidated_answer(
         dispatch=dispatch,
         background_pending=agent.has_undelivered_background,
     )
-    reader._app = SimpleNamespace(invalidate=lambda: None, exit=lambda: None)
+    reader._app = Mock(spec=["invalidate", "exit"])
     reader._buffer.text = "unsent live-test draft"
 
     async def no_terminal(func, *args, **kwargs):

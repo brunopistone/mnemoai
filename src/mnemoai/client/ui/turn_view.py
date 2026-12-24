@@ -8,6 +8,8 @@ import difflib
 import re
 import threading
 import time
+from functools import lru_cache
+from io import StringIO
 
 from mnemoai.utils.formatting.code_formatter import CodeFormatter
 from mnemoai.utils.review_protocol import feedback_summary, is_feedback
@@ -19,8 +21,8 @@ _CYAN = "\033[36m"
 _BOLD = "\033[1m"
 _RESET = "\033[0m"
 # Diff colors for file edits (added / removed lines), like a git diff.
-_ADD = "\033[32m"   # green
-_DEL = "\033[31m"   # red
+_ADD = "\033[32m"  # green
+_DEL = "\033[31m"  # red
 # Unchanged lines kept on each side of a change in a file-edit diff.
 _DIFF_CONTEXT = 3
 # A LIGHTER blue than the launch banner's indigo (63): these headers sit inline
@@ -40,7 +42,7 @@ _EPHEMERAL_RE = re.compile(r"<(plan-mode-active|steering)>.*?</\1>\s*", re.DOTAL
 _BG_REPORT_PREFIX = "Your background sub-agent"
 
 
-def user_prompt_text(text: str) -> str:
+def user_prompt_text(text: str | None) -> str:
     """The part of a stored user message the user actually typed ("" if none).
 
     Strips the injected context listed above. Shared by the replay renderer, the
@@ -101,53 +103,78 @@ def render_live_reasoning(reasoning: str, seconds: float) -> str:
 
 
 class ReasoningStatus:
-    """Transient reasoning or answer preview, written by the worker and read by the UI."""
+    """One live turn, with the reasoning above the growing answer on every redraw."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
-        self._parts: list = []
-        self._started: float = 0.0
-        self._answer_tail = ""
-        self._show_answer = False
-        self.active = False
+        # The UI redraws on a timer, even when the provider hasn't sent a token.
+        self._render_answer = lru_cache(maxsize=1)(CodeFormatter.render_to_string)
+        self.stop()
 
-    def start(self, now: float) -> None:
+    def update(
+        self,
+        reasoning: str,
+        answer: str,
+        *,
+        started: float | None,
+        seconds: float,
+        prefix: str,
+    ) -> None:
+        """Publish both deltas together, using the stream's reasoning clock."""
         with self._lock:
-            self._parts = []
-            self._started = now
-            self._show_answer = False
-            self.active = True
-
-    def append(self, text: str) -> None:
-        with self._lock:
-            self._parts.append(text)
-            self._show_answer = False
-
-    def preview_answer(self, text: str) -> None:
-        """Show the latest lines while the stream can still deliver reasoning."""
-        with self._lock:
-            tail = (self._answer_tail + text)[-1600:]
-            self._answer_tail = "\n".join(tail.split("\n")[-8:])
-            self._show_answer = True
-            self.active = True
+            if reasoning:
+                self._reasoning.write(reasoning)
+            if answer:
+                self._answer.write(answer)
+            self._started = started
+            self._seconds = seconds
+            self._prefix = prefix
 
     def stop(self) -> None:
         with self._lock:
-            self.active = False
-            self._answer_tail = ""
-            self._show_answer = False
-            self._parts.clear()
+            self._reasoning = StringIO()
+            self._answer = StringIO()
+            self._started = None
+            self._seconds = 0.0
+            self._prefix = ""
+            self._render_answer.cache_clear()
 
     def render(self, now: float) -> str:
         """The live block to show now, or "" when idle/empty."""
+        return "\n\n".join(filter(None, self.live_blocks(now)))
+
+    def live_blocks(self, now: float) -> tuple[str, str]:
+        """Reasoning and answer share one snapshot even if a delta contains both."""
+        return self._snapshot(now, finished=False)
+
+    def final_output(self, now: float) -> tuple[str, bool]:
+        """Return the scrollback text and whether the stream had a visible answer."""
+        thought, answer = self._snapshot(now, finished=True)
+        return "\n\n".join(filter(None, (thought, answer))), bool(answer)
+
+    def _snapshot(self, now: float, *, finished: bool) -> tuple[str, str]:
         with self._lock:
-            if not self.active:
-                return ""
-            if self._show_answer:
-                return f"{_GRAY}Responding…{_RESET}\n{self._answer_tail}"
-            text = "".join(self._parts)
-            elapsed = now - self._started
-        return render_live_reasoning(text, elapsed)
+            reasoning = self._reasoning.getvalue()
+            answer = self._answer.getvalue()
+            started, seconds, prefix = self._started, self._seconds, self._prefix
+        if started is not None:
+            seconds += now - started
+        renderer = (
+            render_reasoning_block
+            if finished or started is None
+            else render_live_reasoning
+        )
+        thought = renderer(reasoning, seconds)
+        if not answer.strip():
+            return thought, ""
+        if thought:
+            answer = answer.lstrip("\n")
+        # flush() terminates the final line and resets stdout's color. The pinned
+        # window supplies its own line boundary.
+        body = self._render_answer(answer, prefix=prefix)
+        if not finished:
+            body = body.removesuffix(_RESET).removesuffix("\n")
+        return thought, body
 
 
 def _wrap(text: str, width: int) -> list:
@@ -221,7 +248,7 @@ def _short_path(path: str) -> str:
     p = str(path or "")
     home = os.path.expanduser("~")
     if p.startswith(home):
-        p = "~" + p[len(home):]
+        p = "~" + p[len(home) :]
     return p
 
 
@@ -241,8 +268,10 @@ def _context_lines(lines: list, leading: bool, trailing: bool) -> list:
     dropped = len(gray) - head - tail
     return (
         gray[:head]
-        + [f"  {_GRAY}  … {dropped} unchanged line{'s' if dropped != 1 else ''}{_RESET}"]
-        + (gray[len(gray) - tail:] if tail else [])
+        + [
+            f"  {_GRAY}  … {dropped} unchanged line{'s' if dropped != 1 else ''}{_RESET}"
+        ]
+        + (gray[len(gray) - tail :] if tail else [])
     )
 
 
@@ -316,8 +345,11 @@ def render_fs_write(args: dict) -> str:
     command = str(args.get("command", "create"))
     try:
         payload = write_text(
-            command, args.get("file_text"), args.get("old_str", ""),
-            args.get("new_str"), args.get("insert_line", 0),
+            command,
+            args.get("file_text"),
+            args.get("old_str", ""),
+            args.get("new_str"),
+            args.get("insert_line", 0),
         )
     except ValueError as error:
         return f"{_HEADER}fs_write{_RESET}\n  {_GRAY}{error}{_RESET}"
@@ -415,13 +447,13 @@ def render_step_list(
     total = len(steps)
     body = max(20, width - 6)
 
-    header = (
-        f"{_HEADER}{_BOLD}Steps{_RESET} {_GRAY}{len(done)}/{total}{_RESET}"
-    )
+    header = f"{_HEADER}{_BOLD}Steps{_RESET} {_GRAY}{len(done)}/{total}{_RESET}"
     out = [header]
     start, end = _step_window(total, running, max_rows)
     if start:
-        out.append(f"  {_GRAY}… {start} earlier step{'s' if start != 1 else ''}{_RESET}")
+        out.append(
+            f"  {_GRAY}… {start} earlier step{'s' if start != 1 else ''}{_RESET}"
+        )
     for i in range(start, end):
         text = " ".join(steps[i].split())  # a newline would shred the block
         if len(text) > body:
@@ -513,8 +545,12 @@ def render_session_notice(text: str) -> str:
 
 
 def render_turn_end(
-    seconds: float, finished: float, stopped: bool = False, files: int = 0,
-    running_agents: int = 0, pending_reports: int = 0,
+    seconds: float,
+    finished: float,
+    stopped: bool = False,
+    files: int = 0,
+    running_agents: int = 0,
+    pending_reports: int = 0,
 ) -> str:
     """One dim line closing a turn: how long it took and when it ended.
 
@@ -544,9 +580,13 @@ def render_turn_end(
     if running_agents or pending_reports:
         pending = []
         if running_agents:
-            pending.append(f"{running_agents} agent{'s' if running_agents != 1 else ''} still running")
+            pending.append(
+                f"{running_agents} agent{'s' if running_agents != 1 else ''} still running"
+            )
         if pending_reports:
-            pending.append(f"{pending_reports} report{'s' if pending_reports != 1 else ''} awaiting delivery")
+            pending.append(
+                f"{pending_reports} report{'s' if pending_reports != 1 else ''} awaiting delivery"
+            )
         return (
             f"{_GRAY}· interim update in {duration}{changed} · "
             f"{' · '.join(pending)} · {clock}{_RESET}"
@@ -650,11 +690,17 @@ def render_agent_detail(run) -> str:
     for ev in getattr(run, "events", []) or []:
         kind = getattr(ev, "kind", "")
         if kind == "tool_call":
-            out.append(render_tool_call(getattr(ev, "name", "") or "tool", getattr(ev, "args", None) or {}))
+            out.append(
+                render_tool_call(
+                    getattr(ev, "name", "") or "tool", getattr(ev, "args", None) or {}
+                )
+            )
         elif kind == "tool_result":
             out.append(f"  {_GRAY}{_CONNECTOR} {getattr(ev, 'text', '')}{_RESET}")
         elif kind == "tool_error":
-            out.append(f"  {_DEL}✗ {getattr(ev, 'name', '')}: {getattr(ev, 'text', '')}{_RESET}")
+            out.append(
+                f"  {_DEL}✗ {getattr(ev, 'name', '')}: {getattr(ev, 'text', '')}{_RESET}"
+            )
         elif kind == "final":
             final_text = getattr(ev, "text", "") or ""
     if final_text:
@@ -668,7 +714,7 @@ def render_agent_detail(run) -> str:
 
 
 def render_conversation(messages: list) -> str:
-    """Replay loaded messages to a scrollback transcript: user prompts, 
+    """Replay loaded messages to a scrollback transcript: user prompts,
     ``Thought for…`` blocks, tool calls, and answers.
 
     Duck-types LangChain messages by attributes (no import) so this stays pure:
@@ -684,14 +730,16 @@ def render_conversation(messages: list) -> str:
     for msg in messages:
         names = {c.__name__ for c in type(msg).__mro__}
         cls = (
-            "HumanMessage" if "HumanMessage" in names
-            else "AIMessage" if "AIMessage" in names
-            else type(msg).__name__
+            "HumanMessage"
+            if "HumanMessage" in names
+            else "AIMessage" if "AIMessage" in names else type(msg).__name__
         )
         content = getattr(msg, "content", "")
         if cls == "HumanMessage":
             if is_feedback(content):
-                out.append(_bordered("Peer reviewer (automated)", feedback_summary(content)))
+                out.append(
+                    _bordered("Peer reviewer (automated)", feedback_summary(content))
+                )
                 continue
             # Show only what the user typed: a stored prompt still carries the
             # prepended episodic-memory block, which otherwise replayed as a wall

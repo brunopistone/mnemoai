@@ -10,7 +10,12 @@ The invariant most worth pinning is the last one: these are optional side models
 for calls the user never sees, so every failure mode must end in a working turn.
 """
 
+from types import SimpleNamespace
+from typing import cast
+from unittest.mock import Mock
+
 import pytest
+from langchain_core.language_models import BaseChatModel
 
 from mnemoai.client.client import LangGraphClient
 from mnemoai.models import area_models
@@ -256,7 +261,7 @@ class TestBuildingTheVariant:
 
     def test_the_variant_never_touches_this_controller(self, monkeypatch):
         ctrl = self._controller(monkeypatch, {"NAME": "big", "TYPE": "ollama"})
-        ctrl.model = "ORIGINAL"
+        monkeypatch.setattr(ctrl, "model", "ORIGINAL")
         self._capture(monkeypatch)
         ctrl.build_model_variant({"NAME": "small"})
         assert ctrl.model == "ORIGINAL"
@@ -281,7 +286,7 @@ class TestBuildingTheVariant:
         assert seen["verbose"] is False
 
     def test_non_reasoning_variant_reaches_the_ollama_request(self, monkeypatch):
-        from langchain_core.messages import HumanMessage
+        from langchain_core.messages import BaseMessage, HumanMessage
 
         ctrl = self._controller(
             monkeypatch,
@@ -293,7 +298,11 @@ class TestBuildingTheVariant:
         )
         main = ctrl.get_model()
         auxiliary = ctrl.build_non_reasoning_model()
-        messages = [HumanMessage("Return a short summary")]
+        messages: list[BaseMessage] = [HumanMessage("Return a short summary")]
+        from mnemoai.models.chat_models.chat_ollama_wrapper import ChatOllamaWrapper
+
+        assert isinstance(auxiliary, ChatOllamaWrapper)
+        assert isinstance(main, ChatOllamaWrapper)
         assert auxiliary._chat_params(messages)["think"] is False
         assert main._chat_params(messages)["think"] is True
 
@@ -316,7 +325,9 @@ class TestBuildingTheVariant:
     def test_callbacks_are_passed_through(self, monkeypatch):
         ctrl = self._controller(monkeypatch, {"NAME": "big", "TYPE": "ollama"})
         seen = self._capture(monkeypatch)
-        handler = object()
+        from langchain_core.callbacks import BaseCallbackHandler
+
+        handler = BaseCallbackHandler()
         ctrl.build_model_variant({"NAME": "small"}, callbacks=[handler])
         assert seen["callbacks"] == [handler]
 
@@ -347,73 +358,74 @@ class TestClientWiring:
         c = LangGraphClient.__new__(LangGraphClient)
         c._area_model_cache = {}
         c.agent = None
-        c.llm_controller = _Ctrl(fail=fail)
+        controller = _Ctrl(fail=fail)
+        monkeypatch.setattr(c, "llm_controller", controller, raising=False)
         monkeypatch.setattr(
             area_models.config,
             "get",
             lambda k, d=None: section if k == area_models.CONFIG_SECTION else d,
         )
-        return c
+        return c, controller
 
     def test_an_unconfigured_area_returns_none_and_builds_nothing(self, monkeypatch):
-        c = self._client(monkeypatch, {})
+        c, controller = self._client(monkeypatch, {})
         assert c._area_model("ROUTER") is None
-        assert c.llm_controller.asked == []
+        assert controller.asked == []
 
     def test_retired_reflector_area_never_builds_a_model(self, monkeypatch):
-        c = self._client(monkeypatch, {})
+        c, controller = self._client(monkeypatch, {})
         assert c._area_model("REFLECTOR") is None
-        assert c.llm_controller.asked == []
+        assert controller.asked == []
         c._area_model("REFLECTOR")
-        assert c.llm_controller.asked == []
+        assert controller.asked == []
 
     def test_failed_reflector_is_unavailable_not_the_chat_instance(self, monkeypatch):
-        c = self._client(monkeypatch, {"REFLECTOR": "side-model"}, fail=True)
-        c.model = "MAIN-INSTANCE"
+        c, controller = self._client(monkeypatch, {"REFLECTOR": "side-model"}, fail=True)
+        monkeypatch.setattr(c, "model", "MAIN-INSTANCE", raising=False)
         assert c._area_model("REFLECTOR") is None
         assert c._area_model("REFLECTOR") is None
-        assert c.llm_controller.asked == []
+        assert controller.asked == []
 
     def test_a_configured_area_gets_its_own_model(self, monkeypatch):
-        c = self._client(monkeypatch, {"ROUTER": "small"})
+        c, controller = self._client(monkeypatch, {"ROUTER": "small"})
         assert c._area_model("ROUTER") == "MODEL:small"
-        assert c.llm_controller.asked == [{"NAME": "small"}]
+        assert controller.asked == [{"NAME": "small"}]
 
     def test_the_model_is_built_once_per_area(self, monkeypatch):
-        c = self._client(monkeypatch, {"ROUTER": "small"})
+        c, controller = self._client(monkeypatch, {"ROUTER": "small"})
         for _ in range(3):
             c._area_model("ROUTER")
-        assert len(c.llm_controller.asked) == 1
+        assert len(controller.asked) == 1
 
     def test_a_failed_build_falls_back_to_the_main_model(self, monkeypatch):
-        c = self._client(monkeypatch, {"ROUTER": "small"}, fail=True)
+        c, _ = self._client(monkeypatch, {"ROUTER": "small"}, fail=True)
         assert c._area_model("ROUTER") is None
 
     def test_a_failed_build_is_not_retried_every_turn(self, monkeypatch):
-        c = self._client(monkeypatch, {"ROUTER": "small"}, fail=True)
+        c, controller = self._client(monkeypatch, {"ROUTER": "small"}, fail=True)
         c._area_model("ROUTER")
         c._area_model("ROUTER")
-        assert len(c.llm_controller.asked) == 1
+        assert len(controller.asked) == 1
 
     def test_areas_are_independent(self, monkeypatch):
-        c = self._client(monkeypatch, {"ROUTER": "small"})
+        c, _ = self._client(monkeypatch, {"ROUTER": "small"})
         assert c._area_model("ROUTER") == "MODEL:small"
         assert c._area_model("ORCHESTRATOR") is None
         assert c._area_model("SUMMARY") is None
 
     def test_usage_is_attributed_to_the_area_model(self, monkeypatch):
-        c = self._client(monkeypatch, {"ROUTER": "small"})
-        c.agent = type("A", (), {"usage_model_name": "big"})()
+        c, _ = self._client(monkeypatch, {"ROUTER": "small"})
+        c.agent = Mock(usage_model_name="big")
         assert c._area_usage_name("ROUTER") == "small"
 
     def test_usage_falls_back_to_the_main_name_without_an_override(self, monkeypatch):
-        c = self._client(monkeypatch, {})
-        c.agent = type("A", (), {"usage_model_name": "big"})()
+        c, _ = self._client(monkeypatch, {})
+        c.agent = Mock(usage_model_name="big")
         assert c._area_usage_name("ROUTER") == "big"
 
     def test_usage_falls_back_to_the_main_name_when_the_build_failed(self, monkeypatch):
-        c = self._client(monkeypatch, {"ROUTER": "small"}, fail=True)
-        c.agent = type("A", (), {"usage_model_name": "big"})()
+        c, _ = self._client(monkeypatch, {"ROUTER": "small"}, fail=True)
+        c.agent = Mock(usage_model_name="big")
         assert c._area_usage_name("ROUTER") == "big"
 
 
@@ -423,8 +435,9 @@ class TestTheSummaryArea:
     def _client(self, monkeypatch, section, think=False):
         c = LangGraphClient.__new__(LangGraphClient)
         c._area_model_cache = {}
-        c.model = "MAIN"
-        c.llm_controller = _Ctrl()
+        monkeypatch.setattr(c, "model", "MAIN", raising=False)
+        controller = _Ctrl()
+        monkeypatch.setattr(c, "llm_controller", controller, raising=False)
 
         # One lambda for both keys: `config` is a singleton, so client.py and
         # area_models read the SAME object — two patches would shadow each other.
@@ -437,28 +450,28 @@ class TestTheSummaryArea:
 
         monkeypatch.setattr(area_models.config, "get", _get)
         monkeypatch.setattr("mnemoai.client.client.config.get", _get)
-        return c
+        return c, controller
 
     def test_without_an_override_the_main_model_is_used_non_reasoning(
         self, monkeypatch
     ):
-        c = self._client(monkeypatch, {})
+        c, controller = self._client(monkeypatch, {})
         assert c._summary_model() == "MODEL:MAIN"
-        assert c.llm_controller.asked == [None]
+        assert controller.asked == [None]
 
     def test_the_override_reaches_the_summary_build(self, monkeypatch):
-        c = self._client(monkeypatch, {"SUMMARY": "small"})
+        c, controller = self._client(monkeypatch, {"SUMMARY": "small"})
         assert c._summary_model() == "MODEL:small"
-        assert c.llm_controller.asked == [{"NAME": "small"}]
+        assert controller.asked == [{"NAME": "small"}]
 
     def test_summarization_think_keeps_the_main_model_and_ignores_the_area(
         self, monkeypatch
     ):
         # The flag means "summarize with the full model, thinking and all", so an
         # area override would contradict it.
-        c = self._client(monkeypatch, {"SUMMARY": "small"}, think=True)
+        c, controller = self._client(monkeypatch, {"SUMMARY": "small"}, think=True)
         assert c._summary_model() == "MAIN"
-        assert c.llm_controller.asked == []
+        assert controller.asked == []
 
 
 class TestReloadRederivesThem:
@@ -467,22 +480,18 @@ class TestReloadRederivesThem:
     def _client(self, monkeypatch, section):
         c = LangGraphClient.__new__(LangGraphClient)
         c.verbose_mode = False
-        c.callback_handler = None
-        c.model = "OLD"
-        c.llm_controller = _Ctrl()
+        monkeypatch.setattr(c, "callback_handler", None, raising=False)
+        monkeypatch.setattr(c, "model", "OLD", raising=False)
+        monkeypatch.setattr(c, "llm_controller", _Ctrl(), raising=False)
         c._subagent_model_cache = {"x": "STALE"}
         c._area_model_cache = {}
-        c._summary_model_cached = "STALE"
-        c.agent = type(
-            "A",
-            (),
-            {
-                "rebind_model": lambda self, m: setattr(self, "model", m),
-                "router": type("R", (), {"model": "OLD", "usage_model_name": "old"})(),
-                "usage_model_name": "big",
-                "orchestrator_model": None,
-            },
-        )()
+        vars(c)["_summary_model_cached"] = "STALE"
+        agent = SimpleNamespace(
+            router=SimpleNamespace(model="OLD", usage_model_name="old"),
+            usage_model_name="big",
+            orchestrator_model=None,
+        )
+        agent.rebind_model = lambda model: setattr(agent, "model", model)
 
         def _get(key, default=None):
             return section if key == area_models.CONFIG_SECTION else default
@@ -494,30 +503,31 @@ class TestReloadRederivesThem:
             "mnemoai.client.client.LangChainLLMController",
             lambda verbose=False: _NewCtrl(),
         )
-        return c
+        monkeypatch.setattr(c, "agent", agent, raising=False)
+        return c, agent
 
     def test_the_area_models_are_rebuilt_off_the_new_config(self, monkeypatch):
-        c = self._client(monkeypatch, {"ROUTER": "small", "ORCHESTRATOR": "mid"})
+        c, agent = self._client(monkeypatch, {"ROUTER": "small", "ORCHESTRATOR": "mid"})
         assert c.reload_inference_params() is True
         # Rebuilt by the NEW controller, so a reloaded param actually lands.
-        assert c.agent.router.model == "NEW:small"
-        assert c.agent.orchestrator_model == "NEW:mid"
+        assert agent.router.model == "NEW:small"
+        assert agent.orchestrator_model == "NEW:mid"
 
     def test_a_stale_cache_cannot_survive_the_reload(self, monkeypatch):
-        c = self._client(monkeypatch, {"ROUTER": "small"})
+        c, agent = self._client(monkeypatch, {"ROUTER": "small"})
         c._area_model_cache["ROUTER"] = "STALE"
         c.reload_inference_params()
-        assert c.agent.router.model == "NEW:small"
+        assert agent.router.model == "NEW:small"
         assert c._subagent_model_cache == {}
         assert not hasattr(c, "_summary_model_cached")
 
     def test_removing_an_override_returns_the_area_to_the_main_model(self, monkeypatch):
-        c = self._client(monkeypatch, {})
+        c, agent = self._client(monkeypatch, {})
         c._area_model_cache["ROUTER"] = "STALE"
         c.reload_inference_params()
-        assert c.agent.router.model == "NEW-MAIN"
-        assert c.agent.orchestrator_model is None
-        assert c.agent.router.usage_model_name == "big"
+        assert agent.router.model == "NEW-MAIN"
+        assert agent.orchestrator_model is None
+        assert agent.router.usage_model_name == "big"
 
 
 class TestReloadingOnlyTheAreaModels:
@@ -532,25 +542,16 @@ class TestReloadingOnlyTheAreaModels:
 
     def _client(self, monkeypatch, section):
         c = LangGraphClient.__new__(LangGraphClient)
-        c.model = "MAIN"
-        c.llm_controller = _Ctrl()
+        monkeypatch.setattr(c, "model", "MAIN", raising=False)
+        monkeypatch.setattr(c, "llm_controller", _Ctrl(), raising=False)
         c._area_model_cache = {}
         c._subagent_model_cache = {"x": "BUILT"}
-        c.agent = type(
-            "A",
-            (),
-            {
-                # Both are failures, not stubs: MODEL_ID didn't change, so a rebuild
-                # would cost a new provider client for nothing and a rebind would
-                # swap the live conversation's model behind its back.
-                "rebind_model": lambda self, m: pytest.fail(
-                    "the chat model was rebound"
-                ),
-                "router": type("R", (), {"model": "OLD", "usage_model_name": "old"})(),
-                "usage_model_name": "big",
-                "orchestrator_model": None,
-            },
-        )()
+        agent = SimpleNamespace(
+            router=SimpleNamespace(model="OLD", usage_model_name="old"),
+            usage_model_name="big",
+            orchestrator_model=None,
+        )
+        agent.rebind_model = lambda model: pytest.fail("the chat model was rebound")
 
         def _get(key, default=None):
             return section if key == area_models.CONFIG_SECTION else default
@@ -562,33 +563,34 @@ class TestReloadingOnlyTheAreaModels:
             "mnemoai.client.client.LangChainLLMController",
             lambda verbose=False: pytest.fail("the chat model was rebuilt"),
         )
-        return c
+        monkeypatch.setattr(c, "agent", agent, raising=False)
+        return c, agent
 
     def test_the_area_is_re_pointed_from_the_reloaded_config(self, monkeypatch):
-        c = self._client(monkeypatch, {"ROUTER": "small"})
+        c, agent = self._client(monkeypatch, {"ROUTER": "small"})
         assert c.reload_area_models() is True
-        assert c.agent.router.model == "MODEL:small"
+        assert agent.router.model == "MODEL:small"
         # /usage has to follow, or the calls are attributed to the wrong model.
-        assert c.agent.router.usage_model_name == "small"
+        assert agent.router.usage_model_name == "small"
 
     def test_a_stale_cache_cannot_survive_the_reload(self, monkeypatch):
-        c = self._client(monkeypatch, {"ORCHESTRATOR": "mid"})
+        c, agent = self._client(monkeypatch, {"ORCHESTRATOR": "mid"})
         c._area_model_cache["ORCHESTRATOR"] = "STALE"
-        c._summary_model_cached = "STALE"
+        vars(c)["_summary_model_cached"] = "STALE"
         assert c.reload_area_models() is True
-        assert c.agent.orchestrator_model == "MODEL:mid"
+        assert agent.orchestrator_model == "MODEL:mid"
         # SUMMARY has no holder to re-point: dropping the cache IS the re-point.
         assert not hasattr(c, "_summary_model_cached")
 
     def test_removing_an_override_returns_the_area_to_the_chat_model(self, monkeypatch):
-        c = self._client(monkeypatch, {})
+        c, agent = self._client(monkeypatch, {})
         c._area_model_cache["ROUTER"] = "STALE"
         assert c.reload_area_models() is True
-        assert c.agent.router.model == "MAIN"
-        assert c.agent.router.usage_model_name == "big"
+        assert agent.router.model == "MAIN"
+        assert agent.router.usage_model_name == "big"
 
     def test_the_conversations_own_model_is_left_alone(self, monkeypatch):
-        c = self._client(monkeypatch, {"ROUTER": "small"})
+        c, _ = self._client(monkeypatch, {"ROUTER": "small"})
         c.reload_area_models()
         assert c.model == "MAIN"
         # Sub-agent overrides are built off MODEL_ID as well, so they stay valid —
@@ -598,7 +600,7 @@ class TestReloadingOnlyTheAreaModels:
     def test_a_failed_reload_reports_it_instead_of_half_applying(self, monkeypatch):
         # The caller falls back to the restart on False, so a config we couldn't
         # re-read must never look like one that was applied.
-        c = self._client(monkeypatch, {"ROUTER": "small"})
+        c, _ = self._client(monkeypatch, {"ROUTER": "small"})
 
         def _boom():
             raise RuntimeError("unreadable config")
@@ -607,7 +609,7 @@ class TestReloadingOnlyTheAreaModels:
         assert c.reload_area_models() is False
 
     def test_without_an_agent_there_is_nothing_to_re_point(self, monkeypatch):
-        c = self._client(monkeypatch, {"ROUTER": "small"})
+        c, _ = self._client(monkeypatch, {"ROUTER": "small"})
         c.agent = None
         assert c.reload_area_models() is False
 
@@ -686,7 +688,7 @@ class TestDecompositionUsesTheAreaModel:
         area = self._M("area")
         main = self._M("main")
         a = self._agent(area)
-        a.model = main
+        a.model = cast(BaseChatModel, main)
         out = a._decompose_task("q", "decompose", {"full"})
         assert [s["description"] for s in out] == ["area"]
         assert main.calls == 0
@@ -694,7 +696,7 @@ class TestDecompositionUsesTheAreaModel:
     def test_without_one_the_main_model_still_runs_it(self):
         main = self._M("main")
         a = self._agent(None)
-        a.model = main
+        a.model = cast(BaseChatModel, main)
         out = a._decompose_task("q", "decompose", {"full"})
         assert [s["description"] for s in out] == ["main"]
 
@@ -702,7 +704,7 @@ class TestDecompositionUsesTheAreaModel:
         area = self._M("area")
         main = self._M("main")
         a = self._agent(area)
-        a.model = main
+        a.model = cast(BaseChatModel, main)
         touched = []
         a._non_reasoning = lambda model=None: None  # force the fallback branch
         a._disable_reasoning = lambda model=None: touched.append(model) or {"x": 1}
