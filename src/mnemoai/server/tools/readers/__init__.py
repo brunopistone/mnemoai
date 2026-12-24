@@ -1,6 +1,16 @@
 """File readers, loaded independently when their format is requested."""
 
 from importlib import import_module
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .csv_reader import read_csv
+    from .directory_reader import read_directory
+    from .docx_reader import read_docx
+    from .json_reader import read_json
+    from .line_reader import read_lines
+    from .pdf_reader import read_pdf
+    from .search_reader import search_file
 
 _MODULES = {
     "read_csv": "csv_reader",

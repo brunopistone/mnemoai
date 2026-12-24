@@ -7,7 +7,7 @@ logging.getLogger("chromadb").setLevel(logging.WARNING)
 import os
 import threading
 import uuid
-from typing import Dict, List, Tuple
+from typing import TYPE_CHECKING, Dict, List, Sequence, Tuple
 
 import numpy as np
 
@@ -20,11 +20,16 @@ from mnemoai.utils.embedding_integrity import (
 from mnemoai.utils.logger import logger
 from mnemoai.utils.paths import profile_dir
 
+if TYPE_CHECKING:
+    from chromadb.api.types import Metadata
+
 
 class ChromaStore:
     """A ChromaDB wrapper that stores vectors and metadata with file persistence."""
 
-    def __init__(self, dim: int, session_id: str = None, rag_dir: str = None) -> None:
+    def __init__(
+        self, dim: int, session_id: str | None = None, rag_dir: str | None = None
+    ) -> None:
         """Initialize ChromaDB vector store.
 
         Args:
@@ -57,7 +62,8 @@ class ChromaStore:
             logger.debug(f"Loaded existing ChromaDB collection: {collection_name}")
         except:
             self.collection = self.client.create_collection(
-                name=collection_name, metadata={"dimension": dim},
+                name=collection_name,
+                metadata={"dimension": dim},
                 embedding_function=PRECOMPUTED_EMBEDDINGS,
             )
             logger.debug(f"Created new ChromaDB collection: {collection_name}")
@@ -85,7 +91,7 @@ class ChromaStore:
         except Exception as e:
             logger.warning(f"Failed to load metadatas: {e}")
 
-    def add(self, vectors: np.ndarray, metadatas: List[Dict]) -> None:
+    def add(self, vectors: np.ndarray, metadatas: Sequence["Metadata"]) -> None:
         """Add vectors and metadata to ChromaDB.
 
         Args:
@@ -101,7 +107,9 @@ class ChromaStore:
         ids = [f"doc_{start_idx + i}" for i in range(len(vectors))]
 
         # Add to ChromaDB
-        self.collection.add(embeddings=vectors.tolist(), metadatas=metadatas, ids=ids)
+        self.collection.add(
+            embeddings=vectors.tolist(), metadatas=list(metadatas), ids=ids
+        )
 
         # Update local metadata list
         self.metadatas.extend(metadatas)
@@ -134,18 +142,21 @@ class ChromaStore:
         # Similarity = 1 / (1 + distance)
         distances = results["distances"][0]
         scores = [1.0 / (1.0 + d) for d in distances]
-        metas = results["metadatas"][0]
+        if not results["metadatas"]:
+            return [], []
+        metas = [dict(meta) for meta in results["metadatas"][0]]
 
         return scores, metas
 
-    def clear(self, dim: int = None) -> None:
+    def clear(self, dim: int | None = None) -> None:
         """Clear all data from the store."""
         if dim is not None:
             self.dim = dim
         collection_name = self.collection.name
         self.client.delete_collection(collection_name)
         self.collection = self.client.create_collection(
-            name=collection_name, metadata={"dimension": self.dim},
+            name=collection_name,
+            metadata={"dimension": self.dim},
             embedding_function=PRECOMPUTED_EMBEDDINGS,
         )
         self.metadatas = []
@@ -153,7 +164,9 @@ class ChromaStore:
         mark_chroma_clean(self.collection)
         logger.debug(f"Cleared ChromaDB collection: {collection_name}")
 
-    def replace_document(self, doc_id: str, vectors: np.ndarray, metadatas: List[Dict]) -> None:
+    def replace_document(
+        self, doc_id: str, vectors: np.ndarray, metadatas: Sequence["Metadata"]
+    ) -> None:
         """Store replacement chunks before removing the prior document version."""
         require_clean_vectors(self)
         with self.lock:
@@ -161,8 +174,9 @@ class ChromaStore:
             prefix = uuid.uuid4().hex
             ids = [f"doc_{prefix}_{i}" for i in range(len(metadatas))]
             self.collection.add(
-                ids=ids, embeddings=np.asarray(vectors, dtype=np.float32).tolist(),
-                metadatas=metadatas,
+                ids=ids,
+                embeddings=np.asarray(vectors, dtype=np.float32).tolist(),
+                metadatas=list(metadatas),
             )
             if old_ids:
                 self.collection.delete(ids=old_ids)

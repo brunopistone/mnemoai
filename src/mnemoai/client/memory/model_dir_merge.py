@@ -28,7 +28,7 @@ import shutil
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Any, List, Optional
+from typing import TYPE_CHECKING, Any, List, Optional
 
 from mnemoai.client.memory.episode_tools import compact_tools
 from mnemoai.utils.atomic_write import atomic_write_json
@@ -37,8 +37,11 @@ from mnemoai.utils.console import print_notice
 from mnemoai.utils.logger import log_file_hint, logger
 from mnemoai.utils.paths import normalize_model_key, profile_dir
 
+if TYPE_CHECKING:
+    from chromadb.api.types import Metadata, PyEmbedding
+
 try:  # Implementation detail, used only to close handles — never required.
-    from chromadb.api.client import SharedSystemClient
+    from chromadb.api.shared_system_client import SharedSystemClient
 except Exception:  # pragma: no cover - a chroma layout we don't know
     SharedSystemClient = None
 
@@ -69,7 +72,7 @@ class Unfork:
         return bool(self.moved or self.episodes or self.strategies)
 
 
-def unfork_model_dirs(model_name: str, profile: str = None) -> List[Unfork]:
+def unfork_model_dirs(model_name: str, profile: str | None = None) -> List[Unfork]:
     """Fold every directory that normalizes to this model's key into it.
 
     Args:
@@ -249,8 +252,8 @@ def _merge_episodic(donor_path: Path, target_path: Path) -> Optional[int]:
 
     have = set(destination.get(include=[]).get("ids") or [])
     batch_ids: List[str] = []
-    batch_vectors: List[list] = []
-    batch_metadatas: List[dict] = []
+    batch_vectors: List["PyEmbedding"] = []
+    batch_metadatas: List["Metadata"] = []
     copied = 0
     for i, episode_id in enumerate(ids):
         metadata = metadatas[i] if i < len(metadatas) else None
@@ -288,7 +291,9 @@ def _merge_playbook(donor_path: Path, target_path: Path) -> Optional[int]:
     try:
         merged = merge_playbook_entries(donor, existing)
     except ValueError:
-        logger.warning("Conflicting playbook revisions in %s; donor preserved", donor_path)
+        logger.warning(
+            "Conflicting playbook revisions in %s; donor preserved", donor_path
+        )
         return None
     added = len(merged) - len(existing)
     if added <= 0:
@@ -363,7 +368,7 @@ def _compact_metadata(metadata: dict) -> dict:
     return carried
 
 
-def _as_list(vector) -> list:
+def _as_list(vector) -> list[float]:
     """A stored vector as a plain list (chroma hands back numpy)."""
     return vector.tolist() if hasattr(vector, "tolist") else list(vector)
 

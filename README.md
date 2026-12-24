@@ -4,7 +4,7 @@
 
 <h1 align="center">Mnemo AI</h1>
 
-[![PyPI](https://img.shields.io/pypi/v/mnemoai-assistant.svg)](https://pypi.org/project/mnemoai-assistant/)
+[![GitHub release](https://img.shields.io/github/v/release/brunopistone/mnemoai)](https://github.com/brunopistone/mnemoai/releases/latest)
 [![Python Version](https://img.shields.io/badge/python-3.11.5%2B-blue.svg)](https://www.python.org/downloads/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![Ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json)](https://github.com/astral-sh/ruff)
@@ -40,10 +40,10 @@ macOS/Linux: the installer selects the latest stable **GitHub release**, verifie
 its wheel checksum and installed version, and installs into an isolated Python
 environment. It reuses compatible CPython (3.11.5+) on PATH, or downloads managed
 Python 3.12 when none is available. Global Python packages stay separate.
-Re-run the same command to update, even if PyPI publication is still pending.
+Re-run the same command to update to the latest GitHub release.
 Follow its PATH hint if needed. Existing configuration and conversations stay in
-`~/.mnemoai`. Prefer managing Python yourself? `uv tool install mnemoai-assistant`,
-`pipx install mnemoai-assistant`, and `pip install mnemoai-assistant` still work.
+`~/.mnemoai`. To manage Python yourself, download the wheel from the
+GitHub release and install it with uv, pipx, or pip.
 
 On first run, if no config is found, an interactive configurator launches and walks you through picking a provider, model, and feature toggles — then writes `~/.mnemoai/config/config.yaml`.
 

@@ -15,6 +15,7 @@ from mnemoai.server.tools import read_state, shell_state
 from mnemoai.server.tools.file_edit import register_edit_tools
 from mnemoai.server.tools.file_search import _split_glob_pattern, register_search_tools
 from mnemoai.server.tools.fs_write import _resolve_path
+from tests.fixtures.tool_registry import ToolRegistry
 
 # grep_search shells out to ripgrep; skip its tests where rg isn't installed so
 # the unit tier stays environment-robust. CI installs rg (see tests.yml) so the
@@ -34,18 +35,6 @@ def _reset_read_state():
     shell_state.reset_cwd()
 
 
-class _CapturingMCP:
-    def __init__(self):
-        self.registered = {}
-
-    def tool(self):
-        def decorator(func):
-            self.registered[func.__name__] = func
-            return func
-
-        return decorator
-
-
 def run(result):
     """Resolve a tool result: await a coroutine, else pass the value through.
 
@@ -58,22 +47,22 @@ def run(result):
 
 @pytest.fixture
 def file_edit():
-    mcp = _CapturingMCP()
-    register_edit_tools(mcp)
+    mcp = ToolRegistry()
+    register_edit_tools(mcp.server)
     return mcp.registered["file_edit"]
 
 
 @pytest.fixture
 def glob_search():
-    mcp = _CapturingMCP()
-    register_search_tools(mcp)
+    mcp = ToolRegistry()
+    register_search_tools(mcp.server)
     return mcp.registered["glob_search"]
 
 
 @pytest.fixture
 def grep_search():
-    mcp = _CapturingMCP()
-    register_search_tools(mcp)
+    mcp = ToolRegistry()
+    register_search_tools(mcp.server)
     return mcp.registered["grep_search"]
 
 
@@ -949,8 +938,8 @@ class TestEncodingPreservation:
     def test_fs_write_str_replace_preserves_crlf(self, tmp_path):
         from mnemoai.server.tools.fs_write import register_fs_write_tools
 
-        mcp = _CapturingMCP()
-        register_fs_write_tools(mcp)
+        mcp = ToolRegistry()
+        register_fs_write_tools(mcp.server)
         fs_write = mcp.registered["fs_write"]
         f = tmp_path / "c.txt"
         f.write_bytes(b"a\r\nb\r\n")
@@ -961,8 +950,8 @@ class TestEncodingPreservation:
     def test_fs_write_append_preserves_crlf(self, tmp_path):
         from mnemoai.server.tools.fs_write import register_fs_write_tools
 
-        mcp = _CapturingMCP()
-        register_fs_write_tools(mcp)
+        mcp = ToolRegistry()
+        register_fs_write_tools(mcp.server)
         fs_write = mcp.registered["fs_write"]
         f = tmp_path / "c.txt"
         f.write_bytes(b"a\r\nb\r\n")
@@ -974,8 +963,8 @@ class TestEncodingPreservation:
     def test_fs_write_create_stays_utf8_lf(self, tmp_path):
         from mnemoai.server.tools.fs_write import register_fs_write_tools
 
-        mcp = _CapturingMCP()
-        register_fs_write_tools(mcp)
+        mcp = ToolRegistry()
+        register_fs_write_tools(mcp.server)
         fs_write = mcp.registered["fs_write"]
         f = tmp_path / "new.txt"
         run(fs_write(str(f), "create", file_text="x\ny\n"))
@@ -1004,8 +993,8 @@ class TestEncodingPreservation:
         out = json.loads(run(read_lines(str(f), 1, -1)))
         assert "hello" in out["content"] and out["total_lines"] == 2
 
-        mcp = _CapturingMCP()
-        register_fs_write_tools(mcp)
+        mcp = ToolRegistry()
+        register_fs_write_tools(mcp.server)
         fs_write = mcp.registered["fs_write"]
         read_state.record_read(str(f))
         run(fs_write(str(f), "str_replace", old_str="world", new_str="WORLD"))
@@ -1019,8 +1008,8 @@ class TestEncodingPreservation:
         # semantics so the index is right.
         from mnemoai.server.tools.fs_write import register_fs_write_tools
 
-        mcp = _CapturingMCP()
-        register_fs_write_tools(mcp)
+        mcp = ToolRegistry()
+        register_fs_write_tools(mcp.server)
         fs_write = mcp.registered["fs_write"]
         f = tmp_path / "ff.txt"
         f.write_bytes(b"line1\x0cstill1\nline2\n")  # readlines() sees 2 lines

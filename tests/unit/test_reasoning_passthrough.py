@@ -8,6 +8,7 @@ and base URL and its converters are called with hand-built wire payloads.
 
 import pytest
 from langchain_core.messages import AIMessage, AIMessageChunk
+from pydantic import SecretStr
 
 from mnemoai.client.agent import stream_policy
 from mnemoai.client.agent.response_parsing import extract_content
@@ -23,7 +24,7 @@ def model():
     """A model that can convert payloads without ever reaching a server."""
     return ChatOpenAIReasoning(
         model="test-model",
-        api_key="sk-test",
+        api_key=SecretStr("sk-test"),
         base_url="http://127.0.0.1:1/v1",
     )
 
@@ -102,7 +103,7 @@ def test_fragment_whitespace_is_preserved():
 
 
 def test_deeply_nested_payload_does_not_recurse_forever():
-    nested = {"reasoning": None}
+    nested: dict = {"reasoning": None}
     cursor = nested
     for _ in range(50):
         cursor["reasoning"] = {"text": {"text": None}}
@@ -179,8 +180,16 @@ def test_chunk_without_choices_does_not_raise(model):
 def test_first_choice_tolerates_junk():
     """Guards the lookup itself: the parent raises on these, so it must be the
     parent that decides, never an exception thrown while hunting for reasoning."""
-    for raw in (None, "nope", {}, {"choices": None}, {"choices": "nope"},
-                {"choices": [None]}, {"chunk": "nope"}, {"chunk": {}}):
+    for raw in (
+        None,
+        "nope",
+        {},
+        {"choices": None},
+        {"choices": "nope"},
+        {"choices": [None]},
+        {"chunk": "nope"},
+        {"chunk": {}},
+    ):
         assert _first_choice(raw) == {}
 
 
@@ -214,7 +223,9 @@ def test_non_streamed_reasoning_reaches_additional_kwargs(model):
 
 
 def test_non_streamed_without_reasoning_is_untouched(model):
-    result = model._create_chat_result(_response({"role": "assistant", "content": "42"}))
+    result = model._create_chat_result(
+        _response({"role": "assistant", "content": "42"})
+    )
     assert "reasoning_content" not in result.generations[0].message.additional_kwargs
 
 

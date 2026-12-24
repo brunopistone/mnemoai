@@ -44,17 +44,21 @@ class MemoryError(Exception):
 
 def _transaction(method):
     """Serialize the complete read/modify/write across threads and app processes."""
+
     @wraps(method)
     def locked(self, *args, **kwargs):
         with file_lock(str(self.path.resolve()) + ".lock"):
             return method(self, *args, **kwargs)
+
     return locked
 
 
 class MemoryStore:
     """Read/edit a profile's ``MEMORY.md`` with a bounded, curated discipline."""
 
-    def __init__(self, path: Optional[Path] = None, max_chars: Optional[int] = None) -> None:
+    def __init__(
+        self, path: Optional[Path] = None, max_chars: Optional[int] = None
+    ) -> None:
         """Initialize the store.
 
         Args:
@@ -70,7 +74,9 @@ class MemoryStore:
         if max_chars is None:
             from mnemoai.utils.config import config
 
-            max_chars = config.get("MEMORY", {}).get("MAX_CHARS", DEFAULT_MAX_CHARS)
+            max_chars = int(
+                config.get("MEMORY", {}).get("MAX_CHARS", DEFAULT_MAX_CHARS)
+            )
         self.max_chars = int(max_chars)
 
     # --- low-level entry IO --------------------------------------------------
@@ -83,7 +89,9 @@ class MemoryStore:
             return ""
         except OSError as e:
             if strict:
-                raise MemoryError("Could not read existing memory; no changes were made.") from e
+                raise MemoryError(
+                    "Could not read existing memory; no changes were made."
+                ) from e
             logger.warning(f"Could not read memory file {self.path}: {e}")
             return ""
 

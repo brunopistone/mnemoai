@@ -12,7 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 import anyio.to_thread
 import pytest
 from langchain_core.tools import ToolException
-from mcp import StdioServerParameters
+from mcp.client.stdio import StdioServerParameters
 from mcp.server.fastmcp import FastMCP
 
 from mnemoai.client.local_mcp import LocalMCPClient

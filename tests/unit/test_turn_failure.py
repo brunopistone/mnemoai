@@ -17,9 +17,12 @@ non-streamed purely to obtain the provider's real error.
 """
 
 import time
+from typing import cast
+from unittest.mock import Mock
 
 import pytest
-from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
+from langgraph.graph.state import CompiledStateGraph
 
 from mnemoai.client.agent import turn_failure
 from mnemoai.client.agent.agent import (
@@ -27,6 +30,7 @@ from mnemoai.client.agent.agent import (
     _EmptyStream,
     _StreamIdleTimeout,
 )
+from mnemoai.client.session_log import SessionLog
 
 
 class _Log:
@@ -55,18 +59,23 @@ class _SeededBoom:
         raise ValueError("No generation chunks were returned")
 
 
+class _RecordingAgent(LangGraphAgent):
+    transcript: _Log
+
+
 def _agent(graph=None):
-    a = LangGraphAgent.__new__(LangGraphAgent)
+    a = _RecordingAgent.__new__(_RecordingAgent)
     a._messages = []
     a.system_prompt = ""
     a.recursion_limit = 50
     a._thinking = None
     a._last_input_tokens = None
-    a.graph = graph
-    a.session_log = _Log()
+    a.graph = cast(CompiledStateGraph, graph)
+    a.transcript = _Log()
+    a.session_log = cast(SessionLog, a.transcript)
     a._stop_spinner = lambda: None
-    a._emit_answer = lambda m: None
-    a._extract_visible = lambda c: c if isinstance(c, str) else ""
+    a._emit_answer = Mock(return_value=None)
+    a._extract_visible = Mock(side_effect=lambda c: c if isinstance(c, str) else "")
     return a
 
 
@@ -81,9 +90,9 @@ class TestFailureMarkerText:
     def test_marker_accepts_an_exception_or_a_resolved_name(self):
         # The diagnostic probe can name the failure better than the exception that
         # escaped, so a caller must be able to pass the better name directly.
-        assert turn_failure.failure_marker(ValueError("x")) == turn_failure.failure_marker(
-            "ValueError"
-        )
+        assert turn_failure.failure_marker(
+            ValueError("x")
+        ) == turn_failure.failure_marker("ValueError")
 
     def test_marker_carries_no_provider_prose(self):
         # It IS sent to the model, so a provider's error body must stay out of it.
@@ -111,8 +120,10 @@ class TestClassification:
             ("ValidationException: messages.216 unsupported", turn_failure.REJECTED),
             ("invalid_request_error", turn_failure.REJECTED),
             ("stop_reason: refusal", turn_failure.REJECTED),
-            ("Connection was closed before we received a valid response",
-             turn_failure.CONNECTION),
+            (
+                "Connection was closed before we received a valid response",
+                turn_failure.CONNECTION,
+            ),
             ("ThrottlingException", turn_failure.CONNECTION),
             ("503 model_load_error: no such file", turn_failure.UNSERVED),
             ("something nobody has seen before", turn_failure.UNKNOWN),
@@ -195,31 +206,35 @@ class TestFailedTurnReachesTheTranscript:
         a._turn_seed_len = 1
         seeded = {"messages": [HumanMessage(content="q")], "thinking": None}
         assert a._commit_turn(seeded, [HumanMessage(content="q")]) == []
-        assert a.session_log.turns == [["q"]], "the turn never reached the transcript"
+        assert a.session_log is not None
+        assert a.transcript.turns == [["q"]], "the turn never reached the transcript"
 
     def test_log_false_buffers_without_writing(self):
         # The failure path appends its marker AFTER committing, then writes one
         # record for the whole turn.
         a = _agent()
-        turn_log = [HumanMessage(content="q")]
+        turn_log: list[BaseMessage] = [HumanMessage(content="q")]
         result = {"messages": [HumanMessage(content="q"), AIMessage(content="partial")]}
         a._turn_seed_len = 1
         a._commit_turn(result, turn_log, log=False)
-        assert a.session_log.turns == []
+        assert a.session_log is not None
+        assert a.transcript.turns == []
         assert [str(m.content) for m in turn_log] == ["q", "partial"]
 
     def test_prompt_is_logged_when_the_turn_dies_immediately(self):
         a = _agent(_SeededBoom())
         with pytest.raises(ValueError):
             a.invoke("summarize the customization scripts")
-        assert a.session_log.turns, "the failed turn never reached the transcript"
-        assert "summarize the customization scripts" in a.session_log.turns[0]
+        assert a.session_log is not None
+        assert a.transcript.turns, "the failed turn never reached the transcript"
+        assert "summarize the customization scripts" in a.transcript.turns[0]
 
     def test_transcript_matches_live_history_exactly(self):
         a = _agent(_SeededBoom())
         with pytest.raises(ValueError):
             a.invoke("q")
-        assert a.session_log.turns[0] == [str(m.content) for m in a._messages]
+        assert a.session_log is not None
+        assert a.transcript.turns[0] == [str(m.content) for m in a._messages]
 
     def test_one_record_for_one_turn(self):
         # The marker rides in the SAME record: anything counting records reads two
@@ -227,7 +242,8 @@ class TestFailedTurnReachesTheTranscript:
         a = _agent(_SeededBoom())
         with pytest.raises(ValueError):
             a.invoke("q")
-        assert len(a.session_log.turns) == 1
+        assert a.session_log is not None
+        assert len(a.transcript.turns) == 1
 
     def test_a_step_limit_hit_with_no_work_writes_one_record(self):
         # Same invariant on the neighbouring path: the limit branch appends its own
@@ -240,15 +256,17 @@ class TestFailedTurnReachesTheTranscript:
                 raise GraphRecursionError("limit")
 
         a = _agent(_SeededLimit())
-        a._last_tool_result = lambda m: ""
+        a._last_tool_result = Mock(return_value="")
         a.invoke("a big task")
-        assert len(a.session_log.turns) == 1
-        assert a.session_log.turns[0] == [str(m.content) for m in a._messages]
+        assert a.session_log is not None
+        assert len(a.transcript.turns) == 1
+        assert a.transcript.turns[0] == [str(m.content) for m in a._messages]
 
     def test_a_successful_turn_is_unaffected(self):
         a = _agent(_OkGraph())
         a.invoke("hello")
-        assert a.session_log.turns == [["hello", "done"]]
+        assert a.session_log is not None
+        assert a.transcript.turns == [["hello", "done"]]
 
 
 @pytest.mark.parametrize("limit", [1, 2, 3, 4])
@@ -260,48 +278,73 @@ def test_step_limit_followup_reaches_provider_without_replaying_tools(limit):
     a.router = None
     a.callbacks = []
     a.verbose = False
-    a._start_spinner = lambda: None
+    a._start_spinner = Mock(return_value=None)
     a._get_route_model = lambda state: None
     a._get_route_tools = lambda state: []
-    a._run_spawn_batch = lambda calls: {}
+    a._run_spawn_batch = Mock(side_effect=lambda calls: {})
     requests, executions = [], []
     finishing = False
 
     def stream(messages, config, **kwargs):
         wire, _ = adapter._messages_to_bedrock(messages)
-        calls = [b["toolUse"]["toolUseId"] for m in wire for b in m["content"] if "toolUse" in b]
-        results = [b["toolResult"]["toolUseId"] for m in wire for b in m["content"] if "toolResult" in b]
+        calls = [
+            b["toolUse"]["toolUseId"]
+            for m in wire
+            for b in m["content"]
+            if "toolUse" in b
+        ]
+        results = [
+            b["toolResult"]["toolUseId"]
+            for m in wire
+            for b in m["content"]
+            if "toolResult" in b
+        ]
         assert calls == results == executions
         requests.append(wire)
         if finishing:
-            return AIMessage(content="continued without restarting", id=f"reply_{len(requests)}"), False
+            return (
+                AIMessage(
+                    content="continued without restarting", id=f"reply_{len(requests)}"
+                ),
+                False,
+            )
         ident = f"call_{len(requests)}"
-        return AIMessage(
-            content=[{"type": "tool_use", "id": ident, "name": "x", "input": {}}],
-            tool_calls=[{"id": ident, "name": "x", "args": {}}],
-        ), False
+        return (
+            AIMessage(
+                content=[{"type": "tool_use", "id": ident, "name": "x", "input": {}}],
+                tool_calls=[{"id": ident, "name": "x", "args": {}}],
+            ),
+            False,
+        )
 
     def tools(calls, route_tools, messages, **kwargs):
         for call in calls:
             executions.append(call["id"])
-            messages.append(ToolMessage(content="completed work", tool_call_id=call["id"]))
+            messages.append(
+                ToolMessage(content="completed work", tool_call_id=call["id"])
+            )
 
-    a._stream_response = stream
-    a._run_tool_calls = tools
+    a._stream_response = Mock(side_effect=stream)
+    a._run_tool_calls = Mock(side_effect=tools)
     a.graph = a._build_graph()
     assert "step limit" in a.invoke("large task")
     assert len(executions) == limit // 2
-    assert len(a.session_log.turns) == 1
+    assert a.session_log is not None
+    assert len(a.transcript.turns) == 1
     history = list(a._messages)
     finishing = True
     # The same running agent handles both a user follow-up and a background
     # completion. Neither can bypass the safety limit or repeat completed tools.
     assert a.invoke("continue").startswith("continued without restarting")
-    a.drain_background_completions = lambda: [HumanMessage(content="[background work finished]")]
+    a.drain_background_completions = lambda: [
+        HumanMessage(content="[background work finished]")
+    ]
     assert a.invoke("").startswith("continued without restarting")
     assert len(executions) == limit // 2
-    assert a._messages[:len(history)] == history, "request repair must not erase the record"
-    assert len(a.session_log.turns) == 3
+    assert (
+        a._messages[: len(history)] == history
+    ), "request repair must not erase the record"
+    assert len(a.transcript.turns) == 3
 
 
 class TestFailedTurnIsClosedOut:
@@ -328,32 +371,34 @@ class TestFailedTurnIsClosedOut:
         a = _agent(_SeededBoom())
         with pytest.raises(ValueError):
             a.invoke("first question (failed)")
-        a.graph = _OkGraph()
+        a.graph = cast(CompiledStateGraph, _OkGraph())
         seen = {}
 
         def _capture(state, config=None):
             seen["messages"] = list(state["messages"])
             return _OkGraph().invoke(state, config)
 
-        a.graph.invoke = _capture
+        a.graph.invoke = Mock(side_effect=_capture)
         a.invoke("second question")
 
         kinds = [type(m).__name__ for m in seen["messages"]]
         first_human = kinds.index("HumanMessage")
-        assert kinds[first_human + 1] != "HumanMessage", (
-            f"two adjacent user messages would be merged by the provider: {kinds}"
-        )
+        assert (
+            kinds[first_human + 1] != "HumanMessage"
+        ), f"two adjacent user messages would be merged by the provider: {kinds}"
 
     def test_the_model_can_see_that_the_turn_failed(self):
         a = _agent(_SeededBoom())
         with pytest.raises(ValueError):
             a.invoke("q1")
-        a.graph = _OkGraph()
+        a.graph = cast(CompiledStateGraph, _OkGraph())
         seen = {}
-        a.graph.invoke = lambda state, config=None: (
-            seen.setdefault("t", [str(m.content) for m in state["messages"]]),
-            _OkGraph().invoke(state, config),
-        )[1]
+        a.graph.invoke = Mock(
+            side_effect=lambda state, config=None: (
+                seen.setdefault("t", [str(m.content) for m in state["messages"]]),
+                _OkGraph().invoke(state, config),
+            )[1]
+        )
         a.invoke("q2")
         assert any(turn_failure.is_failure_marker(c) for c in seen["t"])
 
@@ -416,16 +461,20 @@ class TestEmptyStreamIsMarked:
             if error is not None:
                 raise error
 
-        a._iter_stream_with_idle_timeout = _iter
+        a._iter_stream_with_idle_timeout = Mock(side_effect=_iter)
         return a
 
     def test_zero_chunks_then_an_error_is_wrapped(self):
-        a = self._streaming_agent(error=ValueError("No generation chunks were returned"))
+        a = self._streaming_agent(
+            error=ValueError("No generation chunks were returned")
+        )
         with pytest.raises(_EmptyStream):
             a._stream_once(object(), [], {})
 
     def test_the_original_message_survives_the_wrapping(self):
-        a = self._streaming_agent(error=ValueError("No generation chunks were returned"))
+        a = self._streaming_agent(
+            error=ValueError("No generation chunks were returned")
+        )
         with pytest.raises(_EmptyStream) as caught:
             a._stream_once(object(), [], {})
         # Every path that only reads str(exc) must be unaffected.
@@ -447,9 +496,7 @@ class TestEmptyStreamIsMarked:
             a._stream_once(object(), [], {})
 
     def test_an_idle_timeout_stays_unwrapped(self):
-        a = self._streaming_agent(
-            error=_StreamIdleTimeout("No stream data for 120s")
-        )
+        a = self._streaming_agent(error=_StreamIdleTimeout("No stream data for 120s"))
         with pytest.raises(_StreamIdleTimeout):
             a._stream_once(object(), [], {})
 
@@ -464,7 +511,7 @@ class TestEmptyStreamIsMarked:
 class TestEmptyStreamDiagnostic:
     def _probe_agent(self):
         a = _agent()
-        a._strip_malformed_reasoning = lambda m: list(m)
+        a._strip_malformed_reasoning = Mock(side_effect=lambda m: list(m))
         a._cancelled = lambda: False
         return a
 
@@ -522,9 +569,7 @@ class TestEmptyStreamDiagnostic:
     def test_a_hanging_probe_is_abandoned_not_awaited(self, monkeypatch):
         # The failure it must never reproduce: a blocking invoke can't be preempted
         # by Esc, so waiting on one wedged the turn for the whole request timeout.
-        monkeypatch.setattr(
-            "mnemoai.client.agent.agent._DIAGNOSTIC_PROBE_SECONDS", 0.3
-        )
+        monkeypatch.setattr("mnemoai.client.agent.agent._DIAGNOSTIC_PROBE_SECONDS", 0.3)
         a = self._probe_agent()
         started = time.monotonic()
         got = a._diagnose_empty_stream(
@@ -581,10 +626,10 @@ class TestTheUserIsToldWhatToDo:
         a.system_prompt = "SYS"
         a._start_spinner = lambda label="Thinking": None
         a._get_route_model = lambda state: model
-        a._sanitize_tool_pairs = lambda msgs: list(msgs)
-        a._extract_thinking = lambda r: None
-        a._was_truncated_by_tokens = lambda r: False
-        a._strip_malformed_reasoning = lambda m: list(m)
+        a._sanitize_tool_pairs = Mock(side_effect=lambda msgs: list(msgs))
+        a._extract_thinking = Mock(return_value=None)
+        a._was_truncated_by_tokens = Mock(return_value=False)
+        a._strip_malformed_reasoning = Mock(side_effect=lambda m: list(m))
         a._cancelled = lambda: False
         return a
 

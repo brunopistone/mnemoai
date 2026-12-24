@@ -6,19 +6,26 @@ import threading
 from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
+from typing import cast
 from unittest.mock import Mock
 
 import pytest
+from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, HumanMessage
+from langchain_core.tools import BaseTool
 
 from mnemoai.client import review
 from mnemoai.client.agent.agent import LangGraphAgent
 from mnemoai.client.client import LangGraphClient
+from mnemoai.client.managers.agent_conversation_manager import AgentConversationManager
+from mnemoai.client.mcp_tool_wrapper import MultiMCPClient
 from mnemoai.client.session_log import SessionLog, read_session
 from mnemoai.client.ui import review_view
 from mnemoai.client.work_review import WorkReview, parse_strategy
+from mnemoai.models.controllers.llm_controller import LangChainLLMController
 from mnemoai.utils.config import config
 from mnemoai.utils.review_protocol import DATA_MARKER, is_feedback
+from tests.assertions import require_instance
 
 
 def verdict(kind="pass"):
@@ -41,9 +48,16 @@ def verdict(kind="pass"):
 
 @pytest.mark.parametrize("kind", ["code", "document", "artifact"])
 def test_legacy_artifact_labels_share_the_same_review_lifecycle(kind):
-    result = parse_strategy(AIMessage(content=json.dumps({
-        "kind": kind, "strategy": "Inspect the material, make the change and verify it.",
-    })))
+    result = parse_strategy(
+        AIMessage(
+            content=json.dumps(
+                {
+                    "kind": kind,
+                    "strategy": "Inspect the material, make the change and verify it.",
+                }
+            )
+        )
+    )
     assert result["kind"] == "artifact"
 
 
@@ -87,19 +101,27 @@ def setup(tmp_path, monkeypatch):
     )
     client = LangGraphClient.__new__(LangGraphClient)
     client.agent = LangGraphAgent(
-        Model(), [Writer()], system_prompt="Follow the user.", verbose=False
+        cast(BaseChatModel, Model()),
+        [cast(BaseTool, Writer())],
+        system_prompt="Follow the user.",
+        verbose=False,
     )
     client.agent.recursion_limit = 30
     client.agent.session_log = SessionLog(cwd=str(tmp_path))
     client.agent._confirm_tool = Mock(return_value=True)
-    client.agent._run_hooks = lambda *a, **kw: SimpleNamespace(
-        allowed=False, denied=False, context="", notices=[]
+    client.agent._run_hooks = Mock(
+        side_effect=lambda *a, **kw: SimpleNamespace(
+            allowed=False, denied=False, context="", notices=[]
+        )
     )
     client.reviewer = review.Reviewer(enabled=True)
-    client.llm_controller = SimpleNamespace(model_name="fixture", model_type="ollama")
+    client.llm_controller = cast(
+        LangChainLLMController,
+        SimpleNamespace(model_name="fixture", model_type="ollama"),
+    )
     client.spinner, client.callback_handler = Mock(), Mock()
     client.spinner_lock = threading.Lock()
-    client.mcp_client = nullcontext()
+    client.mcp_client = cast(MultiMCPClient, nullcontext())
     client.episodic_memory = client.reflector = None
     client.plan_mode_active = False
     client.auto_approve_mode = "off"
@@ -111,7 +133,9 @@ def setup(tmp_path, monkeypatch):
     async def manage(*args):
         pass
 
-    client.conversation_manager = SimpleNamespace(manage_messages=manage)
+    client.conversation_manager = cast(
+        AgentConversationManager, SimpleNamespace(manage_messages=manage)
+    )
     return client, tmp_path
 
 
@@ -218,7 +242,7 @@ def test_strategy_precedes_edits_and_changes_are_reviewed_before_completion(
     assert client.query("Create the requested artifact.") == "Verified VALUE = 2."
     assert stages == [("strategy", False), ("changes", True), ("completion", True)]
     feedback = [
-        json.loads(m.content.split(DATA_MARKER)[1])
+        json.loads(require_instance(m.content, str).split(DATA_MARKER)[1])
         for m in seen["work"][-1]
         if isinstance(m, HumanMessage) and is_feedback(m.content)
     ]
@@ -448,6 +472,7 @@ def test_orchestrator_reviews_between_dependency_waves_and_preserves_original_qu
             assert judge.calls == ["strategy"]
         else:
             assert judge.calls == ["strategy", "changes"]
+            assert history is not None
             assert any(
                 is_feedback(m.content) and '"checkpoint": "changes"' in m.content
                 for m in history

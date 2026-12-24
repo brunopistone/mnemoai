@@ -9,10 +9,13 @@ it installs, and the three real dialogs driven by real keys through a pipe.
 """
 
 import inspect
+from typing import cast
+from unittest.mock import Mock
 
 import pytest
 from prompt_toolkit.application.current import create_app_session
 from prompt_toolkit.input.defaults import create_pipe_input
+from prompt_toolkit.key_binding.key_processor import KeyPressEvent
 from prompt_toolkit.output import DummyOutput
 from prompt_toolkit.widgets import RadioList
 
@@ -73,7 +76,9 @@ class _Event:
         info = type("Info", (), {"displayed_lines": list(range(height))})()
         window = type("Win", (), {"render_info": info})()
         layout = type("Layout", (), {"current_window": window})()
-        self.app = type("App", (), {"layout": layout, "invalidate": lambda self: None})()
+        self.app = type(
+            "App", (), {"layout": layout, "invalidate": lambda self: None}
+        )()
 
 
 def _paging_handlers(radio):
@@ -92,11 +97,11 @@ def test_commit_paging_moves_the_highlight_and_the_commit_together():
     commit_paging(radio)
     up, down = _paging_handlers(radio)
 
-    down.call(_Event(10))
+    down.call(cast(KeyPressEvent, _Event(10)))
     assert radio._selected_index == 10
     assert radio.current_value == "v10"
 
-    up.call(_Event(10))
+    up.call(cast(KeyPressEvent, _Event(10)))
     assert radio._selected_index == 0
     assert radio.current_value == "v0"
 
@@ -106,9 +111,9 @@ def test_commit_paging_clamps_at_both_ends():
     commit_paging(radio)
     up, down = _paging_handlers(radio)
 
-    down.call(_Event(100))
+    down.call(cast(KeyPressEvent, _Event(100)))
     assert (radio._selected_index, radio.current_value) == (4, "v4")
-    up.call(_Event(100))
+    up.call(cast(KeyPressEvent, _Event(100)))
     assert (radio._selected_index, radio.current_value) == (0, "v0")
 
 
@@ -118,7 +123,7 @@ def test_commit_paging_never_raises_on_an_event_it_cannot_read():
     _up, down = _paging_handlers(radio)
     # The handler itself, not Binding.call (whose own repaint needs a real event):
     # paging is a convenience, and a dialog must not die because it failed.
-    down.handler(None)
+    down.handler(Mock(spec=KeyPressEvent))
     assert radio.current_value == "v0"
 
 

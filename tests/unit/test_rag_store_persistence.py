@@ -13,9 +13,11 @@ SessionRAG can still rank that text with BM25.
 import json
 import os
 import threading
+from typing import cast
 
 import numpy as np
 import pytest
+from mcp.server.fastmcp import FastMCP
 
 from mnemoai.utils import faiss_persistence
 
@@ -87,36 +89,48 @@ class TestNoTmpFallback:
             ln for ln in source.splitlines() if not ln.strip().startswith("#")
         )
         assert '"/tmp/rag_store' not in code
-        assert "f\"/tmp/rag_store" not in code
+        assert 'f"/tmp/rag_store' not in code
 
 
 class TestRoundTripAndRecovery:
-    def test_failed_index_staging_is_reported_and_keeps_old_data(self, tmp_path, monkeypatch):
+    def test_failed_index_staging_is_reported_and_keeps_old_data(
+        self, tmp_path, monkeypatch
+    ):
         store = FaissStore(4, session_id="staging-failure", rag_dir=str(tmp_path))
         store.add(_vec(4), [{"doc_id": "doc", "text": "old"}])
         before = open(store.persist_path, "rb").read()
+
         def fail(*args):
             raise OSError("injected disk full")
+
         with monkeypatch.context() as fault:
             fault.setattr(faiss_store.faiss, "write_index", fail)
             with pytest.raises(OSError, match="disk full"):
-                store.replace_document("doc", _vec(4, seed=2), [{"doc_id": "doc", "text": "new"}])
+                store.replace_document(
+                    "doc", _vec(4, seed=2), [{"doc_id": "doc", "text": "new"}]
+                )
         assert store.metadatas == [{"doc_id": "doc", "text": "old"}]
         assert open(store.persist_path, "rb").read() == before
         assert store.integrity_error is None
 
-    def test_metadata_failure_recovers_same_length_replacement_on_reopen(self, tmp_path, monkeypatch):
+    def test_metadata_failure_recovers_same_length_replacement_on_reopen(
+        self, tmp_path, monkeypatch
+    ):
         store = FaissStore(4, session_id="metadata-failure", rag_dir=str(tmp_path))
         store.add(_vec(4), [{"doc_id": "doc", "text": "old"}])
         write = faiss_persistence.atomic_write_json
+
         def fail_metadata(path, value):
             if str(path) == store.metadata_path:
                 raise OSError("injected metadata failure")
             return write(path, value)
+
         with monkeypatch.context() as fault:
             fault.setattr(faiss_persistence, "atomic_write_json", fail_metadata)
             with pytest.raises(OSError):
-                store.replace_document("doc", _vec(4, seed=2), [{"doc_id": "doc", "text": "new"}])
+                store.replace_document(
+                    "doc", _vec(4, seed=2), [{"doc_id": "doc", "text": "new"}]
+                )
         assert store.metadatas == [{"doc_id": "doc", "text": "old"}]
         assert store.integrity_error
         reopened = FaissStore(4, session_id="metadata-failure", rag_dir=str(tmp_path))
@@ -124,18 +138,24 @@ class TestRoundTripAndRecovery:
         assert reopened.integrity_error is None
         assert not os.path.exists(store.persist_path + faiss_persistence.JOURNAL_SUFFIX)
 
-    def test_failed_index_publication_reopens_the_original_pair(self, tmp_path, monkeypatch):
+    def test_failed_index_publication_reopens_the_original_pair(
+        self, tmp_path, monkeypatch
+    ):
         store = FaissStore(4, session_id="publish-failure", rag_dir=str(tmp_path))
         store.add(_vec(4), [{"doc_id": "doc", "text": "old"}])
         replace = faiss_persistence.os.replace
+
         def fail_index(src, dest):
             if str(dest) == store.persist_path:
                 raise OSError("injected rename failure")
             return replace(src, dest)
+
         with monkeypatch.context() as fault:
             fault.setattr(faiss_persistence.os, "replace", fail_index)
             with pytest.raises(OSError):
-                store.replace_document("doc", _vec(4, seed=2), [{"doc_id": "doc", "text": "new"}])
+                store.replace_document(
+                    "doc", _vec(4, seed=2), [{"doc_id": "doc", "text": "new"}]
+                )
         reopened = FaissStore(4, session_id="publish-failure", rag_dir=str(tmp_path))
         assert reopened.metadatas == [{"doc_id": "doc", "text": "old"}]
         assert reopened.integrity_error is None
@@ -150,7 +170,9 @@ class TestRoundTripAndRecovery:
         scores, metas = reopened.search(v[0], top_k=1)
         assert metas == [{"text": "persisted"}]
 
-    def test_length_mismatch_preserves_metadata_and_blocks_vector_operations(self, tmp_path):
+    def test_length_mismatch_preserves_metadata_and_blocks_vector_operations(
+        self, tmp_path
+    ):
         """A desynced index/metadata pair would return the wrong chunk."""
         store = FaissStore(4, session_id="s4", rag_dir=str(tmp_path))
         store.add(_vec(4), [{"text": "one"}])
@@ -168,7 +190,9 @@ class TestRoundTripAndRecovery:
         with pytest.raises(RuntimeError, match="needs repair"):
             reopened.add(_vec(4), [{"text": "new"}])
 
-    def test_corrupt_json_disables_vector_writes_without_overwriting_metadata(self, tmp_path):
+    def test_corrupt_json_disables_vector_writes_without_overwriting_metadata(
+        self, tmp_path
+    ):
         store = FaissStore(4, session_id="s5", rag_dir=str(tmp_path))
         store.add(_vec(4), [{"text": "one"}])
 
@@ -239,7 +263,7 @@ class TestClearingTheStore:
 
         c.store = _Fake()
         with pytest.raises(AttributeError):
-            c.metadatas = []  # exactly what clear_documents did
+            setattr(c, "metadatas", [])  # exercise the read-only property at runtime
 
     def test_clear_through_the_controller_empties_the_store(self, tmp_path):
         from mnemoai.server.tools.rag.vector_store_controller import (
@@ -321,10 +345,11 @@ class TestClearingTheStore:
                 def deco(fn):
                     captured[fn.__name__] = fn
                     return fn
+
                 return deco
 
         monkeypatch.setattr(rag_tool, "get_rag_session", lambda: session)
-        rag_tool.register_rag_tools(_MCP())
+        rag_tool.register_rag_tools(cast(FastMCP, _MCP()))
         clear = captured["clear_documents"]
 
         result = clear()
@@ -351,10 +376,11 @@ class TestClearingTheStore:
                 def deco(fn):
                     captured[fn.__name__] = fn
                     return fn
+
                 return deco
 
         monkeypatch.setattr(rag_tool, "get_rag_session", lambda: session)
-        rag_tool.register_rag_tools(_MCP())
+        rag_tool.register_rag_tools(cast(FastMCP, _MCP()))
         result = captured["clear_documents"]()
         assert "no documents to clear" in result.lower()
         assert "does not support" not in result.lower()

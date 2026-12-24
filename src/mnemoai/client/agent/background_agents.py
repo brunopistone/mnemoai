@@ -16,11 +16,14 @@ import json
 import threading
 import uuid
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional
+from typing import TYPE_CHECKING, Dict, List, Optional
 
 from mnemoai.utils.atomic_write import atomic_write_json
 from mnemoai.utils.logger import logger
 from mnemoai.utils.paths import tasks_dir
+
+if TYPE_CHECKING:
+    from mnemoai.client.durable_task import Task
 
 
 @dataclass
@@ -38,7 +41,7 @@ class BackgroundAgent:
     # True once a completion notification has been surfaced to the parent, so it
     # isn't injected twice.
     notified: bool = False
-    journal: object = field(default=None, repr=False)
+    journal: "Task | None" = field(default=None, repr=False)
     cancel: threading.Event = field(default_factory=threading.Event, repr=False)
 
 

@@ -77,6 +77,7 @@ class ChatInterface:
         self.client = client
         self.command_history = InMemoryHistory()
         # User-defined slash commands, built on first use (see user_commands).
+        self._restart_draft = ""
         self._user_commands = None
         # Decided HERE, not in _run_pinned_loop: on a TTY the footer will carry the
         # context size, so nothing else should print it — and `--resume` replays
@@ -96,9 +97,10 @@ class ChatInterface:
         """
         # getattr, not self._user_commands: the unit tests build this class with
         # __new__ (no __init__), and a report or a dispatch must not depend on that.
-        if getattr(self, "_user_commands", None) is None:
-            self._user_commands = UserCommandStore()
-        return self._user_commands
+        store = getattr(self, "_user_commands", None)
+        if store is None:
+            store = self._user_commands = UserCommandStore()
+        return store
 
     def _completion_commands(self) -> list:
         """Built-in + user-defined ``(cmd, desc)`` pairs for the ``/`` menu.
@@ -335,7 +337,7 @@ class ChatInterface:
         return [("Yours", rows)]
 
     @classmethod
-    def _command_box(cls, footer: list, extra_groups: list = None) -> str:
+    def _command_box(cls, footer: list, extra_groups: list | None = None) -> str:
         """The framed, grouped command list, with ``footer`` rows under a separator.
 
         The box IS the command reference, and ``/help`` is the only thing that
@@ -929,7 +931,7 @@ class ChatInterface:
                 print(f"  ✗ {issue.name} — {issue.reason}")
         print()
 
-    def _restart_in_place(self, notice: str = None) -> None:
+    def _restart_in_place(self, notice: str | None = None) -> None:
         """Preserve the conversation before replacing this process."""
         reader = getattr(self, "_pinned_reader", None)
         if self._restart_work_pending():
@@ -1259,7 +1261,7 @@ class ChatInterface:
             history=self.command_history,
             dispatch=_dispatch,
             toolbar_text=_toolbar,
-            reasoning_text=lambda: reasoning.render(time.monotonic()),
+            turn_preview=lambda: reasoning.live_blocks(time.monotonic()),
             steps_text=steps.render,
             footer_text=_footer,
             on_cancel=_on_cancel,

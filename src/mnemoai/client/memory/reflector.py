@@ -39,7 +39,9 @@ def current_turn_messages(messages: List[Any]) -> List[Any]:
     """
     last_human = -1
     for i, msg in enumerate(messages):
-        if getattr(msg, "type", None) == "human" and not is_feedback(getattr(msg, "content", "")):
+        if getattr(msg, "type", None) == "human" and not is_feedback(
+            getattr(msg, "content", "")
+        ):
             last_human = i
         elif isinstance(msg, dict) and _is_prompt_dict(msg):
             last_human = i
@@ -62,7 +64,9 @@ def _is_prompt_dict(msg: dict) -> bool:
             if isinstance(block, dict) and block.get("toolResult") is not None:
                 return False
         return any(
-            isinstance(b, dict) and str(b.get("text", "")).strip() and not is_feedback(b.get("text", ""))
+            isinstance(b, dict)
+            and str(b.get("text", "")).strip()
+            and not is_feedback(b.get("text", ""))
             for b in content
         )
     return False
@@ -71,7 +75,7 @@ def _is_prompt_dict(msg: dict) -> bool:
 class Reflector:
     """Records local tool observations; the internal class name is retained."""
 
-    def __init__(self, persist_path: str = None):
+    def __init__(self, persist_path: str | None = None):
         self.last_error = None
         self.persist_path = persist_path
         self.metrics_file = (
@@ -114,7 +118,11 @@ class Reflector:
             "string not found",
             "could not find",
         ],
-        "ambiguous_match": ["occurrences of old_string", "occurrences of old_str", "not unique"],
+        "ambiguous_match": [
+            "occurrences of old_string",
+            "occurrences of old_str",
+            "not unique",
+        ],
         "file_not_found": [
             "file not found",
             "no such file",
@@ -227,7 +235,9 @@ class Reflector:
         head = result_lower.lstrip().lstrip("!*#-[( \t")
         return any(head.startswith(ind) for ind in self.ERROR_INDICATORS)
 
-    def _track_metric(self, success: bool, failure_type: str = None, *, persist=True) -> None:
+    def _track_metric(
+        self, success: bool, failure_type: str | None = None, *, persist=True
+    ) -> None:
         """Track a tool execution metric and persist."""
         today = datetime.now().strftime("%Y-%m-%d")
 
@@ -253,8 +263,14 @@ class Reflector:
             self._save_metrics()
 
     def reflect_on_trajectory(
-        self, messages: List[Any], task: str, scope_to_last_turn: bool = True,
-        *, source=None, scope="", evidence_filter=None,
+        self,
+        messages: List[Any],
+        task: str,
+        scope_to_last_turn: bool = True,
+        *,
+        source=None,
+        scope="",
+        evidence_filter=None,
     ) -> List[PlaybookEntry]:
         """Record a bounded set of local observations from completed tool results.
 
@@ -288,12 +304,18 @@ class Reflector:
                 # Find corresponding result
                 message = self._find_tool_message(tool_call_id, tool_name, messages)
                 result = getattr(message, "content", "")
-                outcome = (getattr(message, "additional_kwargs", {}) or {}).get("execution_outcome")
+                outcome = (getattr(message, "additional_kwargs", {}) or {}).get(
+                    "execution_outcome"
+                )
                 # A refused/unstarted action is neither successful execution nor
                 # a failed execution to learn from. Legacy short refusals stay
                 # excluded when their structured outcome was not recorded.
                 if outcome in {"blocked", "declined", "cancelled"} or (
-                    not outcome and str(result).strip().lower().startswith(
+                    not outcome
+                    and str(result)
+                    .strip()
+                    .lower()
+                    .startswith(
                         ("blocked:", "cancelled:", "user declined", "tool not found:")
                     )
                 ):
@@ -303,17 +325,26 @@ class Reflector:
                     continue
                 result = result if isinstance(result, str) else json.dumps(result)
                 failed = (
-                    outcome == "failed" or getattr(message, "status", None) == "error"
+                    outcome == "failed"
+                    or getattr(message, "status", None) == "error"
                     or self._is_actual_error(result.lower(), result)
                 )
-                failure_type = next((
-                    kind for kind, patterns in self.FAILURE_PATTERNS.items()
-                    if failed and any(p in result.lower() for p in patterns)
-                ), None)
+                failure_type = next(
+                    (
+                        kind
+                        for kind, patterns in self.FAILURE_PATTERNS.items()
+                        if failed and any(p in result.lower() for p in patterns)
+                    ),
+                    None,
+                )
                 self._track_metric(not failed, failure_type, persist=False)
                 item = reflection.evidence_item(
-                    tool_name, tool_args, result, tool_call_id,
-                    "failure" if failed else "success", source or {},
+                    tool_name,
+                    tool_args,
+                    result,
+                    tool_call_id,
+                    "failure" if failed else "success",
+                    source or {},
                 )
                 item["failure_type"] = failure_type
                 evidence.append(item)
@@ -357,7 +388,9 @@ class Reflector:
         the name would attribute the FIRST result of a repeated tool to every
         later call of it.
         """
-        return getattr(self._find_tool_message(tool_call_id, tool_name, messages), "content", "")
+        return getattr(
+            self._find_tool_message(tool_call_id, tool_name, messages), "content", ""
+        )
 
     @staticmethod
     def _find_tool_message(tool_call_id, tool_name, messages):

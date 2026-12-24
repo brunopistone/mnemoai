@@ -3,6 +3,9 @@
 import asyncio
 
 import pytest
+from anthropic.types import MessageParam
+from langchain_anthropic import ChatAnthropic
+from langchain_openai import ChatOpenAI
 
 from mnemoai.models.chat_models.mantle_auth import RotatingTokenHeaders
 from mnemoai.models.mantle_factory import build_mantle_model
@@ -54,14 +57,17 @@ def test_generated_tokens_rotate_for_sync_and_async_requests(
         "ENDPOINT_URL": "https://sdk-test.invalid",
         **({"API_KEY": "explicit-key"} if explicit_key else {}),
     }, max_retries=0)
-    messages = [{"role": "user", "content": "hello"}]
+    messages: list[MessageParam] = [{"role": "user", "content": "hello"}]
     if protocol == "anthropic":
+        assert isinstance(model, ChatAnthropic)
         sync = lambda: model._client.messages.create(model="fixture", messages=messages, max_tokens=10)
         asynchronous = lambda: model._async_client.messages.create(model="fixture", messages=messages, max_tokens=10)
     elif protocol == "responses":
+        assert isinstance(model, ChatOpenAI)
         sync = lambda: model.root_client.responses.create(model="fixture", input="hello")
         asynchronous = lambda: model.root_async_client.responses.create(model="fixture", input="hello")
     else:
+        assert isinstance(model, ChatOpenAI)
         sync = lambda: model.client.create(model="fixture", messages=messages)
         asynchronous = lambda: model.async_client.create(model="fixture", messages=messages)
     sync()

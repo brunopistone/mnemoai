@@ -23,9 +23,20 @@ def api_key(model_config):
     return value.strip()
 
 
-def build_model(model_config, params, body, *, streaming=False, callbacks=None, timeout=600, max_retries=0):
+def build_model(
+    model_config,
+    params,
+    body,
+    *,
+    streaming=False,
+    callbacks=None,
+    timeout: float = 600,
+    max_retries=0,
+):
     """Build the OpenAI-compatible client with reasoning and usage preserved."""
     # Defer the optional OpenAI/LangChain stack for other providers' startup.
+    from pydantic import SecretStr
+
     from mnemoai.models.chat_models.chat_nebius import ChatNebius
 
     extra = deepcopy(body)
@@ -35,7 +46,7 @@ def build_model(model_config, params, body, *, streaming=False, callbacks=None, 
     model = ChatNebius(
         model=model_config["NAME"],
         base_url=base_url(model_config),
-        api_key=api_key(model_config),
+        api_key=SecretStr(api_key(model_config)),
         streaming=streaming,
         disable_streaming=not streaming,
         stream_usage=True,

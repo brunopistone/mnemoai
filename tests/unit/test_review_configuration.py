@@ -2,17 +2,23 @@
 
 from pathlib import Path
 from types import SimpleNamespace
+from typing import cast
 from unittest.mock import Mock
 
 import pytest
 import yaml
+from langchain_core.language_models.chat_models import BaseChatModel
 
 from mnemoai.client import review
+from mnemoai.client.agent.agent import LangGraphAgent
 from mnemoai.client.client import LangGraphClient
 from mnemoai.client.ui.chat_interface import ChatInterface
+from mnemoai.client.ui.tui import PinnedPromptReader
 from mnemoai.client.user_commands import UserCommandStore
 from mnemoai.models import area_models
+from mnemoai.models.controllers.llm_controller import LangChainLLMController
 from mnemoai.utils import configurator as C
+from tests.assertions import require_value
 
 CFG = """\
 MODEL_ID:
@@ -101,7 +107,7 @@ def test_features_enabling_review_offers_model_and_limits(config_file, monkeypat
     offered = Mock(side_effect=lambda text, *a, **kw: text)
     monkeypatch.setattr(C, "_prompt_model_section", offered)
     answers(monkeypatch, TIMEOUT=60)
-    assert C.run_features_override().path == config_file
+    assert require_value(C.run_features_override()).path == config_file
     assert offered.call_args.args[1] == "REVIEWER"
     assert yaml.safe_load(config_file.read_text())["ENABLE_REVIEW"] is True
 
@@ -144,6 +150,7 @@ def test_model_picker_wires_reviewer_and_feature(config_file, monkeypatch):
     monkeypatch.setattr(C, "_ask_number", lambda *a, **kw: None)
     result = C.run_model_override()
     data = yaml.safe_load(config_file.read_text())
+    assert result is not None
     assert result.section == "REVIEWER" and result.enabled_feature
     assert data["AREA_MODELS"]["REVIEWER"]["NAME"] == "review-fixture"
     assert data["ENABLE_REVIEW"] is True
@@ -161,6 +168,7 @@ def test_params_changes_only_the_reviewer(config_file, monkeypatch):
         ),
     )
     written = C.run_params_override()
+    assert written is not None
     assert written.path == config_file and written.section == "REVIEWER"
     data = yaml.safe_load(config_file.read_text())
     assert data["AREA_MODELS"]["REVIEWER"]["TEMPERATURE"] == 0.2
@@ -203,7 +211,7 @@ def test_legacy_review_macro_keeps_priority_and_controls_have_an_alias(
     ui._wrap_up_spinner = lambda on: None
     ui._files_mark = lambda: 0
     ui._turn_end_line = lambda *a, **kw: "done"
-    ui._expand_mentions = lambda value: value
+    ui._expand_mentions = Mock(side_effect=lambda value: value)
     monkeypatch.setattr(
         "mnemoai.client.ui.chat_interface.notify.notify_turn_end", lambda *a: None
     )
@@ -232,9 +240,13 @@ def test_explicit_details_use_the_pane_without_dispatching_model_input(
         "coverage_gaps": [],
     }
     ui.client = SimpleNamespace(reviewer=reviewer, query=Mock())
-    ui._pinned_reader = SimpleNamespace(show_review_details=Mock(return_value=True))
+    ui._pinned_reader = cast(
+        PinnedPromptReader, SimpleNamespace(show_review_details=Mock(return_value=True))
+    )
     ui._dispatch(command)
+    assert isinstance(ui._pinned_reader.show_review_details, Mock)
     ui._pinned_reader.show_review_details.assert_called_once()
+    assert isinstance(ui._pinned_reader.show_review_details, Mock)
     assert "FULL REPORT" in ui._pinned_reader.show_review_details.call_args.args[0]
     assert "FULL REPORT" not in capsys.readouterr().out
     ui.client.query.assert_not_called()
@@ -276,12 +288,15 @@ def test_explicit_details_keep_a_grey_off_tty_fallback(tmp_path, capsys):
 
 def test_reload_keeps_actor_model_history_and_session_toggle(monkeypatch):
     client = LangGraphClient.__new__(LangGraphClient)
-    client.model, client.agent = object(), SimpleNamespace(messages=["history"])
+    client.model = Mock(spec=BaseChatModel)
+    client.agent = cast(LangGraphAgent, SimpleNamespace(messages=["history"]))
     client.reviewer = review.Reviewer(enabled=True)
     monkeypatch.setattr(review.config, "reload", lambda: None)
     monkeypatch.setitem(review.config._config_data, "REVIEW", {"TIMEOUT": 60})
     assert client.reload_review_settings()
-    assert client.reviewer.enabled and client.agent.messages == ["history"]
+    assert client.reviewer.enabled and require_value(client.agent).messages == [
+        "history"
+    ]
 
 
 def test_enabling_reviewer_in_model_picker_applies_without_restart(monkeypatch):
@@ -308,11 +323,15 @@ def test_enabling_reviewer_in_model_picker_applies_without_restart(monkeypatch):
 def test_unconfigured_reviewer_gets_an_isolated_bounded_model(monkeypatch):
     client = LangGraphClient.__new__(LangGraphClient)
     client._area_model_cache = {}
-    client.llm_controller = SimpleNamespace(
-        build_model_variant=Mock(return_value="REVIEW"), model_name="main"
+    client.llm_controller = cast(
+        LangChainLLMController,
+        SimpleNamespace(
+            build_model_variant=Mock(return_value="REVIEW"), model_name="main"
+        ),
     )
     monkeypatch.setitem(area_models.config._config_data, "AREA_MODELS", {})
     assert client._area_model("REVIEWER") == "REVIEW"
+    assert isinstance(client.llm_controller.build_model_variant, Mock)
     client.llm_controller.build_model_variant.assert_called_once_with(
         {"MAX_TOKENS": 2048},
         callbacks=[],
@@ -322,15 +341,17 @@ def test_unconfigured_reviewer_gets_an_isolated_bounded_model(monkeypatch):
 
 def test_explicit_reviewer_failure_cannot_fall_back_to_actor(monkeypatch):
     client = LangGraphClient.__new__(LangGraphClient)
-    client._area_model_cache, client.model = {}, "ACTOR"
-    client.llm_controller = SimpleNamespace(
-        build_model_variant=Mock(side_effect=RuntimeError("offline"))
+    client._area_model_cache, client.model = {}, cast(BaseChatModel, "ACTOR")
+    client.llm_controller = cast(
+        LangChainLLMController,
+        SimpleNamespace(build_model_variant=Mock(side_effect=RuntimeError("offline"))),
     )
     monkeypatch.setitem(
         area_models.config._config_data, "AREA_MODELS", {"REVIEWER": "side-model"}
     )
     assert client._area_model("REVIEWER") is None
     assert client._area_model("REVIEWER") is None
+    assert isinstance(client.llm_controller.build_model_variant, Mock)
     client.llm_controller.build_model_variant.assert_called_once()
 
 

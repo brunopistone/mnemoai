@@ -7,7 +7,11 @@ confirms the command. These tests cover the label builder and that
 ``_invoke_tool`` starts the spinner, runs the tool, and always stops it.
 """
 
+from typing import cast
+from unittest.mock import Mock
+
 from mnemoai.client.agent.agent import LangGraphAgent
+from mnemoai.utils.formatting.code_formatter import CodeFormatter
 
 
 def _agent():
@@ -102,7 +106,9 @@ class TestInvokeToolSpinner:
         # to the MCP log), so it must animate the spinner like any slow tool —
         # started with the crawl label, then stopped.
         a, events = self._spy_agent()
-        out = a._invoke_tool(_FakeTool(result="page"), "web_crawler", {"url": "http://x"})
+        out = a._invoke_tool(
+            _FakeTool(result="page"), "web_crawler", {"url": "http://x"}
+        )
         assert out == "page"
         assert events[0] == ("start", "Crawling the page")
         assert events[-1] == ("stop", None)
@@ -124,7 +130,9 @@ class TestConfirmRestoresSpinner:
         a = LangGraphAgent.__new__(LangGraphAgent)
         events = []
         a._spinner_snapshot = lambda: (active, label)
-        a._start_spinner = lambda lbl="Thinking": events.append(("start", lbl))
+        a._start_spinner = Mock(
+            side_effect=lambda lbl="Thinking": events.append(("start", lbl))
+        )
         a._stop_spinner = lambda: events.append(("stop", None))
         a._confirm_ui = lambda h, d, c: "yes"
         a._trusted_confirm_categories = set()
@@ -179,7 +187,7 @@ class TestCallModelStartsSpinner:
     def test_spinner_started_before_streaming(self):
         a = _agent()
         events = []
-        a.system_prompt = None
+        a.system_prompt = ""
         a.callbacks = []
         a._start_spinner = lambda label="Thinking": events.append("start")
         a._get_route_model = lambda state: object()
@@ -189,9 +197,9 @@ class TestCallModelStartsSpinner:
             events.append("stream")
             return _AnswerResponse(), False
 
-        a._stream_response = _fake_stream
-        a._extract_thinking = lambda r: None
-        a._extract_visible = lambda c: "done"
+        a._stream_response = Mock(side_effect=_fake_stream)
+        a._extract_thinking = Mock(return_value=None)
+        a._extract_visible = Mock(return_value="done")
 
         a._call_model({"messages": [], "route": None})
 
@@ -237,7 +245,6 @@ class TestToolArgStreamingSpinner:
         a = _agent()
         a.verbose = True
         a.callbacks = [object()]  # non-empty so the spinner logic engages
-        a._code_formatter = None  # not touched (no visible content in these tests)
         events = []
         a._start_spinner = lambda label="Thinking": events.append(("start", label))
         a._stop_spinner = lambda: events.append(("stop", None))
@@ -268,11 +275,18 @@ class TestToolArgStreamingSpinner:
         ans = _Chunk(content="hello")
         a, events = self._agent_recording([r, ans])
         # process_chunk is called on visible content; stub the formatter.
-        a._code_formatter = type("F", (), {"process_chunk": lambda self, c: None,
-                                            "flush": lambda self: None})()
+        a._code_formatter = cast(
+            CodeFormatter,
+            type(
+                "F",
+                (),
+                {"process_chunk": lambda self, c: None, "flush": lambda self: None},
+            )(),
+        )
 
-        a._stream_once(_StubModel([r, ans]), [], {}, print_reasoning=True,
-                       mark_answer=True)
+        a._stream_once(
+            _StubModel([r, ans]), [], {}, print_reasoning=True, mark_answer=True
+        )
 
         assert not any(e[1] == "Preparing tool call" for e in events if e[0] == "start")
 
@@ -289,7 +303,9 @@ class TestToolMarkerStyled:
 
     def test_styled_renders_name_and_arg_block(self, capsys):
         a = self._agent(styled=True)
-        a._print_tool_marker({"name": "fs_read", "args": {"path": "/x.pdf", "mode": "PDF"}})
+        a._print_tool_marker(
+            {"name": "fs_read", "args": {"path": "/x.pdf", "mode": "PDF"}}
+        )
         out = capsys.readouterr().out
         assert "fs_read" in out
         assert "↳ path=/x.pdf" in out and "↳ mode=PDF" in out

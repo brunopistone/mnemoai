@@ -68,6 +68,7 @@ def run(root, command, *, timeout=30):
             stderr=subprocess.STDOUT,
             start_new_session=True,
         )
+        assert proc.stdout is not None  # created with stdout=PIPE
         output = bytearray()
         try:
             with selectors.DefaultSelector() as selector:

@@ -20,11 +20,12 @@ import json
 import time
 
 import pytest
-from langchain_core.messages import AIMessage, HumanMessage
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 
 from mnemoai.client import session_log as slog
 from mnemoai.client.agent.message_codec import convert_strands_messages_to_langchain
 from mnemoai.utils import paths
+from tests.assertions import require_value
 
 
 @pytest.fixture
@@ -75,6 +76,7 @@ class TestWriteAndRead:
     def test_non_object_json_records_are_ignored(self, home):
         log = slog.SessionLog(cwd="/proj")
         log.log_turn(_turn("question", "answer"))
+        assert log.path is not None
         with log.path.open("a") as stream:
             stream.write("[]\nnull\n17\n")
         assert slog.read_session(log.path)["turns"] == 1
@@ -110,6 +112,7 @@ class TestWriteAndRead:
     def test_truncated_last_line_is_tolerated(self, home):
         log = slog.SessionLog(cwd="/proj/a")
         log.log_turn(_turn("q", "a"))
+        assert log.path is not None
         with open(log.path, "a") as f:
             f.write('{"t":"turn","messa')  # killed mid-write
         assert slog.read_session(log.path)["turns"] == 1
@@ -143,7 +146,9 @@ class TestListing:
         second.log_turn(_turn("newer", "y"))
         import os
 
-        os.utime(first.path, (time.time() - 500,) * 2)
+        assert first.path is not None
+        timestamp = time.time() - 500
+        os.utime(first.path, (timestamp, timestamp))
         previews = [s["preview"] for s in slog.list_sessions("/proj/a")]
         assert previews[0] == "newer" and previews[1] == "older"
 
@@ -162,7 +167,7 @@ class TestListing:
     def test_latest_session(self, home):
         log = slog.SessionLog(cwd="/proj/a")
         log.log_turn(_turn("only one", "a"))
-        assert slog.latest_session("/proj/a")["preview"] == "only one"
+        assert require_value(slog.latest_session("/proj/a"))["preview"] == "only one"
 
     def test_latest_none_when_empty(self, home):
         assert slog.latest_session("/proj/empty") is None
@@ -188,6 +193,7 @@ class TestEmptySessionCleanup:
     def test_empty_session_is_discarded(self, home):
         log = slog.SessionLog(cwd="/proj/a")
         path = log.path
+        assert path is not None
         assert path.exists()
         assert log.discard_if_empty() is True
         assert not path.exists()
@@ -196,6 +202,7 @@ class TestEmptySessionCleanup:
         log = slog.SessionLog(cwd="/proj/a")
         log.log_turn(_turn("q", "a"))
         assert log.discard_if_empty() is False
+        assert log.path is not None
         assert log.path.exists()
 
     def test_discard_is_idempotent(self, home):
@@ -211,6 +218,7 @@ class TestEmptySessionCleanup:
         # Point log at the OTHER (non-empty) file; it must refuse to delete it.
         log.path = other.path
         assert log.discard_if_empty() is False
+        assert other.path is not None
         assert other.path.exists()
 
 
@@ -222,17 +230,21 @@ class TestExpiry:
         old.log_turn(_turn("stale", "a"))
         fresh = slog.SessionLog(cwd="/proj/a")
         fresh.log_turn(_turn("current", "a"))
-        os.utime(old.path, (time.time() - 40 * 86400,) * 2)
+        assert old.path is not None
+        timestamp = time.time() - 40 * 86400
+        os.utime(old.path, (timestamp, timestamp))
 
         assert paths.sweep_old_sessions(30) == 1
-        assert not old.path.exists() and fresh.path.exists()
+        assert not require_value(old.path).exists() and require_value(fresh.path).exists()
 
     def test_zero_disables_sweep(self, home):
         import os
 
         log = slog.SessionLog(cwd="/proj/a")
         log.log_turn(_turn("q", "a"))
-        os.utime(log.path, (time.time() - 999 * 86400,) * 2)
+        assert log.path is not None
+        timestamp = time.time() - 999 * 86400
+        os.utime(log.path, (timestamp, timestamp))
         assert paths.sweep_old_sessions(0) == 0
         assert log.path.exists()
 
@@ -243,7 +255,9 @@ class TestExpiry:
         for proj in ("/proj/a", "/proj/b"):
             log = slog.SessionLog(cwd=proj)
             log.log_turn(_turn("q", "a"))
-            os.utime(log.path, (time.time() - 60 * 86400,) * 2)
+            assert log.path is not None
+            timestamp = time.time() - 60 * 86400
+            os.utime(log.path, (timestamp, timestamp))
         assert paths.sweep_old_sessions(30) == 2
 
     def test_saved_conversations_are_never_swept(self, home):
@@ -252,7 +266,8 @@ class TestExpiry:
         conv.write_text("[]")
         import os
 
-        os.utime(conv, (time.time() - 999 * 86400,) * 2)
+        timestamp = time.time() - 999 * 86400
+        os.utime(conv, (timestamp, timestamp))
         paths.sweep_old_sessions(30)
         assert conv.exists()
 
@@ -358,6 +373,7 @@ class TestResumedHistoryIsRecorded:
         # can resume the same point twice.
         a = slog.SessionLog(cwd="/proj/a")
         a.log_turn(_turn("original", "answer"))
+        assert a.path is not None
         before = a.path.read_text()
 
         b = slog.SessionLog(cwd="/proj/a")
@@ -395,6 +411,7 @@ class TestResumedHistoryIsRecorded:
         b = slog.SessionLog(cwd="/proj/a")
         self._seed(b, slog.read_session(a.path))
         assert b.discard_if_empty() is True
+        assert a.path is not None
         assert a.path.exists()  # the source is untouched
 
     def test_a_resume_that_was_used_is_kept(self, home):
@@ -404,6 +421,7 @@ class TestResumedHistoryIsRecorded:
         self._seed(b, slog.read_session(a.path))
         b.log_turn(_turn("something new", "a"))
         assert b.discard_if_empty() is False
+        assert b.path is not None
         assert b.path.exists()
 
 
@@ -564,7 +582,7 @@ class TestCompactionCheckpointIsRestorable:
         log = slog.SessionLog(cwd="/proj/a")
         log._turn = 1  # log_turn would fail the same way; write the record directly
         log.log_compaction(summary="lost", kept=_turn("q", "a"))
-        rec = next(r for r in slog._iter_records(log.path) if r.get("t") == "compact")
+        rec = next(r for r in slog._iter_records(require_value(log.path)) if r.get("t") == "compact")
         assert "summary" not in rec and "messages" not in rec
 
 
@@ -618,7 +636,7 @@ class TestACheckpointSurvivesEveryRestorePath:
         log = slog.SessionLog(cwd="/proj/a")
         log.log_turn(_turn("q", "a"))
         nxt = self._resume(log.path)
-        assert not [r for r in slog._iter_records(nxt.path) if r.get("t") == "compact"]
+        assert not [r for r in slog._iter_records(require_value(nxt.path)) if r.get("t") == "compact"]
 
     def test_a_seeded_checkpoint_is_not_a_turn(self, home):
         nxt = self._resume(self._compacted().path)
@@ -748,7 +766,7 @@ class TestEvictionIsCheckpointedToo:
             lambda msgs: (_ for _ in ()).throw(TypeError("nope")),
         )
         log.log_compaction(kept=_turn("q", "a"))
-        rec = next(r for r in slog._iter_records(log.path) if r.get("t") == "compact")
+        rec = next(r for r in slog._iter_records(require_value(log.path)) if r.get("t") == "compact")
         assert "messages" not in rec and "summary" not in rec
 
 
@@ -805,6 +823,7 @@ class TestBranchingCopiesAndNeverMutates:
 
     def test_the_source_file_is_untouched(self, home):
         log = self._three_turns()
+        assert log.path is not None
         before = log.path.read_bytes()
         slog.branch_session(log.path, through_turn=1)
         assert log.path.read_bytes() == before
@@ -830,6 +849,7 @@ class TestBranchingCopiesAndNeverMutates:
     def test_the_branch_records_where_it_came_from(self, home):
         log = self._three_turns()
         new = slog.branch_session(log.path, through_turn=2)
+        assert new is not None
         recs = list(slog._iter_records(new))
         restore = next(r for r in recs if r.get("t") == "restore")
         assert restore["branched_from"]["through_turn"] == 2
@@ -872,7 +892,7 @@ class TestReopeningABranchKeepsAppending:
         log.log_turn(_turn("q1", "a1"))
         new = slog.branch_session(log.path, through_turn=1)
         slog.SessionLog.reopen(new).log_turn(_turn("q2", "a2"))
-        metas = [r for r in slog._iter_records(new) if r.get("t") == "meta"]
+        metas = [r for r in slog._iter_records(require_value(new)) if r.get("t") == "meta"]
         assert len(metas) == 1
 
     def test_the_turn_counter_continues_instead_of_restarting(self, home):
@@ -884,7 +904,7 @@ class TestReopeningABranchKeepsAppending:
         # Reopen AGAIN (a later /branch or restart) — numbering must not reset.
         r2 = slog.SessionLog.reopen(new)
         r2.log_turn(_turn("b2", "y"))
-        ns = [r["n"] for r in slog._iter_records(new) if r.get("t") == "turn"]
+        ns = [r["n"] for r in slog._iter_records(require_value(new)) if r.get("t") == "turn"]
         assert ns == [1, 2]
 
     def test_a_reopened_branch_is_offered_once_it_has_a_turn(self, home):
@@ -1115,6 +1135,7 @@ class TestAFileThatPinsANarrowerStateStaysOffered:
         parent, child, restored = self._resumed([("early work", "a1")])
         child.log_compaction(summary="they discussed early work", kept=restored[1:])
         assert child.discard_if_empty() is False
+        assert child.path is not None
         assert child.path.exists()
 
         rows = slog.list_sessions(cwd="/proj/a")
@@ -1265,12 +1286,12 @@ def test_long_inflight_checkpoint_uses_digest_and_restores_without_replay(tmp_pa
 
     monkeypatch.setenv("MNEMOAI_HOME", str(tmp_path))
     log = slog.SessionLog(cwd=str(tmp_path))
-    prefix = [HumanMessage(content="Original task")]
+    prefix: list[BaseMessage] = [HumanMessage(content="Original task")]
     prefix.extend(AIMessage(content=f"step {i}: " + "evidence " * 200) for i in range(30))
     log.begin_turn(prefix)
     log.log_compaction(summary="Completed those steps; finish the remaining work.", kept=[])
     log.log_turn(prefix + [AIMessage(content="Finished")])
-    records = [json.loads(line) for line in log.path.read_text().splitlines()]
+    records = [json.loads(line) for line in require_value(log.path).read_text().splitlines()]
     checkpoint = next(r for r in records if r.get("t") == "compact")
     assert "prefix" not in checkpoint["included_turn"]
     assert checkpoint["included_turn"]["prefix_count"] == len(prefix)

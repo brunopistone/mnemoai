@@ -16,33 +16,33 @@ while it works. Start with a workflow, then explore the capabilities it uses.
 
 - **Sessions and history**
 
-    Resume, name, branch, or rewind a conversation.
+  Resume, name, branch, or rewind a conversation.
 
-    [Manage sessions →](sessions.md)
+  [Manage sessions →](sessions.md)
 
 - **Queue, steer, and cancel**
 
-    Send guidance to the current task or save a separate task for later.
+  Send guidance to the current task or save a separate task for later.
 
-    [Control pending work →](queue.md)
+  [Control pending work →](queue.md)
 
 - **Long-running work**
 
-    Continue through execution checkpoints and conversation compaction.
+  Continue through execution checkpoints and conversation compaction.
 
-    [Understand continuation →](long-running-work.md)
+  [Understand continuation →](long-running-work.md)
 
 - **Sub-agents and orchestration**
 
-    Delegate useful independent work and receive the results in the main conversation.
+  Delegate useful independent work and receive the results in the main conversation.
 
-    [Understand delegation →](../guides/orchestration.md)
+  [Understand delegation →](../guides/orchestration.md)
 
 - **Peer review**
 
-    Ask an optional reviewer to assess work and return evidence-based feedback.
+  Ask an optional reviewer to assess work and return evidence-based feedback.
 
-    [Use peer review →](../guides/peer-review.md)
+  [Use peer review →](../guides/peer-review.md)
 
 </div>
 

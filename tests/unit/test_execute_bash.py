@@ -19,6 +19,7 @@ from mnemoai.server.tools.execute_bash import (
     _truncate_output,
     register_execute_bash_tools,
 )
+from tests.fixtures.tool_registry import ToolRegistry
 
 
 @pytest.fixture(autouse=True)
@@ -29,24 +30,10 @@ def _clean_tracked_cwd():
     shell_state.reset_cwd()
 
 
-class _CapturingMCP:
-    """Minimal stand-in for FastMCP that captures registered tool functions."""
-
-    def __init__(self):
-        self.registered = {}
-
-    def tool(self):
-        def decorator(func):
-            self.registered[func.__name__] = func
-            return func
-
-        return decorator
-
-
 @pytest.fixture
 def execute_bash():
-    mcp = _CapturingMCP()
-    register_execute_bash_tools(mcp)
+    mcp = ToolRegistry()
+    register_execute_bash_tools(mcp.server)
     return mcp.registered["execute_bash"]
 
 

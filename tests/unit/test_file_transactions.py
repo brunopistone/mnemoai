@@ -11,26 +11,16 @@ import pytest
 from mnemoai.server.tools import file_transaction, read_state
 from mnemoai.server.tools.file_edit import register_edit_tools
 from mnemoai.server.tools.fs_write import register_fs_write_tools
-
-
-class Registry:
-    def __init__(self):
-        self.tools = {}
-
-    def tool(self):
-        def register(fn):
-            self.tools[fn.__name__] = fn
-            return fn
-        return register
+from tests.fixtures.tool_registry import ToolRegistry
 
 
 @pytest.fixture
 def tools():
-    registry = Registry()
-    register_edit_tools(registry)
-    register_fs_write_tools(registry)
+    registry = ToolRegistry()
+    register_edit_tools(registry.server)
+    register_fs_write_tools(registry.server)
     read_state.reset()
-    yield registry.tools
+    yield registry.registered
     read_state.reset()
 
 

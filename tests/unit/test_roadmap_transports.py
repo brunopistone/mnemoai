@@ -10,6 +10,7 @@ from mcp import StdioServerParameters
 from mnemoai.client import file_checkpoints, remote_mcp
 from mnemoai.client.mcp_config import load_external_servers
 from mnemoai.client.mcp_tool_wrapper import MCPClientWrapper
+from mnemoai.client.remote_mcp import RemoteServer
 from mnemoai.server import tool_state
 from mnemoai.server.tools.file_transaction import write_bytes
 
@@ -120,6 +121,7 @@ def test_http_config_and_scoped_tool_policy(tmp_path):
         )
     )
     (server,) = load_external_servers(p)
+    assert isinstance(server.params, RemoteServer)
     assert server.name == "good" and server.params.issuer == "https://auth.example"
     tool = SimpleNamespace(
         name="upload", mcp_client=SimpleNamespace(permission_rules=server.permissions)

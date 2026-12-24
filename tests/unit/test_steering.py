@@ -6,16 +6,16 @@ ephemeral-strip that keeps the injected block out of stored history (so
 compaction never summarizes it), and that the block never reaches the router.
 """
 
-
 import re
 from pathlib import Path
 from types import SimpleNamespace
+from typing import cast
 
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage
 
-from mnemoai.client.agent.agent import LangGraphAgent
-from mnemoai.client.agent.router import is_trivial_query
+from mnemoai.client.agent.agent import AgentState, LangGraphAgent
+from mnemoai.client.agent.router import QueryRouter, is_trivial_query
 from mnemoai.client.memory import steering_store
 from mnemoai.client.memory.steering_store import SteeringStore
 from mnemoai.utils import paths
@@ -442,8 +442,8 @@ class TestSteeringDoesNotCorruptRouting:
                 seen.append(query)
                 return "simple_qa"
 
-        agent.router = _Router()
-        state = {"messages": [self._steered("What time is it?")]}
+        agent.router = cast(QueryRouter, _Router())
+        state: AgentState = {"messages": [self._steered("What time is it?")]}
         assert agent._classify(state) == {"route": "simple_qa"}
         assert seen == ["What time is it?"]
 

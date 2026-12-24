@@ -76,6 +76,7 @@ def _get_cached_summary(key: str) -> str | None:
     Returns:
         Cached summary or None if not found
     """
+    conn = None
     try:
         db_path = _get_cache_db_path()
 
@@ -88,7 +89,8 @@ def _get_cached_summary(key: str) -> str | None:
         return None
     finally:
         try:
-            conn.close()
+            if conn is not None:
+                conn.close()
         except Exception:
             pass
 
@@ -103,6 +105,7 @@ def _set_cached_summary(key: str, summary: str) -> None:
     Returns:
         None
     """
+    conn = None
     try:
         db_path = _get_cache_db_path()
 
@@ -117,7 +120,8 @@ def _set_cached_summary(key: str, summary: str) -> None:
         logger.exception("Failed to write summary cache")
     finally:
         try:
-            conn.close()
+            if conn is not None:
+                conn.close()
         except Exception:
             pass
 
@@ -291,8 +295,12 @@ def __summarize_with_model(text: str, context: str = "") -> str:
         if response is None:
             return text[:2000] + "...[model initialization failed]"
 
+        from mnemoai.client.agent.reasoning_utils import extract_visible_text
+
         response_text = (
-            response.content if hasattr(response, "content") else str(response)
+            extract_visible_text(response.content)
+            if hasattr(response, "content")
+            else str(response)
         )
 
         return (

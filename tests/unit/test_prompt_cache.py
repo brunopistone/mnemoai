@@ -12,11 +12,15 @@ Pure logic: no LLM, no config.yaml, no network.
 import ast
 import pathlib
 import re
+from typing import cast
 
+from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import SystemMessage
+from langchain_core.tools import BaseTool
 
 from mnemoai.client.agent.agent import LangGraphAgent
 from mnemoai.models import prompt_cache
+from tests.assertions import require_instance
 
 
 def _bedrock(name="us.anthropic.claude-sonnet-4-5-20250929-v1:0", **extra):
@@ -29,6 +33,8 @@ def _mantle(protocol="anthropic", name="claude-opus-5", **extra):
 
 class _Model:
     """Chat-model stand-in recording the kwargs bound onto it."""
+
+    tools: list
 
     def __init__(self, model_id=""):
         self.model_id = model_id
@@ -82,8 +88,12 @@ class TestPolicyProviderGating:
         # Bedrock REJECTS a cachePoint for a family that can't cache.
         assert prompt_cache.policy(_bedrock("amazon.nova-pro-v1:0")).enabled
         assert prompt_cache.policy(_bedrock("eu.anthropic.claude-haiku-4-5")).enabled
-        assert not prompt_cache.policy(_bedrock("meta.llama3-3-70b-instruct-v1:0")).enabled
-        assert not prompt_cache.policy(_bedrock("mistral.mistral-large-2407-v1:0")).enabled
+        assert not prompt_cache.policy(
+            _bedrock("meta.llama3-3-70b-instruct-v1:0")
+        ).enabled
+        assert not prompt_cache.policy(
+            _bedrock("mistral.mistral-large-2407-v1:0")
+        ).enabled
         assert not prompt_cache.policy(_bedrock("")).enabled
 
     def test_missing_section_is_off(self):
@@ -120,7 +130,9 @@ class TestTTL:
         assert prompt_cache.policy(_bedrock()).control["ttl"] == "5m"
 
     def test_one_hour_is_honored(self):
-        assert prompt_cache.policy(_bedrock(PROMPT_CACHE_TTL="1h")).control["ttl"] == "1h"
+        assert (
+            prompt_cache.policy(_bedrock(PROMPT_CACHE_TTL="1h")).control["ttl"] == "1h"
+        )
         assert prompt_cache.ttl({"PROMPT_CACHE_TTL": " 1H "}) == "1h"
 
     def test_an_unrecognized_ttl_lands_on_the_cheap_default(self):
@@ -132,7 +144,8 @@ class TestTTL:
         # Anthropic requires `type`; Bedrock ignores it and reads only a non-default
         # `ttl` — one dict serves both expansions.
         assert prompt_cache.policy(_bedrock()).control == {
-            "type": "ephemeral", "ttl": "5m"
+            "type": "ephemeral",
+            "ttl": "5m",
         }
 
 
@@ -144,9 +157,12 @@ class TestSystemMarkerAsymmetry:
 
     def test_anthropic_transports_mark_it(self):
         assert prompt_cache.policy(_mantle()).mark_system is True
-        assert prompt_cache.policy(
-            {"TYPE": "anthropic", "NAME": "claude-opus-4-20250514"}
-        ).mark_system is True
+        assert (
+            prompt_cache.policy(
+                {"TYPE": "anthropic", "NAME": "claude-opus-4-20250514"}
+            ).mark_system
+            is True
+        )
 
     def test_off_marks_nothing(self):
         assert prompt_cache.OFF.mark_system is False
@@ -201,11 +217,15 @@ class TestSystemMessage:
         assert msg.content == "You are an agent."
 
     def test_plain_on_bedrock(self):
-        msg = prompt_cache.system_message("You are an agent.", prompt_cache.policy(_bedrock()))
+        msg = prompt_cache.system_message(
+            "You are an agent.", prompt_cache.policy(_bedrock())
+        )
         assert msg.content == "You are an agent."
 
     def test_marked_on_the_anthropic_transports(self):
-        msg = prompt_cache.system_message("You are an agent.", prompt_cache.policy(_mantle()))
+        msg = prompt_cache.system_message(
+            "You are an agent.", prompt_cache.policy(_mantle())
+        )
         assert msg.content == [
             {
                 "type": "text",
@@ -216,7 +236,10 @@ class TestSystemMessage:
 
     def test_empty_text_stays_a_plain_message(self):
         # A marked empty block is a request error, not an empty cache entry.
-        assert prompt_cache.system_message("", prompt_cache.policy(_mantle())).content == ""
+        assert (
+            prompt_cache.system_message("", prompt_cache.policy(_mantle())).content
+            == ""
+        )
 
 
 class TestAgentChokepoints:
@@ -232,27 +255,36 @@ class TestAgentChokepoints:
     def test_bind_tools_binds_the_subset_then_the_marker(self):
         a = self._agent(prompt_cache.policy(_bedrock()))
         tools = [_Tool("fs_read")]
-        bound = a._bind_tools(_Model("claude-sonnet-4-5"), tools)
+        assert tools is not None
+        bound = a._bind_tools(
+            cast(BaseChatModel, _Model("claude-sonnet-4-5")),
+            cast(list[BaseTool], tools),
+        )
         assert bound.bound_kwargs["cache_control"]["ttl"] == "5m"
 
     def test_bind_tools_without_tools_still_marks(self):
         # A route with an empty tool subset (simple_qa) uses the bare model.
         a = self._agent(prompt_cache.policy(_bedrock()))
-        bound = a._bind_tools(_Model("claude-sonnet-4-5"), [])
+        bound = a._bind_tools(cast(BaseChatModel, _Model("claude-sonnet-4-5")), [])
         assert bound.bound_kwargs["cache_control"]["type"] == "ephemeral"
 
     def test_a_stub_agent_without_a_policy_gets_the_plain_binding(self):
         # Tests build agents via __new__; a missing policy must not raise.
         a = self._agent()
         model = _Model("claude")
-        assert a._bind_tools(model, None) is model
+        assert a._bind_tools(cast(BaseChatModel, model), None) is model
         assert a._system_message().content == "SYSTEM"
 
     def test_system_message_uses_the_agent_prompt_by_default(self):
         a = self._agent(prompt_cache.policy(_mantle()))
-        assert a._system_message().content[0]["text"] == "SYSTEM"
+        assert (
+            require_instance(a._system_message().content[0], dict)["text"] == "SYSTEM"
+        )
         # An explicit prompt (worker loop / sub-agent) is marked the same way.
-        assert a._system_message("WORKER").content[0]["text"] == "WORKER"
+        assert (
+            require_instance(a._system_message("WORKER").content[0], dict)["text"]
+            == "WORKER"
+        )
 
 
 class TestNoBypass:
@@ -261,7 +293,10 @@ class TestNoBypass:
     def _agent_sources(self):
         agent_dir = (
             pathlib.Path(__file__).resolve().parents[2]
-            / "src" / "mnemoai" / "client" / "agent"
+            / "src"
+            / "mnemoai"
+            / "client"
+            / "agent"
         )
         return sorted(agent_dir.glob("*.py"))
 
@@ -293,6 +328,10 @@ class TestNoBypass:
         # _system_message(); the orchestrator/aggregator one-offs are unaffected.
         src = (
             pathlib.Path(__file__).resolve().parents[2]
-            / "src" / "mnemoai" / "client" / "agent" / "agent.py"
+            / "src"
+            / "mnemoai"
+            / "client"
+            / "agent"
+            / "agent.py"
         ).read_text()
         assert not re.findall(r"SystemMessage\(\s*content=[^)]*sys(?:tem)?_prompt", src)

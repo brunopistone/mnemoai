@@ -4,12 +4,25 @@ import operator
 import os
 import queue
 import re
-import sys  # noqa: F401  — tests patch agent_mod.sys.stdin.isatty (the confirm gate reads the same sys.stdin)
+import sys
 import threading
 import time
 from functools import wraps
 from itertools import count
-from typing import Annotated, Any, Callable, Dict, List, Optional, Sequence, TypedDict
+from typing import (
+    TYPE_CHECKING,
+    Annotated,
+    Any,
+    Callable,
+    Dict,
+    Hashable,
+    List,
+    Mapping,
+    NotRequired,
+    Optional,
+    Sequence,
+    TypedDict,
+)
 
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import (
@@ -19,9 +32,11 @@ from langchain_core.messages import (
     SystemMessage,
     ToolMessage,
 )
+from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import BaseTool
 from langgraph.errors import GraphRecursionError
 from langgraph.graph import END, StateGraph
+from langgraph.graph.state import CompiledStateGraph
 
 from mnemoai.client import hooks, usage_tracker
 from mnemoai.client.agent import (
@@ -54,7 +69,7 @@ from mnemoai.client.agent.reasoning_utils import (
     restore_reasoning,
     without_reasoning,
 )
-from mnemoai.client.agent.router import ROUTE_TOOLS, is_trivial_query
+from mnemoai.client.agent.router import ROUTE_TOOLS, QueryRouter, is_trivial_query
 from mnemoai.client.file_ledger import FileLedger
 from mnemoai.client.memory.playbook_context import (
     refresh_messages as refresh_playbook_messages,
@@ -105,22 +120,44 @@ class _EmptyStream(Exception):
 _DIAGNOSTIC_PROBE_SECONDS = 15.0
 
 
+if TYPE_CHECKING:
+    from mnemoai.client.durable_task import Task
+    from mnemoai.client.provenance import ProvenanceLog
+    from mnemoai.client.request_budget import RequestBudget
+    from mnemoai.client.review_evidence import Capture
+    from mnemoai.client.session_log import SessionLog
+    from mnemoai.client.work_review import WorkReview
+
+
 class AgentState(TypedDict):
     """State schema for the LangGraph agent."""
 
-    messages: Annotated[Sequence[BaseMessage], operator.add]
-    thinking: Optional[str]
-    route: Optional[str]
+    messages: Annotated[list[BaseMessage], operator.add]
+    thinking: NotRequired[str | None]
+    route: NotRequired[str | None]
     # Subtasks the `decompose` node produced, read by `_route_after_decompose`
     # (route on count) and `_orchestrate` (execute). Plain LastValue channel — no
     # reducer, so it never touches the `messages` operator.add. Absent for
     # trivial/plan turns and for direct `_orchestrate` callers (which decompose
     # internally); readers use `state.get("subtasks")` so a missing key is safe.
-    subtasks: Optional[List[Dict[str, Any]]]
+    subtasks: NotRequired[List[Dict[str, Any]] | None]
 
 
 class LangGraphAgent:
     """LangGraph-based agent with streaming support."""
+
+    _confirm_ui: Callable[[str, str, str], str] | None
+    _question_ui: Callable[[str, list[str], bool], object] | None
+    reasoning_sink: turn_view.ReasoningStatus | None
+    steps_sink: turn_view.StepStatus | None
+    session_log: "SessionLog | None"
+    provenance: "ProvenanceLog | None"
+    _request_budget: "RequestBudget"
+    _durable_task: "Task | None"
+    _on_background_complete: Callable[[str], None]
+    _execution_policy: Callable[[str, dict], str | None]
+    _worker_compact_provider: Callable[..., list | None]
+    _subagent_model_factory: Callable[[str], BaseChatModel | None]
 
     # Task-agnostic "meta" tools bound on EVERY route (incl. no-tools simple_qa),
     # since a matching query can classify onto any route: memory ("remember
@@ -186,11 +223,11 @@ class LangGraphAgent:
     def __init__(
         self,
         model: BaseChatModel,
-        tools: List[BaseTool],
+        tools: Sequence[BaseTool],
         system_prompt: str = "",
         verbose: bool = False,
-        callbacks: List[Any] = None,
-        router=None,
+        callbacks: List[Any] | None = None,
+        router: QueryRouter | None = None,
         tool_routes: Optional[Dict[str, Optional[List[str]]]] = None,
         orchestrator_enabled: bool = False,
         plan_mode_provider: Optional[Callable[[], bool]] = None,
@@ -221,7 +258,7 @@ class LangGraphAgent:
         # runs never block. `_plan_approval_ui(plan) -> "approve"|"edit"|
         # "keep_planning"`; `_exit_plan_mode_provider(plan)` flips plan mode off +
         # persists the plan.
-        self._plan_approval_ui: Optional[Callable[[str], str]] = None
+        self._plan_approval_ui: Optional[Callable[[str], tuple[str, str]]] = None
         self._exit_plan_mode_provider: Optional[Callable[[str], None]] = None
         # Commands pre-approved by an approved plan (exit_plan_mode allowed_bash):
         # they skip the per-command confirmation prompt during execution.
@@ -270,13 +307,13 @@ class LangGraphAgent:
         # the answer that addresses them.
         self._on_mid_turn_delivered: Optional[Callable[[List[str]], None]] = None
         self.model = model
-        self.tools = tools
+        self.tools = tools if isinstance(tools, list) else list(tools)
         self.system_prompt = system_prompt
-        self._playbook_context_provider = None
-        self._review_capture = None
+        self._playbook_context_provider: Callable[[], str] | None = None
+        self._review_capture: "Capture | None" = None
         self._review_excluded = threading.local()
-        self._completion_supervisor = None
-        self._work_review = None
+        self._completion_supervisor: Callable[..., None] | None = None
+        self._work_review: "WorkReview | None" = None
         self.verbose = verbose
         self.callbacks = callbacks or []
         # When True (pinned-input UI), reasoning is buffered into a collapsed
@@ -440,7 +477,7 @@ class LangGraphAgent:
                 tools_by_route[route_name] = route_tools
                 models_by_route[route_name] = self._bind_tools(model, route_tools)
         # No partial update if a provider rejects a schema in any route.
-        self.tools = tools
+        self.tools = tools if isinstance(tools, list) else list(tools)
         self.model_with_tools = model_with_tools
         self.external_tools = external_tools
         self.tools_by_route = tools_by_route
@@ -462,7 +499,7 @@ class LangGraphAgent:
             bound, getattr(self, "_cache_policy", prompt_cache.OFF)
         )
 
-    def _system_message(self, text: str = None) -> SystemMessage:
+    def _system_message(self, text: str | None = None) -> SystemMessage:
         """The system prompt as a message, carrying a cache breakpoint where the
         transport wants one (see :func:`prompt_cache.system_message`)."""
         return prompt_cache.system_message(
@@ -588,7 +625,7 @@ class LangGraphAgent:
         else:
             tl.value = value
 
-    def _build_graph(self) -> StateGraph:
+    def _build_graph(self) -> CompiledStateGraph:
         """Build and compile the LangGraph state graph."""
         workflow = StateGraph(AgentState)
 
@@ -649,7 +686,7 @@ class LangGraphAgent:
             {"continue": "agent", "end": END},
         )
         workflow.add_edge("deliver", "agent")
-        entries = {name: name for name in ("agent", "tools", "deliver")}
+        entries: dict[Hashable, str] = {name: name for name in ("agent", "tools", "deliver")}
         if self.router:
             entries["classifier"] = "classifier"
             if self.orchestrator_enabled:
@@ -702,7 +739,7 @@ class LangGraphAgent:
         self._turn_seed_len = len(completed)
         self._last_input_tokens = None  # recount the newly published tool results
         log = getattr(self, "session_log", None)
-        if callable(getattr(log, "begin_turn", None)):
+        if log is not None and callable(getattr(log, "begin_turn", None)):
             log.begin_turn(turn_log)
         compact = getattr(self, "_compact_provider", None)
         if compact is not None:
@@ -829,7 +866,7 @@ class LangGraphAgent:
         # but which would otherwise dominate the classification (see
         # _last_human_query).
         query = self._last_human_query(messages)
-        route = self.router.classify(query, context)
+        route = self.router.classify(query, context) if self.router is not None else "full"
         logger.debug(f"Query routed to: {route}")
         return {"route": route}
 
@@ -1309,7 +1346,7 @@ class LangGraphAgent:
         decomposer only needs to know what ran, so tool blocks are flattened to
         text first.
         """
-        messages = [SystemMessage(content=orchestrator_prompt)]
+        messages: list[BaseMessage] = [SystemMessage(content=orchestrator_prompt)]
         if history:
             messages.extend(message_sanitizer.flatten_tool_blocks(history))
         messages.append(HumanMessage(content=query))
@@ -2546,7 +2583,7 @@ class LangGraphAgent:
             )
             if not quiet:
                 self._start_spinner()
-        return response, had_reasoning
+        raise RuntimeError("Stream retry loop ended without an outcome")
 
     def _diagnose_empty_stream(
         self, active_model, messages: list, exc: Exception
@@ -2901,7 +2938,7 @@ class LangGraphAgent:
         response = None
         styled = getattr(self, "styled_turn_view", False)
         sink = getattr(self, "reasoning_sink", None) if styled else None
-        preview_answer = getattr(sink, "preview_answer", None)
+        answer_prefix = self._answer_prefix() if mark_answer else ""
         # Providers may interleave answer and reasoning deltas in either order.
         # Scrollback is append-only. Preview the answer in the mutable pinned
         # region while the reasoning channel is open, then commit it once.
@@ -2915,9 +2952,7 @@ class LangGraphAgent:
         def write_answer(text):
             nonlocal formatter
             if formatter is None:
-                formatter = CodeFormatter(
-                    prefix=self._answer_prefix() if mark_answer else ""
-                )
+                formatter = CodeFormatter(prefix=answer_prefix)
                 self._code_formatter = formatter
             formatter.process_chunk(text)
             if text.strip():
@@ -2937,7 +2972,9 @@ class LangGraphAgent:
                 chunk_content, reasoning_content = self._extract_content(chunk)
 
                 # The pinned spinner stays active during the reasoning preview.
-                will_show_reasoning = reasoning_content and show_reasoning and not styled
+                will_show_reasoning = (
+                    reasoning_content and show_reasoning and not styled
+                )
                 if (
                     first_token
                     and (chunk_content or will_show_reasoning)
@@ -2951,11 +2988,8 @@ class LangGraphAgent:
                         # Buffer for the final block; also feed the live sink.
                         if reasoning_started is None:
                             reasoning_started = time.monotonic()
-                            if sink is not None and not reasoning_buf:
-                                sink.start(reasoning_started)
-                        reasoning_buf.append(reasoning_content)
-                        if sink is not None:
-                            sink.append(reasoning_content)
+                        if sink is None:
+                            reasoning_buf.append(reasoning_content)
                     else:
                         print(f"\033[90m{reasoning_content}\033[0m", end="", flush=True)
                     had_reasoning = True
@@ -2982,16 +3016,35 @@ class LangGraphAgent:
                         if reasoning_started is not None:
                             reasoning_seconds += time.monotonic() - reasoning_started
                             reasoning_started = None
-                        pending_answer.append(chunk_content)
-                        if preview_answer is not None:
-                            preview_answer(chunk_content)
+                        if sink is None:
+                            pending_answer.append(chunk_content)
                     else:
                         write_answer(chunk_content)
 
+                if (
+                    sink is not None
+                    and show_reasoning
+                    and (chunk_content or reasoning_content)
+                ):
+                    sink.update(
+                        reasoning_content,
+                        chunk_content,
+                        started=reasoning_started,
+                        seconds=reasoning_seconds,
+                        prefix=answer_prefix,
+                    )
                 response = chunk if response is None else response + chunk
 
-            if sink is not None:
-                sink.stop()
+            if sink is not None and show_reasoning:
+                transcript, answered = sink.final_output(time.monotonic())
+                if transcript:
+                    # patch_stdout queues newline-terminated writes. Hand off the
+                    # complete turn before finally retires the live projection.
+                    sys.stdout.write(transcript + "\n")
+                    sys.stdout.flush()
+                if answered:
+                    self._answer_displayed = True
+                return response, had_reasoning and not answered
             if reasoning_buf:
                 if reasoning_started is not None:
                     reasoning_seconds += time.monotonic() - reasoning_started
@@ -3017,8 +3070,6 @@ class LangGraphAgent:
             # task CONTINUES, instead of this turn dead-ending. Re-raise a typed
             # marker so the caller distinguishes it from a generic stream error.
             if self._is_context_overflow_error(e):
-                if sink is not None:
-                    sink.stop()
                 raise _ContextOverflow(e) from e
             # A stream that yielded NOTHING is the one failure with no provider
             # detail in it (see _EmptyStream). Mark it by type so the caller can
@@ -3031,8 +3082,6 @@ class LangGraphAgent:
                 and not isinstance(e, _StreamIdleTimeout)
                 and not self._is_transient_network_error(e)
             ):
-                if sink is not None:
-                    sink.stop()
                 raise _EmptyStream(e) from e
             # Any other stream error (idle timeout, transient network drop, or a
             # mid-stream API error like a 500/overloaded/api_error): RE-RAISE so
@@ -3044,8 +3093,6 @@ class LangGraphAgent:
             # STREAM keeps the turn interruptible and idle-timeout-protected. Any
             # partial output is discarded — a mid-stream failure can't be resumed
             # and partial reasoning would be invalid anyway.
-            if sink is not None:
-                sink.stop()
             raise
         finally:
             # Never leave a lingering transient block (cancel / error / no flush).
@@ -3065,7 +3112,7 @@ class LangGraphAgent:
             return review_view.draft_prefix() + self._answer_marker()
         return self._answer_marker()
 
-    def _emit_answer(self, text: str) -> None:
+    def _emit_answer(self, text: str | None) -> None:
         """Display an answer that was PRODUCED WITHOUT STREAMING, rendered exactly
         like a streamed one (``●`` marker + markdown via ``CodeFormatter``).
 
@@ -3213,11 +3260,11 @@ class LangGraphAgent:
         return tool_formatting.elide_middle(text, limit)
 
     @staticmethod
-    def _format_tool_call(tool_call: dict) -> str:
+    def _format_tool_call(tool_call: Mapping[str, Any]) -> str:
         """Delegates to :func:`tool_formatting.format_tool_call`."""
         return tool_formatting.format_tool_call(tool_call)
 
-    def _print_tool_marker(self, tool_call: dict) -> None:
+    def _print_tool_marker(self, tool_call: Mapping[str, Any]) -> None:
         """Print one tool-call marker: the styled name + ↳arg block (pinned UI)
         or the plain ``[⚙ …]`` marker. Shared by both tool-exec chokepoints so
         the main loop and the worker loop render identically."""
@@ -3253,7 +3300,7 @@ class LangGraphAgent:
             text, getattr(self, "_max_tool_result_chars", 100_000)
         )
 
-    def _is_blocked_by_plan_mode(self, tool_name: str, tool_args: dict = None) -> bool:
+    def _is_blocked_by_plan_mode(self, tool_name: str, tool_args: dict | None = None) -> bool:
         """True when plan mode is active and this tool/call would mutate.
 
         Thin wrapper over :func:`plan_policy.is_blocked_by_plan_mode` that reads
@@ -3283,7 +3330,7 @@ class LangGraphAgent:
         """Delegates to :func:`plan_policy.plan_mode_block_message`."""
         return plan_policy.plan_mode_block_message(tool_name)
 
-    def _handle_exit_plan_mode(self, plan: str, allowed_bash: list = None) -> str:
+    def _handle_exit_plan_mode(self, plan: str, allowed_bash: list | None = None) -> str:
         """Drive the plan-approval flow for an ``exit_plan_mode`` call; returns
         the ToolMessage content the model sees next.
 
@@ -3356,7 +3403,7 @@ class LangGraphAgent:
             "The approved plan:\n\n" + plan + note
         )
 
-    def _handle_ask_user_question(self, question, options, multiple=False) -> str:
+    def _handle_ask_user_question(self, question, options, multiple: bool | None = False) -> str:
         """Delegates to :func:`ask_user.ask`."""
         return ask_user.ask(self, question, options, multiple)
 
@@ -3727,7 +3774,7 @@ class LangGraphAgent:
         """Remove ephemeral per-turn reminder blocks from a prompt for storage."""
         return cls._EPHEMERAL_BLOCK_RE.sub("", text)
 
-    def invoke(self, prompt: str, *, request: str = None) -> str:
+    def invoke(self, prompt: str, *, request: str | None = None) -> str:
         """Run one task with instructions that survive its execution checkpoints."""
         context = (
             prompt[: -len(request)] if request and prompt.endswith(request) else ""
@@ -3911,7 +3958,7 @@ class LangGraphAgent:
         # last snapshot before the limit IS the work so far.
         result = None
         steps_used = 0
-        run_config = {"recursion_limit": self.recursion_limit}
+        run_config: RunnableConfig = {"recursion_limit": self.recursion_limit}
         # `stream` is the compiled-graph API; fall back to `invoke` for any
         # graph-like object that only implements that (keeps a minimal stub or an
         # embedded custom graph working — it just can't recover a limit hit).
@@ -4071,6 +4118,8 @@ class LangGraphAgent:
             # the UI takes back (reclaim_mid_turn) and runs as its own turn.
             mid_turn.close(self)
 
+        if result is None:
+            raise RuntimeError("The agent graph returned no state")
         final_messages = result["messages"]
         self._thinking = result.get("thinking")
         self._commit_turn(result, turn_log)
@@ -4102,7 +4151,7 @@ class LangGraphAgent:
         return fallback
 
     def _commit_turn(
-        self, result: dict, turn_log: List[BaseMessage], log: bool = True
+        self, result: Mapping[str, Any], turn_log: List[BaseMessage], log: bool = True
     ) -> List[BaseMessage]:
         """Move a graph run's NEW messages into history + the session log.
 

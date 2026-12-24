@@ -105,7 +105,7 @@ def _numstat_path(raw: str) -> str:
     return raw.split("=>")[-1].strip()
 
 
-def parse_numstat(text: str) -> List[Change]:
+def parse_numstat(text: str | None) -> List[Change]:
     """Parse ``git diff --numstat`` output into :class:`Change` rows.
 
     Pure. A binary file's counts are ``-``/``-`` in this format, which is why the
@@ -355,7 +355,7 @@ def file_report(client: Any, path: str, cwd: Optional[str] = None) -> str:
         # changed, or one git has never seen. Only the second is all-additions —
         # conflating them showed every unchanged file as brand new.
         diff = _untracked_as_diff(absolute, rel)
-    if not (diff or "").strip():
+    if diff is None or not diff.strip():
         return f"{_BOLD}{rel}{_RESET}\n\n  {_GRAY}No uncommitted changes.{_RESET}"
 
     colored, dropped = colorize(diff)

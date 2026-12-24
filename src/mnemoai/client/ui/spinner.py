@@ -26,7 +26,7 @@ class SpinnerStatus:
         self.label = "Thinking"
         self._turn_start = None
 
-    def set(self, active: bool, label: str = None) -> None:
+    def set(self, active: bool, label: str | None = None) -> None:
         with self._lock:
             self.active = active
             if label is not None:
@@ -69,7 +69,7 @@ class Spinner:
     avoiding collision with prompt_toolkit's redraw.
     """
 
-    def __init__(self, sink: SpinnerStatus = None) -> None:
+    def __init__(self, sink: SpinnerStatus | None = None) -> None:
         self.spinning = False
         self.thread = None
         self.label = "Thinking"

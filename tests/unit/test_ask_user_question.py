@@ -6,10 +6,14 @@ a UI nobody can see would block the turn forever (a background sub-agent parked 
 a picker that never paints has no way out).
 """
 
+import threading
+from unittest.mock import Mock
+
 import pytest
 
 from mnemoai.client.agent import ask_user
 from mnemoai.client.agent.agent import LangGraphAgent
+from tests.assertions import require_value
 
 
 class _Stub:
@@ -24,7 +28,7 @@ class _Stub:
     def _is_headless(self):
         return self._headless
 
-    def _spinner_snapshot(self):
+    def _spinner_snapshot(self) -> tuple[bool, str]:
         return (True, "Thinking")
 
     def _stop_spinner(self):
@@ -340,7 +344,7 @@ class TestAQuestionCanHaveMoreThanOneAnswer:
         assert ask_user.picker_reply_many(["a", ask_user.DISCUSS], "") == (None, "")
 
     def test_duplicate_ticks_collapse(self):
-        assert ask_user.picker_reply_many(["a", "a", "b"], "")[0] == ["a", "b"]
+        assert require_value(ask_user.picker_reply_many(["a", "a", "b"], ""))[0] == ["a", "b"]
 
     def test_a_list_reply_is_read_as_a_multi_choice(self):
         assert ask_user.normalize_reply((["a", "b"], "note")) == (
@@ -418,10 +422,10 @@ class TestTheToolIsWiredIn:
 
     def test_the_intercept_returns_a_tool_message(self):
         agent = LangGraphAgent.__new__(LangGraphAgent)
-        agent._question_ui = lambda q, o, m: "SQLite"
-        agent._headless_tl = None
+        agent._question_ui = Mock(return_value="SQLite")
+        agent._headless_tl = threading.local()
         agent._spawn_depth_plain = 0
-        agent._spawn_depth_tl = None
+        agent._spawn_depth_tl = threading.local()
         msg = agent._client_side_tool_message(
             "ask_user_question",
             {"question": "Which db?", "options": ["Postgres", "SQLite"]},

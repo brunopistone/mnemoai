@@ -96,6 +96,7 @@ def test_busy_process_lock_has_a_deadline_and_recovers(tmp_path):
     atomic_write_json(str(path), 0)
     holder = launch(path, "hold")
     try:
+        assert holder.stdout is not None
         assert holder.stdout.readline().strip() == "LOCKED"
         code, stderr = finish(launch(path, "probe"))
         assert code == 74, stderr

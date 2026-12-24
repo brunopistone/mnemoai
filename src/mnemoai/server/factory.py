@@ -1,6 +1,7 @@
 """Construct the same tool server for local and stdio transports."""
 
 import os
+from typing import Literal, cast
 
 
 def create_server():
@@ -8,6 +9,11 @@ def create_server():
 
     from mnemoai.server.tools import ToolManager
 
-    server = FastMCP("MCP Server", log_level=os.getenv("LOG_LEVEL", "WARNING").upper())
+    # FastMCP validates this environment value against its supported log levels.
+    level = cast(
+        Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"],
+        os.getenv("LOG_LEVEL", "WARNING").upper(),
+    )
+    server = FastMCP("MCP Server", log_level=level)
     ToolManager().register_tools(server)
     return server

@@ -7,6 +7,7 @@ import queue
 import threading
 import time
 import uuid
+from collections.abc import Callable, Iterable
 
 import tiktoken
 from langchain_core.messages import HumanMessage, SystemMessage
@@ -15,6 +16,7 @@ from mnemoai.client.agent import stream_policy
 from mnemoai.client.agent.reasoning_utils import extract_visible_text
 from mnemoai.client.memory.reflection import redact
 from mnemoai.client.review_evidence import Capture, digest, text
+from mnemoai.client.ui.review_view import ReviewDisplay
 from mnemoai.models.structured_output import with_json_schema
 from mnemoai.utils.config import config
 from mnemoai.utils.logger import logger
@@ -99,7 +101,7 @@ def settings():
 
 
 def verdict_schema(ids):
-    reference = {"type": "string"}
+    reference: dict = {"type": "string"}
     if ids:
         reference["enum"] = sorted(ids)
     return {
@@ -291,7 +293,7 @@ class Reviewer:
         self._in_flight = threading.Lock()
         self._generation = 0
         self._last_evidence = []
-        self.view = None  # optional immutable UI snapshot; never part of model context
+        self.view: ReviewDisplay | None = None  # optional immutable UI snapshot; never part of model context
         self._outage_notified = False
         self.artifact_task = ""
 
@@ -341,7 +343,7 @@ class Reviewer:
         *,
         model_factory,
         model_label,
-        context=(),
+        context: Iterable[dict] | Callable[[], Iterable[dict]] = (),
         cancel=None,
         usage=None,
         time_limit=None,
@@ -489,6 +491,8 @@ class Reviewer:
                                 checkpoint,
                                 repair=str(exc),
                             )
+                    else:
+                        raise ValueError("Reviewer did not produce a valid verdict")
                     stale = capture.stale()
                     if stale:
                         verdict.update(
@@ -598,7 +602,7 @@ class Reviewer:
         steps,
         model_factory,
         model_label,
-        context=(),
+        context: Iterable[dict] | Callable[[], Iterable[dict]] = (),
         cancel=None,
         usage=None,
         progress=None,
@@ -667,11 +671,11 @@ class Reviewer:
                     ] += " Correction round limit reached; findings remain unresolved."
                     break
                 if capture.stale():
-                    self.incomplete(
+                    stale_report = self.incomplete(
                         "Artifacts changed before the correction; feedback was not applied.",
                         preserve=True,
                     )
-                    self.last["stale"] = True
+                    stale_report["stale"] = True
                     break
                 ids = {
                     i for finding in report["findings"] for i in finding["evidence_ids"]

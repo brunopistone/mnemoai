@@ -204,7 +204,7 @@ class WorkReview:
             raise RuntimeError("Cannot isolate strategy model callbacks")
         model = with_json_schema(model, STRATEGY_SCHEMA)
         budget = review.LoopBudget(
-            min(self.options["TIMEOUT"], self.remaining),
+            min(self.options["TIMEOUT"], self.remaining or 0),
             1,
             cancel=self.agent._cancelled,
             current=self._current,

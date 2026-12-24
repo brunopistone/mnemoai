@@ -40,9 +40,8 @@ curl -fsSL https://raw.githubusercontent.com/brunopistone/mnemoai/main/install.s
 
 Re-run the same command to update to the latest stable **GitHub release**. The
 installer resolves the release when it runs, pins its wheel by SHA-256, and checks
-the installed version before reporting success. GitHub publication no longer has
-to wait for PyPI indexing. If release discovery or checksum verification fails,
-installation stops rather than silently selecting an older release.
+the installed version before reporting success. If release discovery or checksum
+verification fails, the installer stops and reports the failure.
 
 The installer also checks the canonical LiteLLM package files. If Crawl4AI's
 bundled fork overwrote them, it reinstalls the selected LiteLLM version and
@@ -90,7 +89,6 @@ Inspect the script before running it if you prefer:
 curl -fsSLo install.sh https://raw.githubusercontent.com/brunopistone/mnemoai/main/install.sh
 less install.sh
 sh install.sh
-sh install.sh --version 1.29.0  # optional explicit PyPI version; bypasses latest-release lookup
 ```
 
 `MNEMOAI_INSTALL_DIR` and `MNEMOAI_BIN_DIR` override the runtime and command
@@ -110,23 +108,24 @@ If the plain `mnemoai` command still starts an older version, use that printed p
 directly and check `type -a mnemoai`. After correcting PATH, restart your shell,
 or run `hash -r` (bash) / `rehash` (zsh), to clear a cached executable location.
 
-Alternatives with your own Python:
+For a manual install, download the wheel from the GitHub release into an empty
+directory. From that directory, use the command for your package manager.
 
 ```bash
-uv tool install mnemoai-assistant
-pipx install mnemoai-assistant
-# or
-pip install mnemoai-assistant
+uv tool install ./mnemoai_assistant-*-py3-none-any.whl
+# or: pipx install ./mnemoai_assistant-*-py3-none-any.whl
+# or: python -m pip install ./mnemoai_assistant-*-py3-none-any.whl
 ```
 
 The published package name is `mnemoai-assistant`; the terminal command and Python import package are both `mnemoai`.
 
-For a **manual** installation, upgrade with its original package manager:
+To update a manual installation, download the new GitHub release wheel into a
+fresh directory, then reinstall it with the original package manager.
 
 ```bash
-uv tool upgrade mnemoai-assistant
-# or: pipx upgrade mnemoai-assistant
-# or: pip install -U mnemoai-assistant
+uv tool install --force ./mnemoai_assistant-*-py3-none-any.whl
+# or: pipx install --force ./mnemoai_assistant-*-py3-none-any.whl
+# or: python -m pip install --upgrade ./mnemoai_assistant-*-py3-none-any.whl
 ```
 
 ### Uninstall

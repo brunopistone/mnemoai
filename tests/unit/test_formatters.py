@@ -1,6 +1,8 @@
 """Unit tests for URL and code formatters (utils/formatting/)."""
 
 
+from unittest.mock import Mock
+
 import pytest
 
 from mnemoai.utils.formatting.code_formatter import CodeFormatter
@@ -362,7 +364,7 @@ class TestParserFailureFallback:
             def parse(self, text):
                 raise RuntimeError("parser blew up")
 
-        f._md_inst = _Boom()
+        f._md_inst = Mock(spec=["parse"], parse=_Boom().parse)
         return f
 
     def test_the_missing_method_is_never_called(self):

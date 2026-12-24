@@ -69,6 +69,7 @@ def test_live_document_embeddings_repair_outage_and_recovery(
     assert all("retrieval_method" not in hit for hit in hits)
 
     # Simulate a store written by the old release beside the live real vectors.
+    assert rag.store is not None
     rag.store.add(
         _legacy_vector(rag.store.dim)[None, :],
         [
@@ -83,6 +84,7 @@ def test_live_document_embeddings_repair_outage_and_recovery(
     forget_integrity_stamp(rag.store.store)
     reopened = SessionRAG(**options)
     reopened.embeddings_controller = controller
+    assert reopened.store is not None
     assert {m["doc_id"] for m in reopened.store.metadatas} == {
         "database.md",
         "bread.md",
@@ -100,6 +102,7 @@ def test_live_document_embeddings_repair_outage_and_recovery(
         assert reopened.query("nomatchingwordxyz") == ([], [])
         with pytest.raises(RuntimeError, match="no vectors were stored"):
             reopened.ingest("database.md", "Replacement during the outage.")
+        assert reopened.store is not None
         assert reopened.store.metadatas == before
         assert controller._embedding_cache == {}
 

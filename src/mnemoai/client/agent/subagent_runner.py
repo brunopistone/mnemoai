@@ -21,9 +21,10 @@ remain agent-owned fields, so background threads and the TUI activity panel are
 unchanged.
 """
 
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import ContextVar
-from typing import Dict, List
+from typing import TYPE_CHECKING, Dict, List
 
 from langchain_core.messages import BaseMessage, HumanMessage
 from langchain_core.tools import BaseTool
@@ -33,8 +34,15 @@ from mnemoai.client.agent.task_continuation import IncompleteResult
 from mnemoai.utils import execution_context
 from mnemoai.utils.logger import logger
 
-_background_cancel = ContextVar("background_cancel", default=None)
-_background_activity = ContextVar("background_activity", default=None)
+if TYPE_CHECKING:
+    from mnemoai.client.agent.agent_activity import ActivitySink
+
+_background_cancel: ContextVar[threading.Event | None] = ContextVar(
+    "background_cancel", default=None
+)
+_background_activity: "ContextVar[ActivitySink | None]" = ContextVar(
+    "background_activity", default=None
+)
 
 
 def subagent_tools(agent, subagent) -> List[BaseTool]:
@@ -171,6 +179,7 @@ def handle_spawn_agent(
     # owned by _run_spawn_batch and shared across pool threads, so a single
     # sub-agent must NOT drive its own per-tool spinner (it would race the
     # others and clobber the aggregate label). Solo spawns own the spinner.
+    journal_id = None
     if journal:
         import uuid
 
@@ -181,12 +190,12 @@ def handle_spawn_agent(
             subagent, prompt, label, drive_spinner=not in_batch
         )
     except BaseException:
-        if journal:
+        if journal and journal_id is not None:
             journal.worker(
                 journal_id, "failed", "Worker stopped before returning a report."
             )
         raise
-    if journal:
+    if journal and journal_id is not None:
         journal.worker(
             journal_id,
             "failed" if isinstance(result, IncompleteResult) else "done",
@@ -534,9 +543,10 @@ def run_one_subagent(
     if drive_spinner:
         agent._start_spinner(f"{subagent.name}: starting…")
 
-        def _progress(note: str) -> None:
+        def show_progress(note: str) -> None:
             agent._start_spinner(f"{subagent.name} ({label}): {note}")
 
+        _progress = show_progress
     else:
         _progress = None  # batch owns the shared "N running…" spinner
 

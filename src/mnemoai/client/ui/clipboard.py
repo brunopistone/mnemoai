@@ -69,7 +69,7 @@ def _text_of(content: Any) -> str:
     return ""
 
 
-def answer_text(messages: List[Any], back: int = 1) -> str:
+def answer_text(messages: List[Any] | None, back: int = 1) -> str:
     """The text of the ``back``-th most recent assistant answer ("" if none).
 
     ``isinstance``, never a class-name check: a streamed reply is an
@@ -111,7 +111,7 @@ def last_code_block(text: str) -> Tuple[str, str]:
             for mark in _FENCES:
                 if stripped.startswith(mark):
                     fence = mark
-                    language = stripped[len(mark):].strip().split()[0:1]
+                    language = stripped[len(mark) :].strip().split()[0:1]
                     language = language[0] if language else ""
                     body = []
                     break
@@ -234,18 +234,19 @@ def report(client: Any, arg: str = "") -> str:
             code, language = last_code_block(answer)
             if not code:
                 return "That answer has no code block — /copy copies the whole answer."
-            ok, how = copy(code)
+            text = code
             what = f"the last {language} block" if language else "the last code block"
         else:
-            ok, how = copy(answer)
+            text = answer
             what = "the answer" if back == 1 else f"answer -{back}"
 
+        ok, how = copy(text)
         if not ok:
             return (
                 "Could not reach a clipboard (no pbcopy/wl-copy/xclip/xsel, and the "
                 "terminal refused OSC 52).\n  /export writes the conversation to a "
                 "file instead."
             )
-        return _describe(code if want_code else answer, what, how)
+        return _describe(text, what, how)
     except Exception as e:  # noqa: BLE001
         return f"Copy failed: {e}"

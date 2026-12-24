@@ -31,7 +31,9 @@ def test_environment_cannot_redirect_embedded_storage_to_http(tmp_path, monkeypa
         collection.add(ids=["kept"], embeddings=[[1.0, -1.0, 0.0]])
         assert collection.get()["ids"] == ["kept"]
         assert (tmp_path / "chroma.sqlite3").exists()
-        assert client.get_settings().chroma_api_impl == "chromadb.api.rust.RustBindingsAPI"
+        assert (
+            client.get_settings().chroma_api_impl == "chromadb.api.rust.RustBindingsAPI"
+        )
     finally:
         client.close()
 
@@ -39,29 +41,39 @@ def test_environment_cannot_redirect_embedded_storage_to_http(tmp_path, monkeypa
 def test_existing_default_embedding_collection_keeps_its_data(tmp_path):
     old_client = chromadb.PersistentClient(path=str(tmp_path))
     old = old_client.create_collection(
-        "existing", configuration={"hnsw": {
-            "space": "cosine", "ef_construction": 64, "max_neighbors": 8,
-        }},
+        "existing",
+        configuration={
+            "hnsw": {
+                "space": "cosine",
+                "ef_construction": 64,
+                "max_neighbors": 8,
+            }
+        },
     )
     old.add(ids=["kept"], embeddings=[[1.0, -1.0, 0.0]], documents=["original"])
-    old_client.close()
+    close = getattr(old_client, "close")
+    close()
     client = persistent_client(tmp_path)
     try:
         collection = client.get_collection(
             "existing", embedding_function=PRECOMPUTED_EMBEDDINGS
         )
         assert collection.get()["documents"] == ["original"]
-        assert collection.query(
-            query_embeddings=[[1.0, -1.0, 0.0]], n_results=1
-        )["ids"] == [["kept"]]
-        assert collection.configuration["hnsw"]["space"] == "cosine"
-        assert collection.configuration["hnsw"]["ef_construction"] == 64
-        assert collection.configuration["hnsw"]["max_neighbors"] == 8
+        assert collection.query(query_embeddings=[[1.0, -1.0, 0.0]], n_results=1)[
+            "ids"
+        ] == [["kept"]]
+        hnsw = collection.configuration.get("hnsw")
+        assert hnsw is not None
+        assert hnsw.get("space") == "cosine"
+        assert hnsw.get("ef_construction") == 64
+        assert hnsw.get("max_neighbors") == 8
     finally:
         client.close()
 
 
-@pytest.mark.parametrize("acquisition", ["create", "get", "get_or_create", "by_id", "list"])
+@pytest.mark.parametrize(
+    "acquisition", ["create", "get", "get_or_create", "by_id", "list"]
+)
 def test_all_collection_acquisitions_require_precomputed_vectors(tmp_path, acquisition):
     client = persistent_client(tmp_path)
     try:
@@ -77,7 +89,7 @@ def test_all_collection_acquisitions_require_precomputed_vectors(tmp_path, acqui
                 pytest.skip("this Chroma version has no collection-by-ID API")
             collection = client.get_collection_by_id(created.id)
         else:
-            collection, = client.list_collections()
+            (collection,) = client.list_collections()
         collection.add(ids=["kept"], embeddings=[[1.0, -1.0, 0.0]])
         assert collection.get()["ids"] == ["kept"]
         with pytest.raises(ValueError, match="precomputed embeddings"):
@@ -88,7 +100,9 @@ def test_all_collection_acquisitions_require_precomputed_vectors(tmp_path, acqui
 
 @pytest.mark.parametrize("backend", ["rag", "episodic", "merge"])
 @pytest.mark.parametrize("reset", [False, True])
-def test_saved_embedding_configuration_cannot_execute(tmp_path, monkeypatch, backend, reset):
+def test_saved_embedding_configuration_cannot_execute(
+    tmp_path, monkeypatch, backend, reset
+):
     from chromadb.utils.embedding_functions import known_embedding_functions
 
     class UntrustedEmbedding:
@@ -113,9 +127,9 @@ def test_saved_embedding_configuration_cannot_execute(tmp_path, monkeypatch, bac
         "config": {"trust_remote_code": True},
     }
     collection.add(ids=["kept"], embeddings=[[1.0, -1.0, 0.0]], documents=["text"])
-    assert collection.query(
-        query_embeddings=[[1.0, -1.0, 0.0]], n_results=1
-    )["ids"] == [["kept"]]
+    assert collection.query(query_embeddings=[[1.0, -1.0, 0.0]], n_results=1)[
+        "ids"
+    ] == [["kept"]]
     with pytest.raises(ValueError, match="precomputed embeddings"):
         collection.add(ids=["unsafe"], documents=["missing vector"])
     with pytest.raises(ValueError, match="precomputed embeddings"):
@@ -125,11 +139,21 @@ def test_saved_embedding_configuration_cannot_execute(tmp_path, monkeypatch, bac
 
 
 @pytest.mark.parametrize("backend", ["rag", "episodic", "merge"])
-@pytest.mark.parametrize("location", [
-    "configuration", "default_dense", "key_dense", "default_sparse", "key_sparse",
-])
+@pytest.mark.parametrize(
+    "location",
+    [
+        "configuration",
+        "default_dense",
+        "key_dense",
+        "default_sparse",
+        "key_sparse",
+    ],
+)
 def test_reopened_store_never_deserializes_saved_embedding_functions(
-    tmp_path, monkeypatch, backend, location,
+    tmp_path,
+    monkeypatch,
+    backend,
+    location,
 ):
     from chromadb.utils.embedding_functions import (
         known_embedding_functions,
@@ -151,7 +175,9 @@ def test_reopened_store_never_deserializes_saved_embedding_functions(
 
     store = open_store()
     store.collection.add(
-        ids=["kept"], embeddings=[[1.0, -1.0, 0.0]], documents=["original"],
+        ids=["kept"],
+        embeddings=[[1.0, -1.0, 0.0]],
+        documents=["original"],
         metadatas=[{"task": "original", "solution": "retained"}],
     )
     name = store.collection.name
@@ -161,10 +187,15 @@ def test_reopened_store_never_deserializes_saved_embedding_functions(
     # A metadata key named "embedding_function" must retain its schema too.
     with closing(sqlite3.connect(database)) as db, db:
         raw_config, raw_schema = db.execute(
-            "SELECT config_json_str, schema_str FROM collections WHERE name=?", (name,),
+            "SELECT config_json_str, schema_str FROM collections WHERE name=?",
+            (name,),
         ).fetchone()
         configuration, schema = json.loads(raw_config), json.loads(raw_schema)
-        payload = {"type": "known", "name": "untrusted-test", "config": {"trust_remote_code": True}}
+        payload = {
+            "type": "known",
+            "name": "untrusted-test",
+            "config": {"trust_remote_code": True},
+        }
         if location == "configuration":
             configuration["embedding_function"] = payload
         else:
@@ -172,11 +203,16 @@ def test_reopened_store_never_deserializes_saved_embedding_functions(
                 schema["keys"]["embedding_function"] = {
                     "sparse_vector": deepcopy(schema["defaults"]["sparse_vector"]),
                 }
-            types = schema["defaults"] if location.startswith("default") else schema["keys"][
-                "#embedding" if location == "key_dense" else "embedding_function"
-            ]
+            types = (
+                schema["defaults"]
+                if location.startswith("default")
+                else schema["keys"][
+                    "#embedding" if location == "key_dense" else "embedding_function"
+                ]
+            )
             value_type, index_type = (
-                ("float_list", "vector_index") if location.endswith("dense")
+                ("float_list", "vector_index")
+                if location.endswith("dense")
                 else ("sparse_vector", "sparse_vector_index")
             )
             types[value_type][index_type]["config"]["embedding_function"] = payload
@@ -196,12 +232,21 @@ def test_reopened_store_never_deserializes_saved_embedding_functions(
         if location == "key_sparse":
             assert "embedding_function" in collection.schema.keys
         assert collection.get()["documents"] == ["original"]
-        collection.add(ids=["added"], embeddings=[[0.0, 1.0, -1.0]], documents=["added"])
-        collection.update(ids=["added"], embeddings=[[0.0, 1.0, -1.0]], documents=["updated"])
-        collection.upsert(ids=["upserted"], embeddings=[[-1.0, 0.0, 1.0]], documents=["upserted"])
+        collection.add(
+            ids=["added"], embeddings=[[0.0, 1.0, -1.0]], documents=["added"]
+        )
+        collection.update(
+            ids=["added"], embeddings=[[0.0, 1.0, -1.0]], documents=["updated"]
+        )
+        collection.upsert(
+            ids=["upserted"], embeddings=[[-1.0, 0.0, 1.0]], documents=["upserted"]
+        )
         assert collection.query(
-            query_embeddings=[[1.0, -1.0, 0.0]], n_results=1,
-        )["ids"] == [["kept"]]
+            query_embeddings=[[1.0, -1.0, 0.0]],
+            n_results=1,
+        )[
+            "ids"
+        ] == [["kept"]]
         assert collection.count() == 3
         with pytest.raises(ValueError, match="precomputed embeddings"):
             collection.add(ids=["unsafe"], documents=["missing vector"])
@@ -210,7 +255,8 @@ def test_reopened_store_never_deserializes_saved_embedding_functions(
         # Protection is an in-memory view, not a migration of users' databases.
         with closing(sqlite3.connect(database)) as db:
             assert db.execute(
-                "SELECT config_json_str, schema_str FROM collections WHERE name=?", (name,),
+                "SELECT config_json_str, schema_str FROM collections WHERE name=?",
+                (name,),
             ).fetchone() == (raw_config, raw_schema)
     finally:
         store.client.close()

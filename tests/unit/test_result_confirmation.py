@@ -11,8 +11,11 @@ Both halves are tested here: the refusal payload is resolved with the user, and
 """
 
 import json
+from typing import cast
+from unittest.mock import Mock
 
 from langchain_core.messages import AIMessage, ToolMessage
+from langchain_core.tools import BaseTool
 from pydantic import create_model
 
 from mnemoai.client.agent.agent import LangGraphAgent
@@ -57,9 +60,13 @@ class NoOverrideTool(FakeTool):
     args_schema = create_model("PlainArgs", command=(str, ...))
 
 
+class _ConfirmAgent(LangGraphAgent):
+    prompts: list
+
+
 def _agent(monkeypatch, answer, headless=False):
     """An agent whose gate sees a TTY and an enabled toggle, answering `answer`."""
-    a = LangGraphAgent.__new__(LangGraphAgent)
+    a = _ConfirmAgent.__new__(_ConfirmAgent)
     a._trusted_confirm_categories = set()
     a._stop_spinner = lambda: None
     a._is_headless = lambda: headless
@@ -152,8 +159,11 @@ class TestModelCannotSelfApprove:
 
     def test_flag_triggers_the_pre_call_prompt(self, monkeypatch):
         a = _agent(monkeypatch, False)
-        args = {"command": "push origin main --force", "allow_dangerous": True,
-                "reason": "user confirmed"}
+        args = {
+            "command": "push origin main --force",
+            "allow_dangerous": True,
+            "reason": "user confirmed",
+        }
         assert a._confirm_tool("git_safe", args) is False
         assert "Override safety check?" in a.prompts[0][0]
         assert "push origin main --force" in a.prompts[0][1]
@@ -208,10 +218,10 @@ class TestTheGateIsActuallyReachable:
                 return REFUSAL
 
         agent = LangGraphAgent.__new__(LangGraphAgent)
-        agent._SELF_REPORTING_TOOLS = frozenset()
+        agent._SELF_REPORTING_TOOLS = set()
         agent._start_spinner = lambda *a, **k: None
         agent._stop_spinner = lambda *a, **k: None
-        agent._tool_progress_label = lambda *a: "x"
+        agent._tool_progress_label = Mock(return_value="x")
 
         out = agent._invoke_tool(_Tool(), "git_safe", ARGS)
         assert out == "gated"
@@ -233,7 +243,7 @@ class TestTheGateIsActuallyReachable:
                 return REFUSAL
 
         agent = LangGraphAgent.__new__(LangGraphAgent)
-        agent._SELF_REPORTING_TOOLS = frozenset()
+        agent._SELF_REPORTING_TOOLS = set()
         assert agent._invoke_tool(_Tool(), "git_safe", ARGS, quiet=True) == "gated"
         assert calls == ["git_safe"]
 
@@ -263,14 +273,14 @@ class TestTheGateIsActuallyReachable:
             a._stop_spinner = lambda *x, **k: None
             a._effective_route = lambda state: None
             a._run_spawn_batch = lambda tool_calls: {}
-            a._is_blocked_by_plan_mode = lambda *x: False
-            a._confirm_tool = lambda *x: True
+            a._is_blocked_by_plan_mode = Mock(return_value=False)
+            a._confirm_tool = Mock(return_value=True)
 
             def _invoke_tool(tool, name, args, quiet=False, _seen=gated):
                 _seen.append(name)
                 return "gated"
 
-            a._invoke_tool = _invoke_tool
+            a._invoke_tool = Mock(side_effect=_invoke_tool)
             ai = AIMessage(
                 content="", tool_calls=[{"name": "git_safe", "args": ARGS, "id": "t1"}]
             )
@@ -280,11 +290,14 @@ class TestTheGateIsActuallyReachable:
             else:
                 a.system_prompt = "SYS"
                 a.callbacks = []
-                a._extract_visible = lambda c: c if isinstance(c, str) else ""
-                a._worker_messages_seen = lambda: None
+                a._extract_visible = Mock(
+                    side_effect=lambda c: c if isinstance(c, str) else ""
+                )
                 turns = iter([ai, AIMessage(content="done")])
                 a._stream_response = lambda *x, **k: (next(turns), False)
-                out = a._run_worker_loop(object(), a.tools, "task", quiet=True)[1]
+                out = a._run_worker_loop(
+                    object(), cast(list[BaseTool], a.tools), "task", quiet=True
+                )[1]
 
             results = [m for m in out if isinstance(m, ToolMessage)]
             assert [m.content for m in results] == ["gated"], path

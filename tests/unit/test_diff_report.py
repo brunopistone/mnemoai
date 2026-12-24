@@ -15,6 +15,7 @@ import pytest
 from mnemoai.client import diff_report
 from mnemoai.client.diff_report import Change
 from mnemoai.client.file_ledger import WRITTEN, FileLedger
+from tests.assertions import require_value
 
 _ANSI = re.compile(r"\033\[[0-9;]*m")
 
@@ -205,7 +206,7 @@ class TestColorize:
 class TestCollect:
     def test_tracked_edit_and_untracked_file_are_both_reported(self, repo, monkeypatch):
         monkeypatch.chdir(repo)
-        root, branch, changes = diff_report.collect(client_with())
+        root, branch, changes = require_value(diff_report.collect(client_with()))
         assert os.path.realpath(root) == os.path.realpath(str(repo))
         assert branch  # some name; git's default varies by version
         by_path = {c.path: c for c in changes}
@@ -214,7 +215,7 @@ class TestCollect:
 
     def test_the_ledgers_writes_are_marked(self, repo, monkeypatch):
         monkeypatch.chdir(repo)
-        _, _, changes = diff_report.collect(client_with(str(repo / "tracked.txt")))
+        _, _, changes = require_value(diff_report.collect(client_with(str(repo / "tracked.txt"))))
         by_path = {c.path: c for c in changes}
         assert by_path["tracked.txt"].mine
         assert not by_path["fresh.txt"].mine
@@ -223,19 +224,19 @@ class TestCollect:
         (repo / ".gitignore").write_text("ignored.txt\n")
         (repo / "ignored.txt").write_text("noise\n")
         monkeypatch.chdir(repo)
-        _, _, changes = diff_report.collect(client_with())
+        _, _, changes = require_value(diff_report.collect(client_with()))
         assert "ignored.txt" not in {c.path: c for c in changes}
 
     def test_a_binary_untracked_file_is_flagged_not_counted(self, repo, monkeypatch):
         (repo / "blob.bin").write_bytes(b"\x00\x01\x02")
         monkeypatch.chdir(repo)
-        _, _, changes = diff_report.collect(client_with())
+        _, _, changes = require_value(diff_report.collect(client_with()))
         assert {c.path: c for c in changes}["blob.bin"].binary
 
     def test_an_oversized_untracked_file_is_not_read(self, repo, monkeypatch):
         monkeypatch.setattr(diff_report, "_MAX_UNTRACKED_BYTES", 4)
         monkeypatch.chdir(repo)
-        _, _, changes = diff_report.collect(client_with())
+        _, _, changes = require_value(diff_report.collect(client_with()))
         assert {c.path: c for c in changes}["fresh.txt"].binary  # "too big to open"
 
     def test_outside_a_repo_there_is_nothing_to_diff(self, tmp_path, monkeypatch):
@@ -251,7 +252,7 @@ class TestCollect:
         class _Client:
             agent = None
 
-        _, _, changes = diff_report.collect(_Client())
+        _, _, changes = require_value(diff_report.collect(_Client()))
         assert changes and not any(c.mine for c in changes)
 
 

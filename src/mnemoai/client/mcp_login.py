@@ -10,6 +10,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from mcp.client.auth import OAuthClientProvider
 from mcp.shared.auth import OAuthClientInformationFull, OAuthClientMetadata, OAuthToken
+from pydantic import AnyUrl
 
 from mnemoai.utils.atomic_write import atomic_write_json
 from mnemoai.utils.paths import profile_dir
@@ -51,10 +52,10 @@ class StoredOAuth:
             return OAuthToken.model_validate(fields)
         return None
 
-    async def set_tokens(self, value):
+    async def set_tokens(self, tokens: OAuthToken) -> None:
         atomic_write_json(
             str(self.directory / "tokens.json"),
-            {"tokens": value.model_dump(mode="json"), "saved": time.time()},
+            {"tokens": tokens.model_dump(mode="json"), "saved": time.time()},
         )
 
     async def get_client_info(self):
@@ -64,15 +65,15 @@ class StoredOAuth:
         if self.client_id:
             return OAuthClientInformationFull(
                 client_id=self.client_id,
-                redirect_uris=[self.redirect],
+                redirect_uris=[AnyUrl(self.redirect)],
                 token_endpoint_auth_method="none",
                 issuer=self.issuer,
             )
         return None
 
-    async def set_client_info(self, value):
+    async def set_client_info(self, client_info: OAuthClientInformationFull) -> None:
         atomic_write_json(
-            str(self.directory / "client.json"), value.model_dump(mode="json")
+            str(self.directory / "client.json"), client_info.model_dump(mode="json")
         )
 
 
@@ -80,7 +81,7 @@ class StoredOAuth:
 async def browser_auth(remote, interactive):
     storage = StoredOAuth(remote)
     callback = asyncio.get_running_loop().create_future()
-    listener = None
+    listener: asyncio.AbstractServer | None = None
     expected_state = None
 
     async def accept(reader, writer):
@@ -161,12 +162,17 @@ async def browser_auth(remote, interactive):
                 )
             return remote.issuer
 
+    async def close_listener():
+        if listener is not None:
+            listener.close()
+            await listener.wait_closed()
+
     try:
         yield PinnedIssuer(
             remote.url,
             OAuthClientMetadata(
                 client_name="MnemoAI",
-                redirect_uris=[storage.redirect],
+                redirect_uris=[AnyUrl(storage.redirect)],
                 scope=remote.scopes or None,
                 token_endpoint_auth_method="none",
             ),
@@ -175,6 +181,4 @@ async def browser_auth(remote, interactive):
             result,
         )
     finally:
-        if listener:
-            listener.close()
-            await listener.wait_closed()
+        await close_listener()

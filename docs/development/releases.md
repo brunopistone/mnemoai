@@ -9,7 +9,7 @@ Mnemo AI follows [Semantic Versioning](https://semver.org/). The **public surfac
 - **The `mcp.json` schema** for external MCP servers (`mcpServers` with `command` / `args` / `env` / `disabled`).
 - **The `hooks.json` schema** for tool hooks (the event names, `matcher` / `type` / `command` / `timeout`, and the exit-code + stdout-JSON contract) — see [Tool hooks](../guides/hooks.md).
 - **CLI commands** (`/config`, `/model`, `/params`, `/features`, `/mcp`, `/hooks`, `/memory`, `/skills`, `/plan`, `/auto`, `/compact`, `/clear`, `/save`, `/load`, `/rename`, `/doctor`) and the `mnemoai` console command + its `--no-verbose`, `--auto`, `--resume [SESSION_ID]`, and `--continue` flags.
-- **The distribution/import name** (`pip install mnemoai-assistant` → `import mnemoai`).
+- **The distribution/import name** (the `mnemoai-assistant` wheel provides `import mnemoai`).
 
 Pre-1.0.0, minor releases may add features and occasionally adjust these. From **1.0.0** onward, a breaking change to any of the above bumps the **major** version; new backward-compatible features bump the minor; fixes bump the patch. Internal modules (anything under `client/`, `server/`, `models/`, `utils/` not listed above) are **not** part of the public contract and may change between any releases. All changes are recorded in [`CHANGELOG.md`](https://github.com/brunopistone/mnemoai/blob/main/CHANGELOG.md).
 
@@ -27,4 +27,4 @@ Before tagging a release:
 3. **Update `CHANGELOG.md`** — move `Unreleased` items under the new version + date.
 4. **Bump `version`** in `pyproject.toml`.
 5. **Build + validate**: `uv build` then `twine check dist/*`.
-6. **Publish the authorized release** using the repository's current Git and release workflow. Verify CI and the GitHub artifacts. A GitHub release and a PyPI upload are separate publication steps; run `twine upload dist/*` only when PyPI publication is part of the release.
+6. **Publish on GitHub.** Push the release branches and tag, attach the validated wheel and source distribution to the GitHub release, and verify CI and the published artifact checksums. GitHub Releases is the publication channel for new versions.

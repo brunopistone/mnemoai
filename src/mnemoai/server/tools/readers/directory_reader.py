@@ -44,7 +44,7 @@ def read_directory(path: str, depth: int) -> str:
                 relative_path = os.path.relpath(item_path, path)
 
                 if os.path.isdir(item_path):
-                    dir_info = {
+                    dir_info: dict = {
                         "name": item,
                         "type": "directory",
                         "path": relative_path,

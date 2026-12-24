@@ -6,11 +6,13 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import FrozenInstanceError
 from pathlib import Path
 from types import SimpleNamespace
+from typing import cast
 from unittest.mock import Mock
 
 import pytest
 
-from mnemoai.client import context_injection, context_report, doctor
+from mnemoai.client import context_report, doctor
+from mnemoai.client.agent.agent import LangGraphAgent
 from mnemoai.client.client import LangGraphClient
 from mnemoai.client.memory.steering_store import (
     SteeringSnapshot,
@@ -24,7 +26,7 @@ from mnemoai.utils import paths
 def client_with(files):
     client = LangGraphClient.__new__(LangGraphClient)
     client._steering_state = SteeringState(files=files)
-    client.agent = SimpleNamespace(system_prompt="system", messages=[], _last_input_tokens=None)
+    client.agent = cast(LangGraphAgent, SimpleNamespace(system_prompt="system", messages=[], _last_input_tokens=None))
     client.tools = []
     client.plan_mode_active = False
     client.refresh_steering()
@@ -80,7 +82,7 @@ def test_one_snapshot_serves_request_report_and_footer_without_more_reads(tmp_pa
         assert client._steering_state.current is snapshot
     assert reads.call_count == 2
     with pytest.raises(FrozenInstanceError):
-        snapshot.text = "changed"
+        setattr(snapshot, "text", "changed")
 
 
 def test_foreground_notice_is_gray_once_and_model_marker_is_preserved(tmp_path, capped, capsys):
@@ -126,6 +128,7 @@ def test_new_snapshot_invalidates_estimates_and_stale_provider_count(tmp_path):
     client = client_with([path])
     old_snapshot = client._steering_state.current
     key = context_report.estimate_cache_key(client)
+    assert client.agent is not None
     client.agent._last_input_tokens = 2000
     path.write_text("other")  # same length
     client.refresh_steering()

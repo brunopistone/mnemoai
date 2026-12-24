@@ -94,7 +94,7 @@ def main(
     # `--resume` means "resume", so starting a new chat would be a surprise.
     try:
         resumed = False
-        if handoff is not None:
+        if handoff is not None and restart_path is not None:
             chat_interface.show_welcome()
             try:
                 continued = _client.restore_after_restart(handoff)

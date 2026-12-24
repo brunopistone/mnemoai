@@ -135,7 +135,7 @@ def unwrap_error_body(text: str) -> str:
     return text[:start] + message + text[end:]
 
 
-def one_line(text: str, limit: int = _MAX_CONSOLE_CHARS) -> str:
+def one_line(text: object, limit: int = _MAX_CONSOLE_CHARS) -> str:
     """First line of ``text`` with any error envelope unwrapped, capped — the
     console's share of a long message.
 
@@ -212,13 +212,12 @@ class _NewlineGuardHandler(logging.StreamHandler):
         self.stream = sys.stderr
         out = sys.stdout
         try:
-            mid_line = (
+            if (
                 isinstance(out, _CursorTracker)
                 and not out.at_line_start
                 and hasattr(self.stream, "isatty")
                 and self.stream.isatty()
-            )
-            if mid_line:
+            ):
                 self.stream.write("\n")
                 self.stream.flush()
                 out.at_line_start = True
@@ -310,7 +309,7 @@ def _console_filter(record: logging.LogRecord) -> bool:
     return getattr(record, "console", True) is not False
 
 
-def setup_logger(name: str = "ai_app", level: int = None) -> logging.Logger:
+def setup_logger(name: str = "ai_app", level: int | None = None) -> logging.Logger:
     """Set up and configure a logger.
 
     Operational diagnostics (model init, tool loading, summary generation,
@@ -330,7 +329,7 @@ def setup_logger(name: str = "ai_app", level: int = None) -> logging.Logger:
     # Get log level from environment variable if not specified
     if level is None:
         log_level_str = os.getenv("LOG_LEVEL", "WARNING").upper()
-        level = getattr(logging, log_level_str, logging.WARNING)
+        level = logging.getLevelNamesMapping().get(log_level_str, logging.WARNING)
 
     # Create logger
     logger = logging.getLogger(name)
@@ -400,7 +399,7 @@ def log_file_hint() -> str:
     return _short(getattr(_file_handler, "baseFilename", ""))
 
 
-def enable_file_logging(level: int = None) -> Optional[logging.Handler]:
+def enable_file_logging(level: int | None = None) -> Optional[logging.Handler]:
     """Write diagnostics to ``~/.mnemoai/logs/mnemoai.log`` and keep the screen clean.
 
     Called once from the entry point (not at import time — a unit test must not
@@ -429,7 +428,7 @@ def enable_file_logging(level: int = None) -> Optional[logging.Handler]:
         return _file_handler
     if level is None:
         name = os.getenv("LOG_LEVEL", "WARNING").upper()
-        level = getattr(logging, name, logging.WARNING)
+        level = logging.getLevelNamesMapping().get(name, logging.WARNING)
     # Lazy import: paths imports this module at top level, so the dependency can
     # only run in this direction at call time.
     from mnemoai.utils.paths import (
@@ -508,7 +507,7 @@ def _install_warning_capture() -> None:
     """
     if getattr(sys, "_mnemoai_warning_capture", False):
         return
-    sys._mnemoai_warning_capture = True
+    setattr(sys, "_mnemoai_warning_capture", True)
 
     def show(message, category, filename, lineno, file=None, line=None) -> None:
         try:
@@ -537,7 +536,7 @@ def _install_excepthooks() -> None:
     """
     if getattr(sys, "_mnemoai_excepthooks", False):
         return
-    sys._mnemoai_excepthooks = True
+    setattr(sys, "_mnemoai_excepthooks", True)
 
     def thread_hook(args) -> None:
         if args.exc_type is None or issubclass(

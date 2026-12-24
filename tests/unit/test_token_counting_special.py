@@ -29,7 +29,8 @@ def test_tool_manager_count_tokens_handles_special(monkeypatch):
     from mnemoai.server.tools.tools_manager import ToolManager
 
     monkeypatch.setattr(
-        tm.config, "get",
+        tm.config,
+        "get",
         lambda k, d=None: {"TYPE": "openai"} if k == "MODEL_ID" else d,
     )
     mgr = ToolManager()
@@ -68,9 +69,7 @@ class TestChunkingUsesARealEncoding:
 
         text = "The quick brown fox jumps over the lazy dog. " * 20
         expected = len(
-            tiktoken.get_encoding(ch._ENCODING_NAME).encode(
-                text, disallowed_special=()
-            )
+            tiktoken.get_encoding(ch._ENCODING_NAME).encode(text, disallowed_special=())
         )
         assert self._count(text) == expected
         assert self._count(text) != len(text) // 4  # the old silent answer
@@ -95,7 +94,8 @@ def test_episodic_memory_count_and_truncate_handle_special(monkeypatch):
     a.encoder = tiktoken.encoding_for_model("gpt-4")
     # Force the tiktoken branch (non-ollama).
     monkeypatch.setattr(
-        em.config, "get",
+        em.config,
+        "get",
         lambda k, d=None: {"TYPE": "openai"} if k == "MODEL_ID" else d,
     )
     assert a.count_tokens(SPECIAL) > 0  # count must not raise
@@ -110,10 +110,13 @@ def test_conversation_manager_count_tokens_handles_special(monkeypatch):
     )
 
     monkeypatch.setattr(
-        acm.config, "get",
+        acm.config,
+        "get",
         lambda k, d=None: {"TYPE": "openai"} if k == "MODEL_ID" else d,
     )
     mgr = AgentConversationManager(max_tokens=1000)
-    mgr.encoder = tiktoken.encoding_for_model("gpt-4")
+    monkeypatch.setattr(
+        mgr, "encoder", tiktoken.encoding_for_model("gpt-4"), raising=False
+    )
     # count_tokens takes a list of message dicts; put the special token inside.
     assert mgr.count_tokens([{"role": "user", "content": SPECIAL}]) > 0

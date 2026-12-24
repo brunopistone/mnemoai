@@ -8,7 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 
-from mcp import StdioServerParameters
+from mcp.client.stdio import StdioServerParameters
 
 import mnemoai
 from mnemoai.client.mcp_tool_wrapper import MultiMCPClient

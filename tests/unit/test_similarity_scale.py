@@ -78,16 +78,16 @@ class TestFingerprintMigration:
         from mnemoai.client.memory.faiss_store import FAISSEpisodicStore
 
         embeddings = type("E", (), {"fingerprint": lambda self: "model-x@1024"})()
-        fingerprint = FAISSEpisodicStore._embed_fingerprint(
-            type("S", (), {"embeddings": embeddings})()
-        )
+        store = FAISSEpisodicStore.__new__(FAISSEpisodicStore)
+        store.embeddings = embeddings
+        fingerprint = store._embed_fingerprint()
         assert fingerprint == f"model-x@1024|score={SCORING_VERSION}"
 
     def test_fingerprint_falls_back_to_dimension(self):
         from mnemoai.client.memory.chroma_store import ChromaEpisodicStore
 
         embeddings = type("E", (), {"dim": 768})()
-        fingerprint = ChromaEpisodicStore._embed_fingerprint(
-            type("S", (), {"embeddings": embeddings})()
-        )
+        store = ChromaEpisodicStore.__new__(ChromaEpisodicStore)
+        store.embeddings = embeddings
+        fingerprint = store._embed_fingerprint()
         assert fingerprint == f"dim=768|score={SCORING_VERSION}"

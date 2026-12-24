@@ -47,7 +47,7 @@ _MAX_INCLUDE_DEPTH = 3
 _MAX_INCLUDES = 20
 
 
-def references(text: str) -> List[str]:
+def references(text: str | None) -> List[str]:
     """The ``@path`` references in ``text``, in order, de-duplicated.
 
     Pure text scan — resolution and existence are the caller's problem, which is
@@ -97,8 +97,14 @@ def _file_version(path: Path) -> tuple:
     try:
         info = path.stat()
         return (
-            os.path.realpath(path), info.st_dev, info.st_ino, info.st_size,
-            info.st_mtime_ns, info.st_ctime_ns, info.st_mode, os.access(path, os.R_OK),
+            os.path.realpath(path),
+            info.st_dev,
+            info.st_ino,
+            info.st_size,
+            info.st_mtime_ns,
+            info.st_ctime_ns,
+            info.st_mode,
+            os.access(path, os.R_OK),
         )
     except (OSError, ValueError) as exc:
         return (type(exc).__name__, getattr(exc, "errno", None))
@@ -149,7 +155,9 @@ class SteeringSnapshot:
 class SteeringStore:
     """Read + concatenate the discovered instruction files (never writes)."""
 
-    def __init__(self, files: Optional[List[Path]] = None, cwd: Optional[Path] = None) -> None:
+    def __init__(
+        self, files: Optional[List[Path]] = None, cwd: Optional[Path] = None
+    ) -> None:
         """Initialize the store.
 
         Args:
@@ -188,7 +196,11 @@ class SteeringStore:
                     raise OSError("file changed during inspection")
             except (OSError, ValueError) as exc:
                 text = ""
-                notices.append(SteeringNotice(path, "unreadable", f"could not be read ({type(exc).__name__})"))
+                notices.append(
+                    SteeringNotice(
+                        path, "unreadable", f"could not be read ({type(exc).__name__})"
+                    )
+                )
             texts[path] = text
             return text
 
@@ -204,18 +216,28 @@ class SteeringStore:
             used = min(cap, len(text)) if cap > 0 else len(text)
             rows.append(SteeringFile(f, len(text), body, used))
             if used < len(text):
-                notices.append(SteeringNotice(
-                    f, "truncated", f"partially loaded ({used:,}/{len(text):,} chars)",
-                ))
+                notices.append(
+                    SteeringNotice(
+                        f,
+                        "truncated",
+                        f"partially loaded ({used:,}/{len(text):,} chars)",
+                    )
+                )
             blocks.append(f"Contents of {f} (user steering instructions):\n\n{body}")
             # What this file may still pull in shares its own ceiling, so
             # splitting a ruleset across @references can't sidestep the cap.
             # -1 = uncapped (STEERING.MAX_CHARS <= 0).
             budget = -1 if cap <= 0 else max(0, cap - len(body))
-            blocks.extend(self._included_blocks(f, text, seen, budget, load, observe, notices))
+            blocks.extend(
+                self._included_blocks(f, text, seen, budget, load, observe, notices)
+            )
         return SteeringSnapshot(
-            "\n\n".join(blocks), tuple(rows), tuple(notices), tuple(observed.items()),
-            tuple(self.files), cap,
+            "\n\n".join(blocks),
+            tuple(rows),
+            tuple(notices),
+            tuple(observed.items()),
+            tuple(self.files),
+            cap,
         )
 
     def sizes(self) -> List[Tuple[Path, str]]:
@@ -274,9 +296,13 @@ class SteeringStore:
         if omitted:
             # Never silent: a dropped include would otherwise look like an
             # instruction the user wrote and the model ignored.
-            notices.append(SteeringNotice(
-                source, "includes", f"{omitted} referenced file(s) omitted by the include/size limit",
-            ))
+            notices.append(
+                SteeringNotice(
+                    source,
+                    "includes",
+                    f"{omitted} referenced file(s) omitted by the include/size limit",
+                )
+            )
             blocks.append(
                 f"[... {omitted} file(s) referenced from {source} were not "
                 "included here (reference limit or size budget). Read them "
@@ -354,7 +380,7 @@ class SteeringState:
             return snapshot
         with self._lock:
             if self._snapshot is None:
-                self.refresh()
+                return self.refresh()
             return self._snapshot
 
     def refresh(self) -> SteeringSnapshot:
@@ -366,12 +392,17 @@ class SteeringState:
                 and not any(notice.kind == "unreadable" for notice in previous.notices)
                 and previous.roots == tuple(store.files)
                 and previous.max_chars == store._max_chars()
-                and all(_file_version(path) == stamp for path, stamp in previous.dependencies)
+                and all(
+                    _file_version(path) == stamp
+                    for path, stamp in previous.dependencies
+                )
             ):
                 return previous
             self._snapshot = store.snapshot()
             active = {notice.key for notice in self._snapshot.notices}
-            self._reported = {key: value for key, value in self._reported.items() if key in active}
+            self._reported = {
+                key: value for key, value in self._reported.items() if key in active
+            }
             self.revision += 1
             return self._snapshot
 
@@ -380,7 +411,8 @@ class SteeringState:
         with self._lock:
             snapshot = self.current
             new = tuple(
-                notice for notice in snapshot.notices
+                notice
+                for notice in snapshot.notices
                 if self._reported.get(notice.key) != notice.detail
             )
             self._reported = {notice.key: notice.detail for notice in snapshot.notices}

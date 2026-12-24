@@ -16,12 +16,14 @@ Pure logic: a `__new__` agent stub, no LLM, no graph run, no prompt_toolkit.
 """
 
 import threading
+from unittest.mock import Mock
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 
 from mnemoai.client.agent import mid_turn
-from mnemoai.client.agent.agent import LangGraphAgent
+from mnemoai.client.agent.agent import AgentState, LangGraphAgent
 from mnemoai.client.pending_input import PendingInput
+from tests.assertions import require_instance
 
 
 def _agent():
@@ -43,7 +45,7 @@ def test_withdrawal_identifies_duplicate_submissions_and_never_cancels_the_turn(
     assert not agent.withdraw_mid_turn(second.message_id)
     reclaimed = agent.reclaim_mid_turn()
     assert reclaimed == ["same request"]
-    assert reclaimed[0].message_id == first.message_id
+    assert require_instance(reclaimed[0], PendingInput).message_id == first.message_id
 
 
 def test_withdrawal_after_drain_cannot_remove_a_new_identical_message():
@@ -59,7 +61,10 @@ def test_withdrawal_after_drain_cannot_remove_a_new_identical_message():
     assert not mid_turn.withdraw(agent, first.message_id)
     assert notices[0].message_id == first.message_id
     assert first.message_id not in delivered[0].content
-    assert mid_turn.reclaim(agent)[0].message_id == second.message_id
+    assert (
+        require_instance(mid_turn.reclaim(agent)[0], PendingInput).message_id
+        == second.message_id
+    )
 
 
 def test_withdraw_and_drain_have_exactly_one_winner():
@@ -107,9 +112,11 @@ def _tool_running_agent():
     a._stop_spinner = lambda *x, **k: None
     a._effective_route = lambda state: None
     a._run_spawn_batch = lambda tool_calls: {}
-    a._is_blocked_by_plan_mode = lambda *x: False
-    a._confirm_tool = lambda *x: True
-    a._invoke_tool = lambda tool, name, args, quiet=False: tool.invoke(args)
+    a._is_blocked_by_plan_mode = Mock(return_value=False)
+    a._confirm_tool = Mock(return_value=True)
+    a._invoke_tool = Mock(
+        side_effect=lambda tool, name, args, quiet=False: tool.invoke(args)
+    )
     return a
 
 
@@ -173,7 +180,9 @@ class TestAcceptanceWindow:
         a = LangGraphAgent.__new__(LangGraphAgent)
         mid_turn.open_window(a)
         assert mid_turn.accept(a, "x") is True
-        assert [m.content for m in mid_turn.drain(a)][0].endswith("x")
+        assert require_instance(
+            [m.content for m in mid_turn.drain(a)][0], str
+        ).endswith("x")
 
 
 class TestDrain:
@@ -215,9 +224,11 @@ class TestDrain:
         assert mid_turn.drain(a)
         assert seen == [["noted"]]
 
-        a._on_mid_turn_delivered = lambda texts: 1 / 0
+        a._on_mid_turn_delivered = Mock(side_effect=lambda texts: 1 / 0)
         mid_turn.accept(a, "still delivered")
-        assert mid_turn.drain(a)[0].content.endswith("still delivered")
+        assert require_instance(mid_turn.drain(a)[0].content, str).endswith(
+            "still delivered"
+        )
 
 
 class TestReclaim:
@@ -314,14 +325,14 @@ class TestAgentWiring:
         a._cancelled = lambda: False
         mid_turn.open_window(a)
         a.accept_mid_turn("wait")
-        state = {"messages": [AIMessage(content="all done")]}
+        state: AgentState = {"messages": [AIMessage(content="all done")]}
         assert a._should_continue(state) == "deliver"
 
     def test_turn_end_ends_when_nothing_is_pending(self):
         a = _agent()
         a._cancelled = lambda: False
         mid_turn.open_window(a)
-        state = {"messages": [AIMessage(content="all done")]}
+        state: AgentState = {"messages": [AIMessage(content="all done")]}
         assert a._should_continue(state) == "end"
         # And the window is shut, so a later submission can't strand itself.
         assert a.accept_mid_turn("too late") is False
@@ -333,7 +344,7 @@ class TestAgentWiring:
         a._cancelled = lambda: False
         mid_turn.open_window(a)
         a.accept_mid_turn("wait")
-        state = {"messages": [AIMessage(content="all done")]}
+        state: AgentState = {"messages": [AIMessage(content="all done")]}
         assert a._should_continue(state) == "deliver"
         a._deliver_mid_turn(state)
         assert a._should_continue(state) == "end"

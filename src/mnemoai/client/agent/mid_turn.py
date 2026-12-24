@@ -106,7 +106,7 @@ def close_if_empty(agent) -> bool:
         return True
 
 
-def accept(agent, text: str) -> bool:
+def accept(agent, text: str | None) -> bool:
     """Offer `text` to the running turn; True once the turn owns it.
 
     False means the caller keeps it (no turn running, the window has closed, or

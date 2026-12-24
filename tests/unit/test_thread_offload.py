@@ -20,10 +20,13 @@ import time
 import pytest
 
 from mnemoai.server.tools.thread_offload import ThreadedToolServer, offload_blocking
+from tests.assertions import require_value
 
 
 class _CapturingMCP:
     """Minimal stand-in for FastMCP that captures registered tool functions."""
+
+    some_server_attr: str
 
     def __init__(self):
         self.registered = {}
@@ -81,7 +84,7 @@ class TestOffloadBlocking:
             asyncio.run(offload_blocking(blocking)())
 
     def test_metadata_is_preserved_for_schema_generation(self):
-        def blocking(pattern: str, path: str = None) -> str:
+        def blocking(pattern: str, path: str | None = None) -> str:
             """Docstring the model reads."""
             return ""
 
@@ -102,7 +105,9 @@ class TestTheMCPContractIsUnchanged:
         pytest.importorskip("mcp.server.fastmcp")
         from mcp.server.fastmcp.tools.base import Tool
 
-        def sample(pattern: str, path: str = None, max_results: int = 1000) -> str:
+        def sample(
+            pattern: str, path: str | None = None, max_results: int = 1000
+        ) -> str:
             """Fast file pattern matching.
 
             Args:
@@ -132,7 +137,7 @@ class TestTheMCPContractIsUnchanged:
         tools = asyncio.run(mcp.list_tools())
         tool = next(t for t in tools if t.name == "echo_thread")
         assert set(tool.inputSchema["properties"]) == {"value"}
-        assert "Echo the value" in tool.description
+        assert "Echo the value" in require_value(tool.description)
 
         out = str(asyncio.run(mcp.call_tool("echo_thread", {"value": "hi"})))
         # Ran, returned its value, and did NOT run on the loop's thread.
@@ -290,6 +295,7 @@ class TestNoToolReintroducesTheBug:
             methods.extend((name, getattr(adapter, name)) for name in adapter.web_tools)
             for name, method in methods:
                 node = ast.parse(textwrap.dedent(inspect.getsource(method))).body[0]
+                assert isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
                 node.name = name
                 yield pathlib.Path(inspect.getfile(method)).name, node
 

@@ -15,8 +15,11 @@ net directly (no LLM/graph needed) plus the end-to-end single-subtask case.
 
 import contextlib
 import io
+import threading
+from typing import cast
 
 from langchain_core.messages import AIMessage
+from langgraph.graph.state import CompiledStateGraph
 
 from mnemoai.client.agent.agent import LangGraphAgent
 
@@ -42,7 +45,7 @@ class TestEmitAnswerSafetyNet:
         a = _agent()
         out = _capture(lambda: a._emit_answer("The **answer** is 42."))
         assert "answer" in out and "42" in out
-        assert "\033[36m●" in out          # cyan ● marker, like a streamed answer
+        assert "\033[36m●" in out  # cyan ● marker, like a streamed answer
         assert a._answer_displayed is True  # flips so it can't double-print
 
     def test_noop_when_already_streamed(self):
@@ -65,18 +68,20 @@ class TestEmitAnswerSafetyNet:
 
 
 class TestInvokeDisplaysNonStreamedAnswer:
+    _ret: str
+
     """End-to-end: a turn whose terminal AIMessage was produced WITHOUT streaming
     (the orchestrator single-subtask case) must be displayed by invoke()."""
 
     def _invoke_agent(self, terminal_text):
         a = _agent()
         a._messages = []
-        a._cancel_event = None
+        a._cancel_event = threading.Event()
         a.recursion_limit = 200
-        a.system_prompt = None
+        a.system_prompt = ""
         a._thinking = None
-        a._strip_ephemeral = staticmethod(lambda t: t)
-        a._extract_visible = lambda c: c if isinstance(c, str) else ""
+        a._strip_ephemeral = staticmethod(lambda text: text)
+        a._extract_visible = lambda content: content if isinstance(content, str) else ""
 
         class _Graph:
             def invoke(self, state, config=None):
@@ -87,7 +92,7 @@ class TestInvokeDisplaysNonStreamedAnswer:
                     "thinking": None,
                 }
 
-        a.graph = _Graph()
+        a.graph = cast(CompiledStateGraph, _Graph())
         return a
 
     def test_single_subtask_answer_is_displayed(self):
@@ -112,7 +117,7 @@ class TestInvokeDisplaysNonStreamedAnswer:
                     "thinking": None,
                 }
 
-        a.graph = _Graph()
+        a.graph = cast(CompiledStateGraph, _Graph())
         out = _capture(lambda: a.invoke("q"))
         assert "streamed answer body" not in out  # not re-printed by the net
 
@@ -126,12 +131,12 @@ class TestNoDoublePrintFromNonStreamedFallbacks:
     def _invoke_with_terminal(self, text):
         a = _agent()
         a._messages = []
-        a._cancel_event = None
+        a._cancel_event = threading.Event()
         a.recursion_limit = 200
-        a.system_prompt = None
+        a.system_prompt = ""
         a._thinking = None
-        a._strip_ephemeral = staticmethod(lambda t: t)
-        a._extract_visible = lambda c: c if isinstance(c, str) else ""
+        a._strip_ephemeral = staticmethod(lambda text: text)
+        a._extract_visible = lambda content: content if isinstance(content, str) else ""
 
         class _Graph:
             def invoke(_self, state, config=None):
@@ -142,7 +147,7 @@ class TestNoDoublePrintFromNonStreamedFallbacks:
                     "thinking": None,
                 }
 
-        a.graph = _Graph()
+        a.graph = cast(CompiledStateGraph, _Graph())
         return a
 
     def test_fallback_text_printed_exactly_once(self):

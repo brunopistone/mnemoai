@@ -32,7 +32,7 @@ _VERSION_SUFFIX = re.compile(r"-v\d+(?::\d+)?$")
 _DATE_SUFFIX = re.compile(r"-\d{6,8}$")
 
 
-def short_model_name(name: str, limit: int = _MAX_MODEL) -> str:
+def short_model_name(name: str | None, limit: int = _MAX_MODEL) -> str:
     """``us.anthropic.claude-opus-5-20260514-v1:0`` → ``claude-opus-5``.
 
     Drops the provider prefix and the date/version tails a footer has no room
@@ -49,7 +49,7 @@ def short_model_name(name: str, limit: int = _MAX_MODEL) -> str:
     return label
 
 
-def format_tokens(n: int) -> str:
+def format_tokens(n: int | None) -> str:
     """Compact count: 512 → ``512``, 90096 → ``90.1k``, 1166221 → ``1.17M``."""
     n = max(0, int(n or 0))
     if n < 1000:

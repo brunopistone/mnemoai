@@ -121,6 +121,7 @@ def run_background_command(task_id: str, command: str, cwd: str):
             _background_tasks[task_id]["pid"] = process.pid
 
         # Capture output
+        assert process.stdout is not None  # Popen was created with stdout=PIPE.
         output_lines = deque(maxlen=20)
         with open(output_file, "w") as f:
             for line in process.stdout:

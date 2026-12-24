@@ -21,6 +21,7 @@ between tests — the first consumer empties it and the next sees `{"metadata": 
 import copy
 
 import pytest
+from pydantic import SecretStr
 
 from mnemoai.models.chat_models.bedrock_stream_compat import (
     _FilteredEventStream,
@@ -235,8 +236,8 @@ class TestAgainstTheRealAdapter:
         model = ChatBedrockConverse(
             model="global.openai.gpt-5.6-luna",
             region_name="us-east-1",
-            aws_access_key_id="test",
-            aws_secret_access_key="test",
+            aws_access_key_id=SecretStr("test"),
+            aws_secret_access_key=SecretStr("test"),
             disable_streaming=False,
         )
         model.client = _StubClient(events)

@@ -18,8 +18,10 @@ pytestmark = pytest.mark.integration
 
 def test_live_withdrawal_keeps_only_surviving_guidance(live_client, monkeypatch):
     agent = LangGraphAgent(
-        live_client.agent._callback_free_model(), [],
-        "Reply with the exact verification text the user requests.", verbose=False,
+        live_client.agent._callback_free_model(),
+        [],
+        "Reply with the exact verification text the user requests.",
+        verbose=False,
     )
     removed = PendingInput("Reply instead with DISCARDED-" + uuid.uuid4().hex)
     kept = PendingInput("Now reply only with RETAINED-" + uuid.uuid4().hex)
@@ -58,15 +60,20 @@ def _chain(root, length, *, filler_lines=60):
 
 
 def test_live_parent_finishes_after_compaction_and_status_message(
-    live_client, _neutral_root, monkeypatch, record_testsuite_property,
+    live_client,
+    _neutral_root,
+    monkeypatch,
+    record_testsuite_property,
 ):
     paths, tokens = _chain(_neutral_root, 3)
     target = _neutral_root / "completed-chain.txt"
     tools = [t for t in live_client.tools if t.name in {"fs_read", "fs_write"}]
     agent = LangGraphAgent(
-        live_client.agent._callback_free_model(), tools,
+        live_client.agent._callback_free_model(),
+        tools,
         "Complete the file task using only these tools. Do not delegate.",
-        verbose=False, auto_approve_provider=lambda: "all",
+        verbose=False,
+        auto_approve_provider=lambda: "all",
     )
     agent.recursion_limit = 3
     manager = AgentConversationManager(max_tokens=32_000)
@@ -81,20 +88,27 @@ def test_live_parent_finishes_after_compaction_and_status_message(
         if name == "fs_read":
             reads.append(args["path"])
             if len(reads) == 1:
-                assert agent.accept_mid_turn("What is the status? Please keep working until the report is saved.")
+                assert agent.accept_mid_turn(
+                    "What is the status? Please keep working until the report is saved."
+                )
         return result
 
     def compact(force=False):
         if not reads:
             return False
-        changed = asyncio.run(manager._compact(
-            live_client, live_client._summary_model(), agent, keep_recent=2,
-        ))
+        changed = asyncio.run(
+            manager._compact(
+                live_client,
+                live_client._summary_model(),
+                agent,
+                keep_recent=2,
+            )
+        )
         if changed:
             compactions.append(True)
         return changed
 
-    agent._invoke_tool = invoke
+    monkeypatch.setattr(agent, "_invoke_tool", invoke)
     agent._compact_provider = compact
     answer = agent.invoke(
         f"Follow the chain starting at {paths[0]}. Read each NEXT file until END. "
@@ -107,10 +121,15 @@ def test_live_parent_finishes_after_compaction_and_status_message(
     assert reads == list(map(str, paths))
     assert compactions
     assert not agent._last_turn_stopped
-    record_testsuite_property("parent_continuation", "real actor, MCP tools and summaries; status guidance during work")
+    record_testsuite_property(
+        "parent_continuation",
+        "real actor, MCP tools and summaries; status guidance during work",
+    )
 
 
-def test_live_worker_continues_with_private_summary(live_client, _neutral_root, monkeypatch, record_property):
+def test_live_worker_continues_with_private_summary(
+    live_client, _neutral_root, monkeypatch, record_property
+):
     paths, tokens = _chain(_neutral_root, 6, filler_lines=300)
     agent = live_client.agent
     before = list(agent.messages)
@@ -119,16 +138,21 @@ def test_live_worker_continues_with_private_summary(live_client, _neutral_root, 
     real_read = read_tool
 
     def read_complete_file(path: str) -> str:
-        return real_read.invoke({"path": path, "mode": "Line", "start_line": 1, "end_line": 1000})
+        return real_read.invoke(
+            {"path": path, "mode": "Line", "start_line": 1, "end_line": 1000}
+        )
 
     # Header-only reads can legitimately keep this tiny chain below the
     # compaction threshold. Keep real MCP I/O, but force enough context for the
     # lifecycle behavior this test promises to exercise.
     read_tool = StructuredTool.from_function(
-        read_complete_file, name="fs_read",
+        read_complete_file,
+        name="fs_read",
         description="Read the complete contents of the file at path.",
     )
-    record_property("context_fixture", "complete real MCP file reads with irrelevant filler")
+    record_property(
+        "context_fixture", "complete real MCP file reads with irrelevant filler"
+    )
     monkeypatch.setattr(agent, "_subagent_tools", lambda kind: [read_tool])
     monkeypatch.setattr(agent, "recursion_limit", 2)
     reads, compactions, attempts, planned = [], [], [], []
@@ -146,7 +170,9 @@ def test_live_worker_continues_with_private_summary(live_client, _neutral_root, 
         return result
 
     def compact(messages, *, force=False, cancelled):
-        result = live_client._compact_worker_context(messages, force=True, cancelled=cancelled)
+        result = live_client._compact_worker_context(
+            messages, force=True, cancelled=cancelled
+        )
         if result is not None:
             compactions.append(True)
         return result
@@ -155,7 +181,9 @@ def test_live_worker_continues_with_private_summary(live_client, _neutral_root, 
     monkeypatch.setattr(agent, "_run_tool_calls", run_tools)
     monkeypatch.setattr(agent, "_worker_compact_provider", compact)
     done = threading.Event()
-    monkeypatch.setattr(agent, "_on_background_complete", lambda ident: done.set(), raising=False)
+    monkeypatch.setattr(
+        agent, "_on_background_complete", lambda ident: done.set(), raising=False
+    )
     prior = {r.agent_id for r in agent._bg_agents.list_all()}
     agent._launch_background_subagent(
         subagents.get_subagent("explore"),
@@ -168,11 +196,16 @@ def test_live_worker_continues_with_private_summary(live_client, _neutral_root, 
         agent._activity.request_stop_all()
         done.wait(5)
         pytest.fail("worker did not finish its finite chain")
-    record, = [r for r in agent._bg_agents.list_all() if r.agent_id not in prior]
+    (record,) = [r for r in agent._bg_agents.list_all() if r.agent_id not in prior]
     assert record.status == "done", record.result
     assert all(token in record.result for token in tokens), record.result
-    record_property("worker_calls", json.dumps({"planned": planned, "executed": attempts}, default=str))
-    assert len({c["id"] for c in planned}) == len(planned), "a completed tool call was replayed"
+    record_property(
+        "worker_calls",
+        json.dumps({"planned": planned, "executed": attempts}, default=str),
+    )
+    assert len({c["id"] for c in planned}) == len(
+        planned
+    ), "a completed tool call was replayed"
     # Search followed by a line read is a new operation, not a replay. Require
     # every linked file in order and forbid re-executing an identical request.
     assert list(dict.fromkeys(reads)) == list(map(str, paths))

@@ -6,10 +6,14 @@ short classification call; the router must retry once, then fall back to "full"
 silently (no scary WARNING every turn).
 """
 
+from typing import cast
+
+from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage
 from pydantic import BaseModel
 
 from mnemoai.client.agent.router import QueryRouter, is_trivial_query
+from tests.assertions import require_instance, require_value
 
 
 class TestIsTrivialQuery:
@@ -54,7 +58,7 @@ class _StubModel:
 
 
 def _router(contents):
-    return QueryRouter(_StubModel(contents))
+    return QueryRouter(cast(BaseChatModel, _StubModel(contents)))
 
 
 class TestParseRoute:
@@ -93,17 +97,17 @@ class TestClassifyRecovery:
         # First call empty (transient null), second returns a valid route.
         r = _router(["", "code"])
         assert r.classify("edit a file") == "code"
-        assert r.model.calls == 2
+        assert require_instance(r.model, _StubModel).calls == 2
 
     def test_falls_back_to_full_after_two_empties(self):
         r = _router(["", ""])
         assert r.classify("anything") == "full"
-        assert r.model.calls == 2
+        assert require_instance(r.model, _StubModel).calls == 2
 
     def test_no_retry_when_first_succeeds(self):
         r = _router(["research"])
         assert r.classify("search the web") == "research"
-        assert r.model.calls == 1
+        assert require_instance(r.model, _StubModel).calls == 1
 
 
 class _CopyableStubModel(BaseModel):
@@ -138,7 +142,7 @@ class TestClassifyDoesNotMutateTheSharedModel:
 
     def test_classification_runs_on_a_twin_not_the_shared_model(self):
         model = _CopyableStubModel(reasoning=True, contents=["code"], calls=[])
-        r = QueryRouter(model)
+        r = QueryRouter(cast(BaseChatModel, model))
         assert r.classify("edit a file") == "code"
         assert len(model.calls) == 1
         assert model.calls[0]["on"] != id(model)  # never the shared object
@@ -148,14 +152,14 @@ class TestClassifyDoesNotMutateTheSharedModel:
     def test_callbacks_on_the_shared_model_are_left_alone(self):
         sentinel = object()
         model = _CopyableStubModel(callbacks=sentinel, contents=["code"], calls=[])
-        QueryRouter(model).classify("edit a file")
+        QueryRouter(cast(BaseChatModel, model)).classify("edit a file")
         assert model.callbacks is sentinel
 
     def test_the_retry_also_stays_off_the_shared_model(self):
         # The empty-content retry is a second invoke: it must reuse the twin
         # rather than fall back to the shared model.
         model = _CopyableStubModel(reasoning=True, contents=["", "code"], calls=[])
-        assert QueryRouter(model).classify("edit a file") == "code"
+        assert QueryRouter(cast(BaseChatModel, model)).classify("edit a file") == "code"
         assert [c["on"] != id(model) for c in model.calls] == [True, True]
 
     def test_an_uncopyable_model_still_classifies_in_place(self):
@@ -199,14 +203,14 @@ class TestFastRoute:
         # An obvious query must NOT spend an LLM round-trip.
         r = _router(["should-not-be-used"])
         assert r.classify("Read main.py") == "code"
-        assert r.model.calls == 0
+        assert require_instance(r.model, _StubModel).calls == 0
 
     def test_classify_with_context_skips_fast_path(self):
         # With conversation context (a follow-up), defer to the LLM so it can
         # disambiguate using that context.
         r = _router(["code"])
         assert r.classify("Read main.py", conversation_context="prior turn") == "code"
-        assert r.model.calls == 1
+        assert require_instance(r.model, _StubModel).calls == 1
 
 
 class TestResearchRouteHasRetrieval:
@@ -217,7 +221,7 @@ class TestResearchRouteHasRetrieval:
     def test_research_route_binds_rag_retrieval(self):
         from mnemoai.client.agent.router import ROUTE_TOOLS
 
-        research = set(ROUTE_TOOLS["research"])
+        research = set(require_value(ROUTE_TOOLS["research"]))
         assert "web_crawler" in research
         # The crawler's ingest path is only useful if retrieval is reachable here.
         assert "search_in_documents" in research

@@ -13,9 +13,13 @@ from pathlib import Path
 from mnemoai.utils.atomic_write import atomic_write_json
 from mnemoai.utils.paths import profile_dir
 
-effect = ContextVar("mnemoai_durable_effect", default=None)
-worker_task = ContextVar("mnemoai_worker_task", default=None)
-resuming_worker = ContextVar("mnemoai_resuming_worker", default=None)
+effect: "ContextVar[tuple[Task, str] | None]" = ContextVar(
+    "mnemoai_durable_effect", default=None
+)
+worker_task: "ContextVar[Task | None]" = ContextVar("mnemoai_worker_task", default=None)
+resuming_worker: ContextVar[str | None] = ContextVar(
+    "mnemoai_resuming_worker", default=None
+)
 
 
 def directory():
@@ -54,7 +58,11 @@ def offer_recovery(client, session=None):
         )
     )
     row = next((r for r in rows if r["id"] == selected), None)
-    if row and confirm_dialog("Resume unfinished task?\n\n" + row["objective"][:180]):
+    if (
+        selected is not None
+        and row
+        and confirm_dialog("Resume unfinished task?\n\n" + row["objective"][:180])
+    ):
         try:
             prompt = command(client, "resume " + selected)
             if prompt:

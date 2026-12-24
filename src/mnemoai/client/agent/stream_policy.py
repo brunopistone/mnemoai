@@ -34,12 +34,12 @@ from mnemoai.utils.exceptions import exception_text
 
 # Provider phrasings for "the prompt exceeded the model's context window".
 CONTEXT_OVERFLOW_MARKERS = (
-    "prompt is too long",              # Anthropic / Bedrock Mantle
-    "context length",                  # OpenAI-compatible
+    "prompt is too long",  # Anthropic / Bedrock Mantle
+    "context length",  # OpenAI-compatible
     "maximum context",
     "context window",
     "too many tokens",
-    "model_context_window_exceeded",   # Bedrock/Converse stop reason
+    "model_context_window_exceeded",  # Bedrock/Converse stop reason
     "input is too long",
     "exceeds the maximum",
 )
@@ -66,10 +66,10 @@ TRANSIENT_NETWORK_MARKERS = (
     # including ConnectionClosedError ("Connection WAS closed …", which the
     # "connection closed" marker above does not substring-match), the way a
     # dropped Bedrock converse-stream socket actually surfaces.
-    "connection was closed",              # ConnectionClosedError
-    "could not connect",                  # EndpointConnectionError
-    "failed to establish a connection",   # ConnectionError
-    "reading from response stream",       # ResponseStreamingError
+    "connection was closed",  # ConnectionClosedError
+    "could not connect",  # EndpointConnectionError
+    "failed to establish a connection",  # ConnectionError
+    "reading from response stream",  # ResponseStreamingError
     "peer closed connection",
     "remotedisconnected",
     "incomplete read",
@@ -81,15 +81,15 @@ TRANSIENT_NETWORK_MARKERS = (
     # "service unavailable" and read as deterministic (observed on Bedrock: the
     # router fell back to the full toolset on the FIRST rejection). Throttling is
     # the most retryable answer a provider can give and matched nothing at all.
-    "serviceunavailable",                 # ServiceUnavailableException (Bedrock)
+    "serviceunavailable",  # ServiceUnavailableException (Bedrock)
     "service_unavailable",
-    "internalserver",                     # InternalServerException (Bedrock)
-    "modelnotready",                      # ModelNotReadyException (Bedrock)
+    "internalserver",  # InternalServerException (Bedrock)
+    "modelnotready",  # ModelNotReadyException (Bedrock)
     "model not ready",
-    "throttling",                         # ThrottlingException (Bedrock/AWS)
+    "throttling",  # ThrottlingException (Bedrock/AWS)
     "throttled",
-    "too many requests",                  # 429 prose, most providers
-    "rate limit",                         # rate_limit_error (Anthropic/OpenAI)
+    "too many requests",  # 429 prose, most providers
+    "rate limit",  # rate_limit_error (Anthropic/OpenAI)
     "rate_limit",
     "429",
     "temporarily unavailable",
@@ -151,7 +151,7 @@ _PAYLOAD_KWARGS = (
 )
 
 
-def is_context_overflow_error(exc: Exception) -> bool:
+def is_context_overflow_error(exc: BaseException) -> bool:
     """True if ``exc`` is a context-window-exceeded error (not a generic 400).
 
     Matches the provider phrasings so the backstop can compact + terminate
@@ -161,7 +161,7 @@ def is_context_overflow_error(exc: Exception) -> bool:
     return any(m in text for m in CONTEXT_OVERFLOW_MARKERS)
 
 
-def is_deterministic_error(exc: Exception) -> bool:
+def is_deterministic_error(exc: BaseException) -> bool:
     """True if ``exc`` NAMES a cause a retry cannot change, whatever status code it
     arrived with.
 
@@ -172,7 +172,7 @@ def is_deterministic_error(exc: Exception) -> bool:
     return any(m in text for m in DETERMINISTIC_ERROR_MARKERS)
 
 
-def is_transient_network_error(exc: Exception) -> bool:
+def is_transient_network_error(exc: BaseException) -> bool:
     """True if ``exc`` looks like a transient connection/network failure worth
     retrying on a fresh connection (dead socket, reset, timeout, 5xx/overload).
 
@@ -206,14 +206,14 @@ def network_retry_delay(
     capped delay is still a collision point) and defaulting to 0 so the function
     stays pure/deterministic unless a caller asks for spread.
     """
-    delay = min(base * (factor ** attempt), 30.0)
+    delay = min(base * (factor**attempt), 30.0)
     if jitter:
         delay += delay * jitter * rand()
     return delay
 
 
 def first_token_timeout(
-    idle: float, request_timeout: float, grace: float = _FIRST_TOKEN_GRACE
+    idle: float, request_timeout: float | None, grace: float = _FIRST_TOKEN_GRACE
 ) -> float:
     """Seconds to allow before a stream's FIRST chunk, from the per-chunk ``idle``
     watchdog and the configured ``LLM.REQUEST_TIMEOUT``.
@@ -275,7 +275,9 @@ def chunk_has_payload(chunk) -> bool:
     if isinstance(extra, dict) and any(extra.get(k) for k in _PAYLOAD_KWARGS):
         return True
     meta = getattr(chunk, "response_metadata", None)
-    if isinstance(meta, dict) and (meta.get("finish_reason") or meta.get("stop_reason")):
+    if isinstance(meta, dict) and (
+        meta.get("finish_reason") or meta.get("stop_reason")
+    ):
         return True
     # Only NON-ZERO counts: a priming chunk may carry an all-zero usage dict, and
     # that is the very shape this function exists to reject.
@@ -423,7 +425,8 @@ def call_with_transient_retry(
     ``cancel_event`` so Esc/Ctrl+C wakes it, and a cancel aborts.
     """
     attempts = max(1, attempts)
-    for attempt in range(attempts):
+    attempt = 0
+    while True:
         try:
             return call()
         except Exception as e:
@@ -434,6 +437,7 @@ def call_with_transient_retry(
                 on_retry(e, delay, attempt + 1, attempts)
             if sleep_or_cancel(cancel_event, delay):
                 raise KeyboardInterrupt("cancelled during retry backoff") from e
+            attempt += 1
 
 
 async def acall_with_transient_retry(
@@ -451,7 +455,8 @@ async def acall_with_transient_retry(
     deliberately lets through.
     """
     attempts = max(1, attempts)
-    for attempt in range(attempts):
+    attempt = 0
+    while True:
         try:
             return await call()
         except Exception as e:
@@ -461,3 +466,4 @@ async def acall_with_transient_retry(
             if on_retry is not None:
                 on_retry(e, delay, attempt + 1, attempts)
             await asyncio.sleep(delay)
+            attempt += 1

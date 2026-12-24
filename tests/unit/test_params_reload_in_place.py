@@ -15,13 +15,21 @@ Pure logic: a stub client/agent, no LLM, no prompt_toolkit, no TTY.
 """
 
 from pathlib import Path
+from types import SimpleNamespace
+from typing import cast
 
 import pytest
+from langchain_core.language_models.chat_models import BaseChatModel
 
 from mnemoai.client.agent.agent import LangGraphAgent
 from mnemoai.client.ui.chat_interface import ChatInterface
 from mnemoai.models.area_models import AREAS
 from mnemoai.utils.configurator import ModelOverride
+from tests.assertions import require_value
+
+
+class _TestUI(ChatInterface):
+    restarts: int
 
 
 class _Bound:
@@ -57,6 +65,8 @@ class _Log:
 class _Client:
     """Client stub recording whether the in-place path or a restart was taken."""
 
+    mcp_client: object
+
     def __init__(self, reload_ok=True):
         self.plan_mode_active = False
         self.episodic_memory = None
@@ -65,7 +75,7 @@ class _Client:
         self.reload_ok = reload_ok
         self.reload_calls = 0
         self.area_reload_calls = 0
-        self.agent = type("A", (), {"session_log": _Log()})()
+        self.agent = SimpleNamespace(session_log=_Log())
 
     def reload_inference_params(self):
         self.reload_calls += 1
@@ -78,7 +88,7 @@ class _Client:
 
 @pytest.fixture
 def ci():
-    c = ChatInterface.__new__(ChatInterface)
+    c = _TestUI.__new__(_TestUI)
     c.client = _Client()
     c.restarts = 0
     c._restart_in_place = lambda notice=None: setattr(c, "restarts", c.restarts + 1)
@@ -87,7 +97,9 @@ def ci():
 
 class TestParamsDoesNotRestart:
     @pytest.mark.parametrize("section", ["VISION_MODEL_ID", "EMBED_MODEL_ID"])
-    def test_server_owned_params_are_saved_not_falsely_reported_applied(self, ci, monkeypatch, capsys, section):
+    def test_server_owned_params_are_saved_not_falsely_reported_applied(
+        self, ci, monkeypatch, capsys, section
+    ):
         from pathlib import Path
 
         from mnemoai.utils.configurator import ParamsOverride
@@ -124,7 +136,7 @@ class TestParamsDoesNotRestart:
     def test_failed_reload_falls_back_to_restart(self, monkeypatch):
         # A half-applied config is worse than a restart: if the rebuild fails we
         # must not keep running as though the new params were live.
-        c = ChatInterface.__new__(ChatInterface)
+        c = _TestUI.__new__(_TestUI)
         c.client = _Client(reload_ok=False)
         c.restarts = 0
         c._restart_in_place = lambda notice=None: setattr(c, "restarts", c.restarts + 1)
@@ -199,7 +211,7 @@ class TestModelRestartsOnlyWhenItMustNot:
 
     def test_a_failed_reload_falls_back_to_the_restart(self, monkeypatch):
         # Same rule as /params: never keep running on a half-applied config.
-        c = ChatInterface.__new__(ChatInterface)
+        c = _TestUI.__new__(_TestUI)
         c.client = _Client(reload_ok=False)
         c.restarts = 0
         c._restart_in_place = lambda notice=None: setattr(c, "restarts", c.restarts + 1)
@@ -216,7 +228,9 @@ class TestModelRestartsOnlyWhenItMustNot:
         assert ci.client.area_reload_calls == 0
         assert ci.restarts == 0
 
-    def test_successful_in_place_change_prints_only_the_applied_model(self, ci, monkeypatch, capsys):
+    def test_successful_in_place_change_prints_only_the_applied_model(
+        self, ci, monkeypatch, capsys
+    ):
         monkeypatch.setattr(
             "mnemoai.client.ui.chat_interface.run_model_override",
             lambda: ModelOverride(
@@ -235,8 +249,11 @@ class TestModelRestartsOnlyWhenItMustNot:
         monkeypatch.setattr(
             "mnemoai.client.ui.chat_interface.run_model_override",
             lambda: ModelOverride(
-                Path("/cfg.yaml"), "MODEL_ID", label="Chat model",
-                model_name="new-model", parameters_reset=True,
+                Path("/cfg.yaml"),
+                "MODEL_ID",
+                label="Chat model",
+                model_name="new-model",
+                parameters_reset=True,
             ),
         )
         notices = []
@@ -255,7 +272,7 @@ class TestRebindModel:
     def _agent(self, with_routes=True):
         a = LangGraphAgent.__new__(LangGraphAgent)
         old = _Model("old")
-        a.model = old
+        a.model = cast(BaseChatModel, old)
         a.tools = [_Tool("fs_read"), _Tool("execute_bash")]
         a.model_with_tools = old.bind_tools(a.tools)
         if with_routes:
@@ -276,7 +293,7 @@ class TestRebindModel:
     def test_tool_bound_model_is_rebuilt_from_the_new_model(self):
         a = self._agent()
         new = _Model("new")
-        a.rebind_model(new)
+        a.rebind_model(cast(BaseChatModel, new))
         assert a.model is new
         # The tool-bound model is a SEPARATE object; a stale one would keep
         # calling the old model with the old inference params.
@@ -286,11 +303,14 @@ class TestRebindModel:
     def test_every_route_binding_is_rebuilt(self):
         a = self._agent()
         new = _Model("new")
-        a.rebind_model(new)
+        a.rebind_model(cast(BaseChatModel, new))
+        assert a.models_by_route is not None
         for route, bound in a.models_by_route.items():
             # An empty route subset binds nothing and uses the bare model.
+            assert a.tools_by_route is not None
             if a.tools_by_route[route]:
                 assert bound.parent is new, route
+                assert a.tools_by_route is not None
                 assert bound.tools == a.tools_by_route[route], route
             else:
                 assert bound is new, route
@@ -299,13 +319,15 @@ class TestRebindModel:
         # Rebinding must not accidentally give a narrow route the full toolset —
         # that would defeat per-route tool pruning.
         a = self._agent()
-        a.rebind_model(_Model("new"))
-        assert [t.name for t in a.models_by_route["code"].tools] == ["fs_read"]
+        a.rebind_model(cast(BaseChatModel, _Model("new")))
+        assert [t.name for t in require_value(a.models_by_route)["code"].tools] == [
+            "fs_read"
+        ]
 
     def test_works_when_routing_is_disabled(self):
         a = self._agent(with_routes=False)
         new = _Model("new")
-        a.rebind_model(new)
+        a.rebind_model(cast(BaseChatModel, new))
         assert a.model is new
         assert a.model_with_tools.parent is new
         assert a.models_by_route is None
@@ -319,15 +341,18 @@ class TestRestartDiscardsTurnlessSession:
         # This suite checks the cleanup/reload decision. The real snapshot and
         # filesystem failure paths are exercised in test_restart_state.py.
         monkeypatch.setattr(
-            _Client, "snapshot_for_restart",
-            lambda self, draft="": {"messages": [], "summary": ""}, raising=False,
+            _Client,
+            "snapshot_for_restart",
+            lambda self, draft="": {"messages": [], "summary": ""},
+            raising=False,
         )
         monkeypatch.setattr(
-            "mnemoai.client.restart_state.write", lambda state: tmp_path / "restart.json",
+            "mnemoai.client.restart_state.write",
+            lambda state: tmp_path / "restart.json",
         )
 
     def test_restart_discards_an_empty_session_file(self, monkeypatch):
-        c = ChatInterface.__new__(ChatInterface)
+        c = _TestUI.__new__(_TestUI)
         c.client = _Client()
         log = c.client.agent.session_log
 
@@ -345,7 +370,7 @@ class TestRestartDiscardsTurnlessSession:
         assert calls["execv"] == 1
 
     def test_cleanup_failure_never_blocks_the_restart(self, monkeypatch):
-        c = ChatInterface.__new__(ChatInterface)
+        c = _TestUI.__new__(_TestUI)
         c.client = _Client()
 
         class _Boom:

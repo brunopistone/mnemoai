@@ -76,7 +76,7 @@ _NOTICES = {
 }
 
 
-def normalize(mode: Optional[str]) -> str:
+def normalize(mode: object) -> str:
     """Coerce anything to a known mode, falling back to ``off``.
 
     Tolerant on purpose: the mode can arrive from a config file or a provider

@@ -67,6 +67,7 @@ class WorkerFileReferences:
             elif (
                 isinstance(msg, ToolMessage)
                 and msg.name == "fs_read"
+                and isinstance(msg.content, str)
                 and msg.status != "error"
             ):
                 try:
@@ -138,7 +139,7 @@ def compact_read_repetitions(messages):
                     f"{int(first[1]) + end - start}\t" + lines[start].split("\t", 1)[1]
                 ):
                     end += 1
-            if end - start >= 8:
+            if first is not None and end - start >= 8:
                 shortened.extend(
                     [
                         lines[start],
@@ -261,7 +262,11 @@ class TaskContext:
             return messages
         retained = {m.tool_call_id for m in messages if isinstance(m, ToolMessage)}
         retained.update(
-            c["id"] for m in messages if isinstance(m, AIMessage) for c in m.tool_calls
+            ident
+            for m in messages
+            if isinstance(m, AIMessage)
+            for c in m.tool_calls
+            if (ident := c.get("id")) is not None
         )
         missing = [
             (call, reply)

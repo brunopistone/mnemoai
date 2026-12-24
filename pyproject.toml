@@ -8,7 +8,7 @@ build-backend = "hatchling.build"
 # "mnemoai-assistant" — but the import package and CLI command stay "mnemoai"
 # (pip install mnemoai-assistant → import mnemoai / run `mnemoai`).
 name = "mnemoai-assistant"
-version = "1.36.0"
+version = "1.36.1"
 description = "Mnemo AI — a local agentic AI assistant (LangGraph + MCP) that learns and remembers, with multi-provider model support."
 readme = "README.md"
 requires-python = ">=3.11.5"
@@ -129,3 +129,8 @@ extend-select = ["I"]
 [tool.ruff.lint.isort]
 # Group our package as first-party so it sorts after third-party imports.
 known-first-party = ["mnemoai"]
+
+[tool.pyright]
+typeCheckingMode = "standard"
+include = ["src", "tests"]
+extraPaths = ["src"]

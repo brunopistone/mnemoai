@@ -6,6 +6,7 @@ no ANSI, no injected context, no thousand-line tool results.
 """
 
 import json
+from typing import cast
 
 from langchain_core.messages import (
     AIMessage,
@@ -15,12 +16,18 @@ from langchain_core.messages import (
 )
 
 from mnemoai.client import transcript_export as tx
+from mnemoai.client.agent.agent import LangGraphAgent
 from mnemoai.utils.review_protocol import DATA_MARKER, FEEDBACK_PREFIX
+from tests.assertions import require_value
 
 
 def test_export_labels_feedback_as_reviewer_not_as_user():
-    feedback = HumanMessage(content=FEEDBACK_PREFIX + DATA_MARKER + json.dumps({"summary": "Check VALUE."}))
-    exported = tx.render([HumanMessage(content="original task"), feedback, AIMessage(content="fixed")])
+    feedback = HumanMessage(
+        content=FEEDBACK_PREFIX + DATA_MARKER + json.dumps({"summary": "Check VALUE."})
+    )
+    exported = tx.render(
+        [HumanMessage(content="original task"), feedback, AIMessage(content="fixed")]
+    )
     assert exported.count("### User") == 1
     assert "### Peer reviewer (automated)" in exported and "Check VALUE." in exported
 
@@ -131,55 +138,79 @@ class TestInjectedContextIsStripped:
     def test_a_tool_result_message_is_not_rendered_as_a_turn(self):
         msgs = [
             HumanMessage(content="go"),
-            AIMessage(content="", tool_calls=[
-                {"name": "fs_read", "args": {"path": "a.py"}, "id": "1"}
-            ]),
+            AIMessage(
+                content="",
+                tool_calls=[{"name": "fs_read", "args": {"path": "a.py"}, "id": "1"}],
+            ),
             ToolMessage(content="x" * 5000, tool_call_id="1", name="fs_read"),
             AIMessage(content="Done."),
         ]
         out = tx.render(msgs)
         assert "x" * 100 not in out  # the 5000-char result body is absent
-        assert "fs_read" in out       # but the CALL is recorded
+        assert "fs_read" in out  # but the CALL is recorded
         assert "Done." in out
 
 
 class TestToolCallsAreSummarizedNotDumped:
     def test_a_tool_call_shows_its_name_and_args(self):
-        msgs = [AIMessage(content="", tool_calls=[
-            {"name": "grep_search", "args": {"pattern": "def foo"}, "id": "1"}
-        ])]
+        msgs = [
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {"name": "grep_search", "args": {"pattern": "def foo"}, "id": "1"}
+                ],
+            )
+        ]
         out = tx.render(msgs)
         assert "grep_search" in out and "def foo" in out
 
     def test_a_bulky_arg_is_replaced_by_its_size(self):
         # A whole file body pasted into an argument defeats the purpose.
-        msgs = [AIMessage(content="", tool_calls=[
-            {"name": "fs_write", "args": {"path": "a.py", "content": "y" * 9000}, "id": "1"}
-        ])]
+        msgs = [
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "fs_write",
+                        "args": {"path": "a.py", "content": "y" * 9000},
+                        "id": "1",
+                    }
+                ],
+            )
+        ]
         out = tx.render(msgs)
         assert "y" * 100 not in out
         assert "9000 chars" in out
         assert "a.py" in out
 
     def test_a_long_ordinary_arg_is_truncated(self):
-        msgs = [AIMessage(content="", tool_calls=[
-            {"name": "t", "args": {"q": "z" * 900}, "id": "1"}
-        ])]
+        msgs = [
+            AIMessage(
+                content="",
+                tool_calls=[{"name": "t", "args": {"q": "z" * 900}, "id": "1"}],
+            )
+        ]
         out = tx.render(msgs)
         assert "z" * 400 not in out
         assert "…" in out
 
     def test_newlines_in_args_are_flattened_to_one_line(self):
-        msgs = [AIMessage(content="", tool_calls=[
-            {"name": "t", "args": {"cmd": "a\nb\nc"}, "id": "1"}
-        ])]
+        msgs = [
+            AIMessage(
+                content="",
+                tool_calls=[{"name": "t", "args": {"cmd": "a\nb\nc"}, "id": "1"}],
+            )
+        ]
         line = [ln for ln in tx.render(msgs).splitlines() if "cmd=" in ln][0]
         assert "a b c" in line
 
     def test_a_call_with_no_args_still_renders(self):
-        msgs = [AIMessage(content="", tool_calls=[
-            {"name": "git_status_safe", "args": {}, "id": "1"}
-        ])]
+        msgs = [
+            AIMessage(
+                content="",
+                tool_calls=[{"name": "git_status_safe", "args": {}, "id": "1"}],
+            )
+        ]
         assert "git_status_safe()" in tx.render(msgs)
 
 
@@ -234,7 +265,7 @@ class TestTheClientAndCommandWiring:
         from mnemoai.client.client import LangGraphClient
 
         c = LangGraphClient.__new__(LangGraphClient)
-        c.agent = type("_A", (), {"messages": messages})()
+        c.agent = cast(LangGraphAgent, type("_A", (), {"messages": messages})())
         c.model_name_for_log = lambda: "test-model"
         return c
 
@@ -245,17 +276,21 @@ class TestTheClientAndCommandWiring:
 
     def test_the_extension_selects_the_format(self, tmp_path):
         c = self._client(tmp_path, _convo())
-        body = open(c.export_transcript(path=str(tmp_path / "t.txt"))).read()
+        body = open(
+            require_value(c.export_transcript(path=str(tmp_path / "t.txt")))
+        ).read()
         assert "USER" in body and "###" not in body
 
     def test_a_directory_target_gets_a_generated_name(self, tmp_path):
         c = self._client(tmp_path, _convo())
         out = c.export_transcript(path=str(tmp_path) + "/")
-        assert out.endswith(".md") and "conversation_" in out
+        assert out is not None and out.endswith(".md") and "conversation_" in out
 
     def test_an_extensionless_path_gains_the_format_suffix(self, tmp_path):
         c = self._client(tmp_path, _convo())
-        assert c.export_transcript(path=str(tmp_path / "notes")).endswith(".md")
+        assert require_value(
+            c.export_transcript(path=str(tmp_path / "notes"))
+        ).endswith(".md")
 
     def test_an_empty_conversation_writes_nothing(self, tmp_path):
         c = self._client(tmp_path, [])
@@ -266,16 +301,23 @@ class TestTheClientAndCommandWiring:
         # conversation_title() reads a saved FILE and is a staticmethod requiring
         # a path — calling it here raised TypeError in a live run.
         c = self._client(tmp_path, _convo())
-        assert "How do I run the tests?" in open(c.export_transcript(
-            path=str(tmp_path / "t.md")
-        )).read()
+        assert (
+            "How do I run the tests?"
+            in open(
+                require_value(c.export_transcript(path=str(tmp_path / "t.md")))
+            ).read()
+        )
 
     def test_a_streamed_conversation_exports_its_answers(self, tmp_path):
         msgs = [
             HumanMessage(content="Reply with exactly: RED"),
             AIMessageChunk(content=[{"text": "RED", "type": "text"}]),
         ]
-        body = open(self._client(tmp_path, msgs).export_transcript(
-            path=str(tmp_path / "s.md")
-        )).read()
+        body = open(
+            require_value(
+                self._client(tmp_path, msgs).export_transcript(
+                    path=str(tmp_path / "s.md")
+                )
+            )
+        ).read()
         assert "RED" in body and "### Assistant" in body

@@ -5,10 +5,17 @@ import threading
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-_current = ContextVar("mnemoai_tool_server", default=None)
-_cancel = ContextVar("mnemoai_tool_cancel", default=None)
+if TYPE_CHECKING:
+    from mnemoai.client.file_checkpoints import Checkpoints
+
+_current: "ContextVar[ToolServerState | None]" = ContextVar(
+    "mnemoai_tool_server", default=None
+)
+_cancel: ContextVar[threading.Event | None] = ContextVar(
+    "mnemoai_tool_cancel", default=None
+)
 CANCEL_META_KEY = "mnemoai/cancellation"
 
 
@@ -22,6 +29,7 @@ class ToolServerState:
     rag_session: Any = None
     calls: dict = field(default_factory=dict)
     pending: set = field(default_factory=set)
+    checkpoints: "Checkpoints | None" = None
 
 
 def current():

@@ -14,6 +14,7 @@ from mnemoai.client import review
 from mnemoai.client.review_evidence import Capture, file_state, git_state, text
 from mnemoai.client.session_log import SessionLog, read_session
 from mnemoai.client.usage_tracker import UsageTracker
+from tests.assertions import require_value
 
 
 def verdict(kind="pass", findings=None):
@@ -365,7 +366,7 @@ def test_shell_created_untracked_artifact_is_reviewed_and_bound_to_its_version(
         for item in packet["evidence"]
     )
     path.write_text("Unreviewed change")
-    assert reviewer.current_report()["verdict"] == "inconclusive"
+    assert require_value(reviewer.current_report())["verdict"] == "inconclusive"
 
 
 def test_untracked_inventory_over_limit_cannot_receive_a_passing_review(
@@ -517,6 +518,7 @@ def test_workspace_diff_is_real_bounded_and_never_runs_external_diff(tmp_path):
         timeout=30,
     )
     before = git_state(root)
+    assert before is not None
     assert before["content"] == ""
     (root / "README.md").write_text("changed\n" * 20_000)
     (root / ".gitattributes").write_text("README.md diff=fixture\n")
@@ -532,7 +534,9 @@ def test_workspace_diff_is_real_bounded_and_never_runs_external_diff(tmp_path):
         check=True,
     )
     after = git_state(root)
+    assert after is not None
     assert after["content"] and after["truncated"]
+    assert after is not None
     assert len(after["content"]) <= 12_000
     assert not (root / "forbidden-diff").exists()
 
@@ -666,6 +670,7 @@ def test_session_review_record_does_not_enter_restored_chat(tmp_path, monkeypatc
     log.log_review(
         {"verdict": "revise", "summary": "DO NOT INJECT THIS AS AN INSTRUCTION"}
     )
+    assert log.path is not None
     raw = log.path.read_text()
     assert '"t": "review"' in raw
     assert read_session(log.path)["messages"] == []

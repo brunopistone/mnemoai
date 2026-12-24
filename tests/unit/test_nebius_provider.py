@@ -15,12 +15,14 @@ from openai import OpenAI
 from mnemoai.client import doctor
 from mnemoai.models import nebius
 from mnemoai.models.chat_models import chat_nebius
+from mnemoai.models.chat_models.chat_nebius import ChatNebius
 from mnemoai.models.controllers import embeddings_controller
 from mnemoai.models.controllers.embeddings_controller import EmbeddingsController
 from mnemoai.models.controllers.llm_controller import LangChainLLMController
 from mnemoai.models.controllers.vision_model_controller import VisionModelController
 from mnemoai.utils import configurator, paths
 from mnemoai.utils.config import config
+from tests.assertions import require_value
 
 
 @pytest.fixture
@@ -201,7 +203,9 @@ def wire(monkeypatch):
 def _chat():
     controller = LangChainLLMController()
     controller.initialize_model()
-    return controller.get_model()
+    model = controller.get_model()
+    assert isinstance(model, ChatNebius)
+    return model
 
 
 @pytest.mark.parametrize("streaming", [True, False])
@@ -216,10 +220,15 @@ def test_chat_stream_switch_reasoning_usage_and_account_isolation(
         response += chunk
     assert response.content == "ANSWER"
     assert response.additional_kwargs["reasoning_content"] == "Check facts."
+    assert response.usage_metadata is not None
     assert response.usage_metadata["input_tokens"] == 37
     assert response.usage_metadata["output_tokens"] == 11
     assert response.usage_metadata["total_tokens"] == 48
+    assert "input_token_details" in response.usage_metadata
+    assert "cache_read" in response.usage_metadata["input_token_details"]
     assert response.usage_metadata["input_token_details"]["cache_read"] == 8
+    assert "output_token_details" in response.usage_metadata
+    assert "reasoning" in response.usage_metadata["output_token_details"]
     assert response.usage_metadata["output_token_details"]["reasoning"] == 3
     request, body = wire[-1]
     assert str(request.url) == nebius.DEFAULT_BASE_URL + "/chat/completions"
@@ -245,6 +254,7 @@ def test_async_reasoning_and_usage(settings, wire):
     result = asyncio.run(stream())
     assert result.content == "ANSWER"
     assert result.additional_kwargs["reasoning_content"] == "Check facts."
+    assert result.usage_metadata is not None
     assert result.usage_metadata["input_tokens"] == 37
     assert result.usage_metadata["output_tokens"] == 11
     assert result.usage_metadata["total_tokens"] == 48
@@ -262,7 +272,10 @@ def test_cumulative_usage_is_local_to_each_concurrent_stream(settings, wire):
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         responses = list(pool.map(run, range(4)))
-    assert all(response.usage_metadata["total_tokens"] == 48 for response in responses)
+    assert all(
+        require_value(response.usage_metadata)["total_tokens"] == 48
+        for response in responses
+    )
     assert all(response.content == "ANSWER" for response in responses)
 
 

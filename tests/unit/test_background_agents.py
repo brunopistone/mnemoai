@@ -8,13 +8,19 @@ no LLM.
 import json
 import threading
 import time
+from typing import cast
+from unittest.mock import Mock
 
 import pytest
+from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage, ToolMessage
+from langchain_core.tools import BaseTool
+from langgraph.graph.state import CompiledStateGraph
 
 from mnemoai.client.agent import mid_turn, subagent_runner, subagents
 from mnemoai.client.agent.agent import LangGraphAgent
 from mnemoai.client.agent.background_agents import BackgroundAgentRegistry
+from tests.assertions import require_value
 
 _MISSING_STOP = "Incomplete Bedrock response stream: missing messageStop event."
 
@@ -53,7 +59,7 @@ def test_report_arriving_during_turn_is_consumed_and_persisted(tmp_path, monkeyp
             else:
                 yield AIMessageChunk(content="Consolidated findings, including the failed check.")
 
-    agent = LangGraphAgent(Model(), [Read()], "Inspect the fixture.", verbose=False)
+    agent = LangGraphAgent(cast(BaseChatModel, Model()), [cast(BaseTool, Read())], "Inspect the fixture.", verbose=False)
     first = agent._bg_agents.register("explore", "code review", "inspect code")
     second = agent._bg_agents.register("explore", "test review", "inspect tests")
     def finish_reports():
@@ -61,7 +67,7 @@ def test_report_arriving_during_turn_is_consumed_and_persisted(tmp_path, monkeyp
         agent._bg_agents.complete(second.agent_id, "UNIQUE-FAILED-CHECK", failed=True)
 
     if boundary == "orchestrator":
-        agent.router = object()
+        agent.router = Mock()
         agent.orchestrator_enabled = True
         agent._classify = lambda state: {"route": "full"}
         agent._route_after_classify = lambda state: "decompose"
@@ -101,7 +107,7 @@ def test_pending_status_is_ephemeral_and_does_not_block_or_poll(tmp_path, monkey
             seen.append(list(messages))
             yield AIMessageChunk(content="Interim update: the delegated check is pending.")
 
-    agent = LangGraphAgent(Model(), [], "SYS", verbose=False)
+    agent = LangGraphAgent(cast(BaseChatModel, Model()), [], "SYS", verbose=False)
     job = agent._bg_agents.register("explore", "pending check", "check")
     assert "Interim" in agent.invoke("Review this.")
     assert len(seen) == 1
@@ -203,7 +209,7 @@ class TestInterruptedStreamRecovery:
                     yield AIMessageChunk(content="Completed without replaying work.")
 
         model = Model()
-        agent = LangGraphAgent(model, [Write()], "Perform the fixture task.", verbose=False)
+        agent = LangGraphAgent(cast(BaseChatModel, model), [cast(BaseTool, Write())], "Perform the fixture task.", verbose=False)
         agent._empty_response_retries = retries
         agent._stream_idle_timeout = 0
         agent._transient_retry_delay = lambda exc, attempt: 0
@@ -245,6 +251,7 @@ class TestInterruptedStreamRecovery:
         assert len(calls) == 1 and written.read_text() == "once\n"
         assert agent._activity.snapshot()[0].status == "failed"
         record = agent._bg_agents.list_all()[0]
+        assert record.result is not None
         assert record.status == "failed" and _MISSING_STOP in record.result
         assert not agent._bg_agents.any_running()
 
@@ -263,6 +270,7 @@ class TestInterruptedStreamRecovery:
         assert agent._activity.snapshot()[0].status == "stopped"
         assert not agent._bg_agents.any_running()
         record = agent._bg_agents.list_all()[0]
+        assert record.result is not None
         assert record.status == "failed" and "stopped" in record.result
         assert len(agent.drain_background_completions()) == 1
         assert agent.drain_background_completions() == []
@@ -294,6 +302,7 @@ class TestRegistry:
         rec = reg.register("explore", "d", "p")
         reg.complete(rec.agent_id, "the report")
         got = reg.get(rec.agent_id)
+        assert got is not None
         assert got.status == "done" and got.result == "the report"
         assert not reg.any_running()
 
@@ -304,7 +313,7 @@ class TestRegistry:
         reg = BackgroundAgentRegistry()
         rec = reg.register("plan", "d", "p")
         reg.complete(rec.agent_id, "boom", failed=True)
-        assert reg.get(rec.agent_id).status == "failed"
+        assert require_value(reg.get(rec.agent_id)).status == "failed"
 
     def test_drain_returns_each_completion_once(self, tmp_path, monkeypatch):
         monkeypatch.setattr(
@@ -341,7 +350,7 @@ class TestRegistry:
         first.complete(a.agent_id, "report one")
         b = second.register("explore", "second", "task two")
         assert a.agent_id != b.agent_id
-        assert second.load_from_disk(a.agent_id).result == "report one"
+        assert require_value(second.load_from_disk(a.agent_id)).result == "report one"
 
     def test_any_undelivered_tracks_finished_unnotified(self, tmp_path, monkeypatch):
         monkeypatch.setattr(
@@ -376,7 +385,7 @@ def test_background_jobs_honor_the_configured_concurrency_cap(tmp_path, monkeypa
     release, entered, finished = threading.Event(), threading.Event(), threading.Event()
     lock = threading.Lock()
     active, maximum, completed = [0], [0], []
-    def worker(subagent, prompt, label, **kwargs):
+    def worker(agent, prompt, label, drive_spinner=True, kind="spawn"):
         with lock:
             active[0] += 1
             maximum[0] = max(maximum[0], active[0])
@@ -413,9 +422,9 @@ def test_queued_background_cancellation_does_not_wait_for_or_start_a_model(tmp_p
     agent._max_subagent_concurrency = 1
     release, entered, stopped = threading.Event(), threading.Event(), threading.Event()
     first_finished = threading.Event()
-    queued_id = [None]
+    queued_id: list[str | None] = [None]
     calls = []
-    def worker(subagent, prompt, label, **kwargs):
+    def worker(agent, prompt, label, drive_spinner=True, kind="spawn"):
         calls.append(label)
         entered.set()
         assert release.wait(5)
@@ -457,9 +466,7 @@ class TestHeadlessConfirm:
         monkeypatch.setattr(agent_mod.config, "get", lambda k, d=None: True)
         a = self._agent()
         a._set_headless(True)
-        a._prompt_confirm = lambda *args: (_ for _ in ()).throw(
-            AssertionError("delegated tools must not prompt")
-        )
+        a._prompt_confirm = Mock(side_effect=AssertionError("delegated tools must not prompt"))
         a._auto_approve_provider = lambda: "off"
         assert a._confirm_tool("execute_bash", {"command": "make test"}) is False
         assert a._confirm_tool("fs_write", {"path": "output.txt"}) is False
@@ -484,7 +491,7 @@ class TestHeadlessConfirm:
         monkeypatch.setattr(agent_mod.config, "get", lambda key, default=None: True)
         a = self._agent()
         a._spawn_depth = 1
-        a._prompt_confirm = lambda *args: (_ for _ in ()).throw(AssertionError("no prompt"))
+        a._prompt_confirm = Mock(side_effect=AssertionError("no prompt"))
         assert not a._confirm_tool("fs_write", {"path": "output.txt"})
 
     def test_headless_allows_pretrusted_category(self, monkeypatch):
@@ -598,33 +605,33 @@ class TestDeliveryOnlyTurn:
                 return {"messages": state["messages"] + [AIMessage(content="ok")],
                         "thinking": None}
 
-        a.graph = _Graph()
-        a._captured = captured
-        return a
+        a.graph = cast(CompiledStateGraph, _Graph())
+        return a, captured
 
     def test_empty_prompt_no_pending_is_noop(self, tmp_path, monkeypatch):
-        a = self._agent(tmp_path, monkeypatch)
+        a, captured = self._agent(tmp_path, monkeypatch)
         assert a.invoke("") == ""
-        assert "messages" not in a._captured  # graph never ran
+        assert "messages" not in captured  # graph never ran
 
     def test_empty_prompt_with_pending_delivers(self, tmp_path, monkeypatch):
-        a = self._agent(tmp_path, monkeypatch)
+        a, captured = self._agent(tmp_path, monkeypatch)
         rec = a._bg_agents.register("explore", "map it", "task")
         a._bg_agents.complete(rec.agent_id, "the findings")
         out = a.invoke("")  # delivery-only turn
         assert out == "ok"
         # The completion report was the input to the graph (no empty user turn).
-        ran = a._captured["messages"]
+        ran = captured["messages"]
         assert any(
             isinstance(m, HumanMessage) and "the findings" in m.content for m in ran
         )
         # No empty HumanMessage was appended.
         assert all(
-            not (isinstance(m, HumanMessage) and not m.content.strip()) for m in ran
+            not isinstance(m, HumanMessage) or (isinstance(m.content, str) and m.content.strip())
+            for m in ran
         )
 
     def test_has_undelivered_reflects_state(self, tmp_path, monkeypatch):
-        a = self._agent(tmp_path, monkeypatch)
+        a, _ = self._agent(tmp_path, monkeypatch)
         assert not a.has_undelivered_background()
         rec = a._bg_agents.register("explore", "d", "p")
         a._bg_agents.complete(rec.agent_id, "r")
@@ -638,7 +645,7 @@ class TestResumeAgent:
         )
         a = _agent(tmp_path)
         a._run_one_subagent = (
-            lambda agent, prompt, label, drive_spinner=True: f"RESUMED<{prompt[:20]}>"
+            lambda agent, prompt, label, drive_spinner=True, kind="spawn": f"RESUMED<{prompt[:20]}>"
         )
         return a
 
@@ -678,7 +685,7 @@ class TestResumeAgent:
         assert a._bg_agents.get("explore-9") is None  # not in memory
         seen = {}
         a._run_one_subagent = (
-            lambda agent, prompt, label, drive_spinner=True: seen.update(p=prompt)
+            lambda agent, prompt, label, drive_spinner=True, kind="spawn": seen.update(p=prompt)
             or "OK"
         )
         out = a._handle_resume_agent(
@@ -711,7 +718,7 @@ class TestResumeAgent:
         a = self._agent(tmp_path, monkeypatch)
         seen = {}
         a._run_one_subagent = (
-            lambda agent, prompt, label, drive_spinner=True: seen.update(p=prompt)
+            lambda agent, prompt, label, drive_spinner=True, kind="spawn": seen.update(p=prompt)
             or "OK"
         )
         rec = a._bg_agents.register("explore", "map routing", "original task")
@@ -755,25 +762,23 @@ class TestToolInterceptionCoverage:
         a.callbacks = []
         a.system_prompt = "SYS"
         a.tools = []
-        a._extract_visible = lambda c: c if isinstance(c, str) else ""
+        a._extract_visible = lambda content: content if isinstance(content, str) else ""
         a._normalize_tool_args = lambda args: args
-        a._is_blocked_by_plan_mode = lambda *x: False
+        a._is_blocked_by_plan_mode = lambda tool_name, tool_args=None: False
         # Record which client-side handlers the worker loop invokes.
         calls = {}
-        a._handle_resume_agent = (
-            lambda agent_id, prompt, **kw: calls.setdefault(
-                "resume", (agent_id, prompt)
-            )
-            or "RESUMED"
-        )
+        def resume(agent_id, prompt, run_in_background=True):
+            calls["resume"] = (agent_id, prompt)
+            return "RESUMED"
+
+        a._handle_resume_agent = resume
         a._handle_spawn_agent = (
             lambda *aa, **kw: calls.setdefault("spawn", aa) or "SPAWNED"
         )
-        a._calls = calls
-        return a
+        return a, calls
 
     def test_worker_cannot_intercept_resume_outside_its_tool_scope(self):
-        a = self._agent_stub_worker_loop()
+        a, calls = self._agent_stub_worker_loop()
         turns = [
             AIMessage(
                 content="",
@@ -794,11 +799,11 @@ class TestToolInterceptionCoverage:
             state["i"] += 1
             return r, False
 
-        a._stream_response = _stream
+        a._stream_response = Mock(side_effect=_stream)
         text, _ = a._run_worker_loop(object(), [], "resume it", quiet=True)
         assert text == "final"
         # resume_agent was handled client-side (not "tool not found").
-        assert "resume" not in a._calls
+        assert "resume" not in calls
 
     def test_resume_agent_in_always_available_tools(self):
         assert "resume_agent" in LangGraphAgent._ALWAYS_AVAILABLE_TOOLS
@@ -813,7 +818,7 @@ def test_reset_stops_old_generation_without_delivering_late_completion(tmp_path,
     registry.complete(old.agent_id, "late result")
     assert not registry.any_undelivered()
     assert registry.drain_completed_unnotified() == []
-    assert registry.get(old.agent_id).result == "late result"  # explicit resume remains possible
+    assert require_value(registry.get(old.agent_id)).result == "late result"  # explicit resume remains possible
     new = registry.register("explore", "new conversation", "new task")
     assert not new.cancel.is_set()
     registry.complete(new.agent_id, "new result")

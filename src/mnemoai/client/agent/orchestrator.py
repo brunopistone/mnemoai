@@ -2,6 +2,7 @@
 
 import json
 import re
+from collections.abc import Sequence
 from typing import Any, Dict, List
 
 from mnemoai.utils.config import config
@@ -24,7 +25,8 @@ def has_parallel_subtasks(subtasks: List[Dict[str, Any]]) -> bool:
     completed = set()
     while remaining:
         ready = [
-            i for i in remaining
+            i
+            for i in remaining
             if set(subtasks[i].get("depends_on", [])).issubset(completed)
         ]
         if len(ready) > 1:
@@ -37,7 +39,7 @@ def has_parallel_subtasks(subtasks: List[Dict[str, Any]]) -> bool:
 
 
 def parse_subtasks(
-    content: str,
+    content: Sequence[str | dict] | str | None,
     fallback_query: str,
     valid_categories: set,
 ) -> List[Dict[str, Any]]:
@@ -53,7 +55,7 @@ def parse_subtasks(
     dropped (treated as no dependency) so a bad plan degrades to safe behavior.
     """
     # Handle Bedrock-style list content blocks (thinking enabled)
-    if isinstance(content, list):
+    if content is not None and not isinstance(content, str):
         text = "".join(
             block.get("text", "")
             for block in content

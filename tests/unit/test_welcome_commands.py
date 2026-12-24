@@ -12,12 +12,13 @@ which app, which version, and where the rest is.
 """
 
 import re
+from typing import cast
 
 import pytest
 
 from mnemoai.client.ui import chat_interface as chat_interface_mod
 from mnemoai.client.ui.chat_interface import ChatInterface
-from mnemoai.client.user_commands import UserCommand
+from mnemoai.client.user_commands import UserCommand, UserCommandStore
 
 _ANSI = re.compile(r"\033\[[0-9;]*m")
 
@@ -82,7 +83,7 @@ class TestTheLaunchBanner:
 
     def _rendered(self, capsys):
         ci = ChatInterface.__new__(ChatInterface)
-        ci._ChatInterface__welcome_message()
+        getattr(ci, "_ChatInterface__welcome_message")()
         return capsys.readouterr().out
 
     def test_it_does_not_print_the_command_box(self, capsys):
@@ -189,9 +190,7 @@ class TestHelpScreen:
 
     def test_every_frame_row_is_the_same_width(self):
         rows = [
-            _ANSI.sub("", line)
-            for line in self._rendered().split("\n")
-            if "│" in line
+            _ANSI.sub("", line) for line in self._rendered().split("\n") if "│" in line
         ]
         widths = {len(r) for r in rows if r.strip()}
         assert len(widths) == 1, f"ragged frame widths: {sorted(widths)}"
@@ -225,14 +224,16 @@ class TestUserCommandsInTheBox:
 
     def _render(self, commands):
         ci = ChatInterface.__new__(ChatInterface)
-        ci._user_commands = _FakeStore(commands)
+        ci._user_commands = cast(UserCommandStore, _FakeStore(commands))
         return ChatInterface._help_text(ci)
 
     def _width(self, rendered):
         return max(len(_ANSI.sub("", line)) for line in rendered.split("\n"))
 
     def test_a_user_command_is_listed_in_its_own_group(self):
-        rendered = _ANSI.sub("", self._render([UserCommand("deploy", "Ship a release")]))
+        rendered = _ANSI.sub(
+            "", self._render([UserCommand("deploy", "Ship a release")])
+        )
         assert "Yours" in rendered
         assert "/deploy" in rendered
         assert "Ship a release" in rendered
@@ -256,7 +257,11 @@ class TestUserCommandsInTheBox:
         rendered = _ANSI.sub(
             "",
             self._render(
-                [UserCommand("deploy", "Ship it", argument_hint="<a very long hint here>")]
+                [
+                    UserCommand(
+                        "deploy", "Ship it", argument_hint="<a very long hint here>"
+                    )
+                ]
             ),
         )
         assert "/deploy" in rendered
@@ -286,7 +291,7 @@ class TestUserCommandsInTheBox:
                 raise OSError("commands dir is on fire")
 
         ci = ChatInterface.__new__(ChatInterface)
-        ci._user_commands = _Boom()
+        ci._user_commands = cast(UserCommandStore, _Boom())
         rendered = ChatInterface._help_text(ci)
         assert "/help" in _ANSI.sub("", rendered)
         assert "Yours" not in _ANSI.sub("", rendered)

@@ -56,7 +56,7 @@ class UrlPolicyResult:
     addresses: tuple[str, ...] = ()
 
 
-def _is_public_address(ip: ipaddress._BaseAddress) -> bool:
+def _is_public_address(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
     """True if ``ip`` is a publicly routable unicast address.
 
     Deliberately allowlist-shaped: anything not positively known to be public is
@@ -194,4 +194,10 @@ def _resolve(host: str) -> list[str]:
     """Resolve ``host`` to every A/AAAA address DNS returns."""
     infos = socket.getaddrinfo(host, None, proto=socket.IPPROTO_TCP)
     # sockaddr[0] is the address for both AF_INET and AF_INET6.
-    return sorted({info[4][0].split("%")[0] for info in infos})
+    addresses = set()
+    for _, _, _, _, sockaddr in infos:
+        address = sockaddr[0]
+        if not isinstance(address, str):
+            raise OSError("DNS returned a non-IP socket address")
+        addresses.add(address.split("%")[0])
+    return sorted(addresses)

@@ -18,6 +18,7 @@ from mnemoai.client.memory.model_dir_merge import (
     unfork_model_dirs,
 )
 from mnemoai.utils.paths import model_dir, normalize_model_key, sanitize_model_name
+from tests.assertions import require_value
 
 _DIM = 4
 
@@ -120,13 +121,13 @@ def _episodic_store(models_root, model, episodes, fingerprint="fp-1024|score=2")
 def _read_episodes(path):
     """{id: metadata} straight from the store on disk."""
     import chromadb
-    from chromadb.api.client import SharedSystemClient
+    from chromadb.api.shared_system_client import SharedSystemClient
 
     SharedSystemClient.clear_system_cache()
     client = chromadb.PersistentClient(path=str(path))
     collection = client.get_collection(name="episodic_memory")
     got = collection.get(include=["metadatas"])
-    return dict(zip(got["ids"], got["metadatas"]))
+    return dict(zip(got["ids"], require_value(got["metadatas"])))
 
 
 def _playbook(models_root, model, strategies):
@@ -232,7 +233,9 @@ class TestAdoption:
     """Only one side exists: the directory is moved, nothing is opened."""
 
     def test_a_lone_prefixed_store_is_moved_into_place(self, models_root):
-        _episodic_store(models_root, "global.anthropic.claude-opus-5", [("e1", "fs_read")])
+        _episodic_store(
+            models_root, "global.anthropic.claude-opus-5", [("e1", "fs_read")]
+        )
         _playbook(models_root, "global.anthropic.claude-opus-5", ["always read first"])
 
         records = unfork_model_dirs("global.anthropic.claude-opus-5")
@@ -263,7 +266,8 @@ class TestAdoption:
         assert records[0].moved == ["episodic_memory"]
         assert records[0].strategies == 1
         strategies = [
-            e["strategy"] for e in _entries(models_root / "anthropic.claude-opus-5" / "playbook")
+            e["strategy"]
+            for e in _entries(models_root / "anthropic.claude-opus-5" / "playbook")
         ]
         assert strategies == ["target rule", "donor rule"]
 
@@ -277,7 +281,9 @@ class TestMerge:
 
     def test_episodes_are_carried_over_with_their_vectors(self, models_root):
         _episodic_store(
-            models_root, "global.anthropic.claude-opus-5", [("e1", "fs_read"), ("e2", "x")]
+            models_root,
+            "global.anthropic.claude-opus-5",
+            [("e1", "fs_read"), ("e2", "x")],
         )
         _episodic_store(models_root, "anthropic.claude-opus-5", [("e3", "git_safe")])
 
@@ -295,7 +301,9 @@ class TestMerge:
         _episodic_store(models_root, "anthropic.claude-opus-5", [("e2", "b")])
 
         first = unfork_model_dirs("anthropic.claude-opus-5")
-        assert first[0].kept_as.startswith("global.anthropic.claude-opus-5.merged-")
+        assert require_value(first[0].kept_as).startswith(
+            "global.anthropic.claude-opus-5.merged-"
+        )
         aside = models_root / first[0].kept_as
         assert (aside / "episodic_memory" / "chroma.sqlite3").is_file()
 

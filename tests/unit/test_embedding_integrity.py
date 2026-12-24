@@ -3,10 +3,12 @@
 import hashlib
 import json
 from pathlib import Path
+from typing import cast
 
 import numpy as np
 import pytest
 
+from mnemoai.models.controllers.embeddings_controller import EmbeddingsController
 from mnemoai.utils.embedding_integrity import (
     CHROMA_REPAIR_STAMP,
     is_legacy_synthetic,
@@ -65,6 +67,7 @@ def test_faiss_repair_preserves_real_rows_and_is_idempotent(tmp_path, monkeypatc
     faiss.write_index(index, str(path))
     metadata_path.write_text(json.dumps(metadata))
     fixed, clean = repair_faiss(index, metadata, path, metadata_path)
+    assert fixed is not None
     assert fixed.ntotal == 1 and clean == [{"text": "real"}]
     np.testing.assert_array_equal(fixed.reconstruct(0), real_vector())
     assert faiss.read_index(str(path)).ntotal == 1
@@ -145,6 +148,7 @@ def test_an_old_writer_invalidates_the_completion_marker(tmp_path, backend):
         faiss.write_index(index, str(index_path))
         metadata_path.write_text(json.dumps(metadata))
         repaired, remaining = repair_faiss(index, metadata, index_path, metadata_path)
+        assert repaired is not None
         assert repaired.ntotal == 1 and remaining == [{"text": "real"}]
 
 
@@ -241,7 +245,7 @@ def store_case(request, tmp_path, monkeypatch):
                 session_id="integrity",
                 rag_dir=str(tmp_path),
             )
-            rag.embeddings_controller = _Embeddings()
+            rag.embeddings_controller = cast(EmbeddingsController, _Embeddings())
             return rag
         cls = FAISSEpisodicStore if backend == "faiss" else ChromaEpisodicStore
         return cls(str(tmp_path), _Embeddings())
@@ -272,10 +276,10 @@ def test_corrupt_backup_preserves_keyword_reads_and_blocks_writes(store_case):
     add(original, "legacy")
     backend = underlying(original)
     forget_integrity_stamp(backend)
+    index_path = getattr(backend, "index_path", backend.persist_path)
     if hasattr(backend, "collection"):
         backup = Path(backend.persist_path) / "legacy-synthetic-metadata.json"
     else:
-        index_path = getattr(backend, "index_path", backend.persist_path)
         backup = Path(str(index_path) + ".legacy-synthetic-metadata.json")
     backup.write_text("invalid json")
 

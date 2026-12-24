@@ -99,7 +99,7 @@ class UserProfileManager:
         "websocket",
     ]
 
-    def __init__(self, profile_path: str = None) -> None:
+    def __init__(self, profile_path: str | None = None) -> None:
         """Initialize user profile manager.
 
         Args:
@@ -733,9 +733,7 @@ class UserProfileManager:
             # this intent every rate is 1.00, so `max` returns whichever tool the
             # dict happened to yield first — a hint chosen by nothing. Say nothing
             # until the outcomes discriminate.
-            if not any(
-                s.get("total", 0) > s.get("success", 0) for s in tools.values()
-            ):
+            if not any(s.get("total", 0) > s.get("success", 0) for s in tools.values()):
                 continue
             # Get best tool by success rate (min 3 uses)
             qualified_tools = [
@@ -749,13 +747,11 @@ class UserProfileManager:
 
         tools_str = "; ".join(tool_hints) if tool_hints else "learning"
 
-        return textwrap.dedent(
-            f"""
+        return textwrap.dedent(f"""
                 <profile>
                 Style: {verbosity_label}, {style_label}, {tech_label}-level
                 Domains: {domains_str}
                 Prefers: {abstraction_label}
                 Tools: {tools_str}
                 </profile>
-            """
-        ).strip()
+            """).strip()

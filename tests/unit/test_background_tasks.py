@@ -14,18 +14,7 @@ import tracemalloc
 
 from mnemoai.server.tools.background_tasks import register_background_tasks_tools
 from mnemoai.utils import execution_context
-
-
-class _CapturingMCP:
-    def __init__(self):
-        self.registered = {}
-
-    def tool(self):
-        def decorator(func):
-            self.registered[func.__name__] = func
-            return func
-
-        return decorator
+from tests.fixtures.tool_registry import ToolRegistry
 
 
 def run(result):
@@ -81,8 +70,8 @@ class TestBackgroundTasks:
         import mnemoai.server.tools.background_tasks as bt
 
         monkeypatch.setattr(bt, "TASK_OUTPUT_DIR", str(tmp_path))
-        mcp = _CapturingMCP()
-        register_background_tasks_tools(mcp)
+        mcp = ToolRegistry()
+        register_background_tasks_tools(mcp.server)
         return mcp.registered
 
     def _wait_for_pid(self, task_id):

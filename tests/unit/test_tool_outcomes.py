@@ -16,6 +16,7 @@ import inspect
 import json
 import os
 import tempfile
+from types import SimpleNamespace
 
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
@@ -116,11 +117,13 @@ class TestTheCallSitesRecordBothOutcomes:
 
     def test_the_immediate_path_records_a_failure(self):
         ci, stored = self._interface()
-        ci.client.agent = type("_A", (), {"messages": None})()
+        ci.client.agent = SimpleNamespace(messages=[])
         answer = "Error: could not read the file"
         ci.client.agent.messages = self._turn(answer)
 
-        ci._ChatInterface__store_current_episode_immediately("fix the parser", answer)
+        getattr(ci, "_ChatInterface__store_current_episode_immediately")(
+            "fix the parser", answer
+        )
 
         # No episode — the turn failed — but the outcome is on the books.
         assert stored == []
@@ -134,7 +137,7 @@ class TestTheCallSitesRecordBothOutcomes:
         ci.client.previous_query = "fix the parser"
         ci.client.previous_response = "The parser is fixed."
         ci.client.previous_messages = self._turn(ci.client.previous_response)
-        ci._ChatInterface__store_episode_in_episodic_memory("thanks")
+        getattr(ci, "_ChatInterface__store_episode_in_episodic_memory")("thanks")
         assert stored and stored[0]["task"] == "fix the parser"
 
     def test_the_immediate_path_still_records_a_success(self):
@@ -142,7 +145,9 @@ class TestTheCallSitesRecordBothOutcomes:
         answer = "The parser now handles the trailing comma."
         ci.client.agent = type("_A", (), {"messages": self._turn(answer)})()
 
-        ci._ChatInterface__store_current_episode_immediately("fix the parser", answer)
+        getattr(ci, "_ChatInterface__store_current_episode_immediately")(
+            "fix the parser", answer
+        )
 
         assert len(stored) == 1 and stored[0]["outcome"] == "success"
         assert _stats(ci.client.profile_manager, "debug", "fs_read")["success"] == 1
@@ -173,7 +178,9 @@ class TestTheCallSitesRecordBothOutcomes:
         self._previous(ci, "I changed the tokenizer.")
 
         # A correction in the next prompt is what marks the previous turn failed.
-        ci._ChatInterface__store_episode_in_episodic_memory("no, that's wrong")
+        getattr(ci, "_ChatInterface__store_episode_in_episodic_memory")(
+            "no, that's wrong"
+        )
 
         assert stored == []
         patterns = ci.client.profile_manager.profile["tool_patterns"]
@@ -185,12 +192,16 @@ class TestTheCallSitesRecordBothOutcomes:
         # work" → learn) would split one task's outcomes across two buckets.
         ci, _ = self._interface()
         self._previous(ci, "I changed the tokenizer.")
-        ci._ChatInterface__store_episode_in_episodic_memory("no, that's wrong")
+        getattr(ci, "_ChatInterface__store_episode_in_episodic_memory")(
+            "no, that's wrong"
+        )
         failed = ci.client.profile_manager.profile["tool_patterns"]
 
         ok, stored = self._interface()
         self._previous(ok, "I changed the tokenizer.")
-        ok._ChatInterface__store_episode_in_episodic_memory("thanks, perfect")
+        getattr(ok, "_ChatInterface__store_episode_in_episodic_memory")(
+            "thanks, perfect"
+        )
         succeeded = ok.client.profile_manager.profile["tool_patterns"]
 
         assert stored, "the success path should still store its episode"
@@ -206,7 +217,9 @@ class TestTheCallSitesRecordBothOutcomes:
             {"messages": [HumanMessage(content="fix it"), AIMessage(content=answer)]},
         )()
 
-        ci._ChatInterface__store_current_episode_immediately("fix it", answer)
+        getattr(ci, "_ChatInterface__store_current_episode_immediately")(
+            "fix it", answer
+        )
 
         assert ci.client.profile_manager.profile.get("tool_patterns", {}) == {}
 
@@ -220,7 +233,9 @@ class TestTheCallSitesRecordBothOutcomes:
         answer = "Error: could not read the file"
         ci.client.agent = type("_A", (), {"messages": self._turn(answer)})()
 
-        ci._ChatInterface__store_current_episode_immediately("fix the parser", answer)
+        getattr(ci, "_ChatInterface__store_current_episode_immediately")(
+            "fix the parser", answer
+        )
 
         assert ci.client.profile_manager.profile.get("tool_patterns", {}) == {}
 
@@ -234,7 +249,9 @@ class TestTheCallSitesRecordBothOutcomes:
             raise RuntimeError("disk full")
 
         ci.client.profile_manager.record_tool_outcome = _boom
-        ci._ChatInterface__store_current_episode_immediately("fix the parser", answer)
+        getattr(ci, "_ChatInterface__store_current_episode_immediately")(
+            "fix the parser", answer
+        )
 
 
 class TestAnUnlabelledProfileIsRepaired:
@@ -259,10 +276,7 @@ class TestAnUnlabelledProfileIsRepaired:
 
     def _all_success(self, **totals):
         return {
-            "debug": {
-                name: {"success": n, "total": n}
-                for name, n in totals.items()
-            }
+            "debug": {name: {"success": n, "total": n} for name, n in totals.items()}
         }
 
     def test_a_profile_with_no_failure_anywhere_is_cleared(self):

@@ -185,8 +185,8 @@ class TestBedrockRequestTimeout:
         )
         ctrl.initialize_model()
         cfg = patch_bedrock["ChatBedrockConverse"]["config"]
-        assert cfg.read_timeout == 600
-        assert cfg.read_timeout > 60
+        assert getattr(cfg, "read_timeout") == 600
+        assert getattr(cfg, "read_timeout") > 60
 
     def test_boto_internal_retries_disabled(self, patch_bedrock, monkeypatch):
         # Our own retry/backoff layer owns retries; leaving boto's on would
@@ -206,7 +206,7 @@ class TestBedrockRequestTimeout:
         )
         ctrl.initialize_model()
         cfg = patch_bedrock["ChatBedrockConverse"]["config"]
-        assert cfg.connect_timeout == 30 and cfg.connect_timeout < cfg.read_timeout
+        assert getattr(cfg, "connect_timeout") == 30 and getattr(cfg, "connect_timeout") < getattr(cfg, "read_timeout")
 
     def test_request_timeout_is_configurable(self, monkeypatch):
         import mnemoai.models.controllers.llm_controller as mod
@@ -220,7 +220,7 @@ class TestBedrockRequestTimeout:
         )
         ctrl = mod.LangChainLLMController.__new__(mod.LangChainLLMController)
         cfg = ctrl._boto_config()
-        assert cfg.read_timeout == 1200 and cfg.connect_timeout == 5
+        assert getattr(cfg, "read_timeout") == 1200 and getattr(cfg, "connect_timeout") == 5
 
     def test_no_llm_section_still_gets_a_safe_default(self, monkeypatch):
         # A config.yaml with no LLM.REQUEST_TIMEOUT must NOT fall back to boto's
@@ -229,7 +229,7 @@ class TestBedrockRequestTimeout:
 
         monkeypatch.setattr(mod.config, "get", lambda k, d=None: d)
         ctrl = mod.LangChainLLMController.__new__(mod.LangChainLLMController)
-        assert ctrl._boto_config().read_timeout == 600
+        assert getattr(ctrl._boto_config(), "read_timeout") == 600
 
 
 class TestStandardBedrockEndpoint:
@@ -503,7 +503,7 @@ class TestBedrockVisionModel:
         ctrl.initialize_model()
         cfg = patch_bedrock["ChatBedrockConverse"].get("config")
         assert cfg is not None, "no botocore Config — boto's 60s default applies"
-        assert cfg.read_timeout == 600 and cfg.connect_timeout == 30
+        assert getattr(cfg, "read_timeout") == 600 and getattr(cfg, "connect_timeout") == 30
         assert cfg.retries["max_attempts"] == 0
 
     def test_request_timeout_follows_the_llm_section(self, monkeypatch):
@@ -520,7 +520,7 @@ class TestBedrockVisionModel:
         )
         ctrl = mod.VisionModelController.__new__(mod.VisionModelController)
         cfg = ctrl._boto_config()
-        assert cfg.read_timeout == 900 and cfg.connect_timeout == 5
+        assert getattr(cfg, "read_timeout") == 900 and getattr(cfg, "connect_timeout") == 5
 
     def test_endpoint_url_passed_when_configured(self, patch_bedrock, monkeypatch):
         ctrl = _make_vision_controller(

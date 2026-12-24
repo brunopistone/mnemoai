@@ -2,9 +2,11 @@
 
 import threading
 from types import SimpleNamespace
+from typing import cast
 from unittest.mock import Mock
 
 import pytest
+from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage
 
 from mnemoai.client.agent import stream_policy
@@ -28,17 +30,24 @@ def test_stalled_auxiliary_call_cancels_promptly_and_ignores_late_reply(kind):
     event = threading.Event()
     usage = UsageTracker()
     calls = []
+
     def invoke(messages, config=None):
         calls.append(1)
         entered.set()
         assert release.wait(5)
         returned.set()
-        return AIMessage(content="full", usage_metadata={
-            "input_tokens": 10, "output_tokens": 1, "total_tokens": 11,
-        })
+        return AIMessage(
+            content="full",
+            usage_metadata={
+                "input_tokens": 10,
+                "output_tokens": 1,
+                "total_tokens": 11,
+            },
+        )
+
     model = SimpleNamespace(invoke=invoke)
     if kind == "router":
-        owner = QueryRouter(model, usage=usage)
+        owner = QueryRouter(cast(BaseChatModel, model), usage=usage)
         owner.cancel_event = event
         call = lambda: owner._invoke_with_retry(model, [])
     else:
@@ -46,19 +55,23 @@ def test_stalled_auxiliary_call_cancels_promptly_and_ignores_late_reply(kind):
         owner.usage, owner._cancel_event = usage, event
         call = lambda: owner._aux_invoke(model, [], "fixture")
     outcomes = []
+
     def wait_for_model():
         try:
             call()
             outcomes.append("returned")
         except KeyboardInterrupt:
             outcomes.append("cancelled")
+
     waiter = threading.Thread(target=wait_for_model)
     waiter.start()
     try:
         assert entered.wait(2)
         event.set()
         waiter.join(timeout=2)
-        assert outcomes == ["cancelled"], "the UI must unblock before the socket returns"
+        assert outcomes == [
+            "cancelled"
+        ], "the UI must unblock before the socket returns"
         assert len(calls) == 1
         assert usage.totals()["calls"] == 1
         assert usage.totals()["calls_without_usage"] == 1
@@ -73,5 +86,6 @@ def test_stalled_auxiliary_call_cancels_promptly_and_ignores_late_reply(kind):
 def test_auxiliary_exception_is_preserved():
     with pytest.raises(ValueError, match="original failure"):
         stream_policy.cancellable_call(
-            lambda: (_ for _ in ()).throw(ValueError("original failure")), threading.Event(),
+            lambda: (_ for _ in ()).throw(ValueError("original failure")),
+            threading.Event(),
         )

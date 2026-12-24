@@ -7,10 +7,13 @@ drive the non-TTY branch with input() mocked — no modal, no terminal.
 
 import builtins
 import sys
+from asyncio import AbstractEventLoop
 from types import SimpleNamespace
+from typing import cast
 from unittest.mock import Mock
 
 import pytest
+from prompt_toolkit.application import Application
 from prompt_toolkit.buffer import EditReadOnlyBuffer
 from prompt_toolkit.data_structures import Point
 from prompt_toolkit.keys import Keys
@@ -18,6 +21,7 @@ from prompt_toolkit.mouse_events import MouseButton, MouseEvent, MouseEventType
 
 from mnemoai.client.agent import ask_user
 from mnemoai.client.ui import review_view, tui
+from tests.assertions import require_value
 
 
 @pytest.fixture
@@ -98,10 +102,18 @@ class TestSelectFromList:
 
 
 class TestConfirmInline:
-    @pytest.mark.parametrize("answer,expected", [
-        ("y", True), ("yes", True), ("Y", True),
-        ("n", False), ("no", False), ("", False), ("garbage", False),
-    ])
+    @pytest.mark.parametrize(
+        "answer,expected",
+        [
+            ("y", True),
+            ("yes", True),
+            ("Y", True),
+            ("n", False),
+            ("no", False),
+            ("", False),
+            ("garbage", False),
+        ],
+    )
     def test_answers(self, not_a_tty, monkeypatch, answer, expected):
         monkeypatch.setattr(builtins, "input", lambda *_: answer)
         assert tui.confirm_inline("Clear?") is expected
@@ -118,10 +130,17 @@ class TestConfirmDialog:
     """confirm_dialog is a full-screen Yes/No on a TTY; off-TTY it degrades to a
     y/N input() prompt (used by the /load Delete flow)."""
 
-    @pytest.mark.parametrize("answer,expected", [
-        ("y", True), ("yes", True), ("Y", True),
-        ("n", False), ("", False), ("nope", False),
-    ])
+    @pytest.mark.parametrize(
+        "answer,expected",
+        [
+            ("y", True),
+            ("yes", True),
+            ("Y", True),
+            ("n", False),
+            ("", False),
+            ("nope", False),
+        ],
+    )
     def test_non_tty_answers(self, not_a_tty, monkeypatch, answer, expected):
         monkeypatch.setattr(builtins, "input", lambda *_: answer)
         assert tui.confirm_dialog("Delete this conversation?") is expected
@@ -201,9 +220,11 @@ class TestArrowKeysCommitTheHighlightedRow:
             return real(values, **kwargs)
 
         monkeypatch.setattr(tui, "RadioList", _spy)
-        monkeypatch.setattr(tui, "Application", lambda **k: type(
-            "_A", (), {"run": lambda self: tui._CANCEL}
-        )())
+        monkeypatch.setattr(
+            tui,
+            "Application",
+            lambda **k: type("_A", (), {"run": lambda self: tui._CANCEL})(),
+        )
         tui._radio_pick("t", [("a", "a"), ("b", "b")])
         assert seen.get("select_on_focus") is True
 
@@ -250,8 +271,8 @@ class TestQuestionUi:
 
     def _reader(self, dialog=None):
         r = tui.PinnedPromptReader.__new__(tui.PinnedPromptReader)
-        r._app = object()
-        r._loop = object()
+        r._app = cast(Application, object())
+        r._loop = cast(AbstractEventLoop, object())
         if dialog is not None:
             r.run_dialog = dialog
         return r
@@ -266,6 +287,7 @@ class TestQuestionUi:
                 return next(it)
             except StopIteration:
                 raise EOFError
+
         return _input
 
     def test_it_goes_through_run_dialog(self, not_a_tty, monkeypatch):
@@ -286,7 +308,7 @@ class TestQuestionUi:
         # Off-TTY / plain loop: there is no app to suspend, so there is no one to
         # ask — None means "dismissed", which the tool turns into decide-yourself.
         r = tui.PinnedPromptReader.__new__(tui.PinnedPromptReader)
-        r._app = None
+        setattr(r, "_app", None)
         r._loop = None
         assert r.question_ui("Which?", ["a", "b"]) is None
 
@@ -382,6 +404,7 @@ class TestQuestionDialog:
                 return next(it)
             except StopIteration:
                 raise EOFError
+
         return _stub
 
     def test_an_option_is_returned_with_an_empty_note(self, not_a_tty, monkeypatch):
@@ -392,7 +415,9 @@ class TestQuestionDialog:
         monkeypatch.setattr(builtins, "input", self._input("2", "  but only in CI "))
         assert tui.question_dialog("Q", ["a", "b"]) == ("b", "but only in CI")
 
-    def test_the_escape_row_is_always_offered_last(self, not_a_tty, monkeypatch, capsys):
+    def test_the_escape_row_is_always_offered_last(
+        self, not_a_tty, monkeypatch, capsys
+    ):
         monkeypatch.setattr(builtins, "input", self._input("3", "neither fits"))
         # Row 3 of a 2-option question is the escape row: no choice, just a note.
         assert tui.question_dialog("Q", ["a", "b"]) == (None, "neither fits")
@@ -441,6 +466,7 @@ class TestQuestionDialogPickAny:
                 return next(it)
             except StopIteration:
                 raise EOFError
+
         return _stub
 
     def test_several_indices_are_all_returned(self, not_a_tty, monkeypatch):
@@ -514,9 +540,11 @@ class TestQuestionPickKeys:
             # Fed BEFORE the app starts: the bytes sit in the pipe, so nothing can
             # be dropped by racing the first render.
             pipe.send_text(keys)
-            with m.patch.object(tui, "_dialog_is_tty", lambda: True), m.patch.object(
-                Application, "__init__", cap_init
-            ), m.patch.object(Application, "run", fake_run):
+            with (
+                m.patch.object(tui, "_dialog_is_tty", lambda: True),
+                m.patch.object(Application, "__init__", cap_init),
+                m.patch.object(Application, "run", fake_run),
+            ):
                 return tui.question_dialog("Which db?", options or self.OPTIONS)
 
     def test_enter_confirms_the_highlighted_row(self):
@@ -578,12 +606,12 @@ class TestMultiPickKeys:
         with create_pipe_input() as pipe:
             holder["pipe"] = pipe
             pipe.send_text(keys)
-            with m.patch.object(tui, "_dialog_is_tty", lambda: True), m.patch.object(
-                Application, "__init__", cap_init
-            ), m.patch.object(Application, "run", fake_run):
-                return tui.question_dialog(
-                    "Which?", options or self.OPTIONS, True
-                )
+            with (
+                m.patch.object(tui, "_dialog_is_tty", lambda: True),
+                m.patch.object(Application, "__init__", cap_init),
+                m.patch.object(Application, "run", fake_run),
+            ):
+                return tui.question_dialog("Which?", options or self.OPTIONS, True)
 
     def test_space_ticks_the_highlighted_row(self):
         assert self._drive(" \r") == (["Postgres"], "")
@@ -654,7 +682,7 @@ class TestAgentsPanelVisibility:
         a.finish("done")
         assert r._panel_showable() is True  # one still running → still shown
         # the finished one is still listed (so "2 done / 1 going" reads right)
-        assert any("a" in txt for _cls, txt in r._agents_text())
+        assert any("a" in txt for _cls, txt, *_ in r._agents_text())
         b.finish("done")
         assert r._panel_showable() is False  # all done → hidden
 
@@ -753,7 +781,7 @@ class TestAgentsPanelScrolling:
         r._nav_mode = True
         r._nav_index = 7
         selected = [
-            txt for cls, txt in r._agents_text() if cls == "class:pinned-panel-sel"
+            txt for cls, txt, *_ in r._agents_text() if cls == "class:pinned-panel-sel"
         ]
         assert len(selected) == 1 and " a7 " in selected[0]
 
@@ -882,7 +910,7 @@ class TestAgentsPanelTurnScoping:
         assert row.description == "old0"
         # And the detail view's source still resolves it (the point of retaining).
         run = r._agents_get(row.run_id)
-        assert any(e.kind == "final" for e in run.events)
+        assert any(e.kind == "final" for e in require_value(run).events)
 
     def test_a_scoped_out_agent_can_still_be_stopped(self):
         # `x` must reach a run the glance isn't showing — a stale stamp must not
@@ -989,29 +1017,35 @@ class TestStopAgentBindings:
         r = self._reader(store)
         r._nav_mode = True
         # Before stop: normal tool/elapsed counters.
-        row = next(t for _c, t in r._agents_text() if "core" in t)
+        row = next(t for _c, t, *_ in r._agents_text() if "core" in t)
         assert "cancelling" not in row and "tool" in row
         # After stop request (worker not yet finished): live cancelling label.
         store.request_stop(a._run_id)
-        row = next(t for _c, t in r._agents_text() if "core" in t)
+        row = next(t for _c, t, *_ in r._agents_text() if "core" in t)
         assert "cancelling" in row and "tool" not in row
         # Once the worker finishes, the ✗ row shows counters again (no label).
         a.finish("stopped")
-        row = next(t for _c, t in r._agents_text() if "core" in t)
+        row = next(t for _c, t, *_ in r._agents_text() if "core" in t)
         assert "cancelling" not in row and "✗" in row
 
 
 class TestReviewPane:
     @staticmethod
     def reader():
-        holder = {"view": review_view.snapshot(
-            (1, 1), "complete",
-            {"verdict": "revise", "summary": "Check the implementation."},
-            details="Full finding\n" + "\n".join(f"Evidence line {i}" for i in range(80)),
-        )}
+        holder = {
+            "view": review_view.snapshot(
+                (1, 1),
+                "complete",
+                {"verdict": "revise", "summary": "Check the implementation."},
+                details="Full finding\n"
+                + "\n".join(f"Evidence line {i}" for i in range(80)),
+            )
+        }
         dispatch = Mock()
         reader = tui.PinnedPromptReader(
-            prompt_text=lambda: "> ", commands=[], dispatch=dispatch,
+            prompt_text=lambda: "> ",
+            commands=[],
+            dispatch=dispatch,
             review_provider=lambda: holder["view"],
         )
         reader._buffer.text = "my unsent message"
@@ -1020,16 +1054,23 @@ class TestReviewPane:
 
     @staticmethod
     def press(reader, key):
-        bindings = [b for b in reader._make_bindings().bindings if b.keys == (key,) and b.filter()]
+        bindings = [
+            b
+            for b in reader._make_bindings().bindings
+            if b.keys == (key,) and b.filter()
+        ]
         assert bindings
-        bindings[-1].handler(SimpleNamespace(app=reader._app, current_buffer=reader._buffer))
+        bindings[-1].handler(
+            SimpleNamespace(app=reader._app, current_buffer=reader._buffer)
+        )
 
     def test_default_is_one_grey_clickable_row_not_full_findings(self):
         reader, _, dispatch = self.reader()
         assert not reader._review_expanded
         fragments = reader._review_text()
-        assert all(style == "class:pinned-review" for style, text, handler in fragments)
-        assert "Full finding" not in "".join(t for s, t, h in fragments)
+        assert all(fragment[0] == "class:pinned-review" for fragment in fragments)
+        assert "Full finding" not in "".join(fragment[1] for fragment in fragments)
+        assert len(fragments[0]) == 3
         assert "Ctrl+O" in fragments[0][1] and callable(fragments[0][2])
         dispatch.assert_not_called()
 
@@ -1037,6 +1078,7 @@ class TestReviewPane:
         reader, _, dispatch = self.reader()
         self.press(reader, Keys.ControlO)
         assert reader._review_expanded
+        assert reader._app is not None
         assert reader._app.layout.has_focus(reader._review_area)
         assert "Evidence line 79" in reader._review_area.text
         assert reader._review_area.window.right_margins
@@ -1046,7 +1088,10 @@ class TestReviewPane:
         self.press(reader, Keys.ControlO)
         assert not reader._review_expanded
         assert reader._app.layout.has_focus(reader._buffer)
-        assert reader._buffer.text == "my unsent message" and reader._buffer.cursor_position == 3
+        assert (
+            reader._buffer.text == "my unsent message"
+            and reader._buffer.cursor_position == 3
+        )
         dispatch.assert_not_called()
 
     @pytest.mark.parametrize("key", [Keys.Escape, Keys.ControlC, Keys.ControlM])
@@ -1056,13 +1101,17 @@ class TestReviewPane:
         reader._request_cancel = Mock()
         reader._open_review()
         self.press(reader, key)
-        assert not reader._review_expanded and reader._buffer.text == "my unsent message"
+        assert (
+            not reader._review_expanded and reader._buffer.text == "my unsent message"
+        )
         reader._request_cancel.assert_not_called()
         dispatch.assert_not_called()
 
     def test_click_toggles_details_without_dispatching_or_approving(self):
         reader, _, dispatch = self.reader()
-        click = MouseEvent(Point(1, 0), MouseEventType.MOUSE_UP, MouseButton.LEFT, frozenset())
+        click = MouseEvent(
+            Point(1, 0), MouseEventType.MOUSE_UP, MouseButton.LEFT, frozenset()
+        )
         reader._review_mouse(click)
         assert reader._review_expanded
         reader._review_mouse(click)
@@ -1074,13 +1123,16 @@ class TestReviewPane:
         reader._confirm_answer.assert_not_called()
         dispatch.assert_not_called()
 
-    @pytest.mark.parametrize("next_view", [None, review_view.snapshot((1, 2), "waiting")])
+    @pytest.mark.parametrize(
+        "next_view", [None, review_view.snapshot((1, 2), "waiting")]
+    )
     def test_context_reset_closes_stale_details(self, next_view):
         reader, holder, _ = self.reader()
         reader._open_review()
         holder["view"] = next_view
         reader._sync_review()
         assert not reader._review_expanded
+        assert reader._app is not None
         assert reader._app.layout.has_focus(reader._buffer)
         assert reader._buffer.text == "my unsent message"
 
@@ -1092,12 +1144,12 @@ class TestReviewPane:
         reader._sync_review()
         assert reader._review_expanded and reader._review_area.text == text
         reader._close_review()
-        assert "round 2" in "".join(t for s, t, h in reader._review_text())
+        assert "round 2" in "".join(fragment[1] for fragment in reader._review_text())
 
     def test_details_never_replace_a_pending_dialog(self):
         reader, _, dispatch = self.reader()
         pending = object()
-        reader._pending_dialog = pending
+        setattr(reader, "_pending_dialog", pending)
         reader._open_review()
         assert not reader._review_expanded and reader._pending_dialog is pending
         dispatch.assert_not_called()
@@ -1105,9 +1157,14 @@ class TestReviewPane:
     def test_focus_can_return_to_the_prompt_while_details_remain_open(self):
         reader, _, _ = self.reader()
         reader._open_review()
+        assert reader._app is not None
         reader._app.layout.focus(reader._buffer)
         # No review Enter binding may consume a genuine prompt submission.
-        enter = [b for b in reader._make_bindings().bindings if b.keys == (Keys.ControlM,) and b.filter()]
+        enter = [
+            b
+            for b in reader._make_bindings().bindings
+            if b.keys == (Keys.ControlM,) and b.filter()
+        ]
         assert enter == []
         assert reader._review_expanded
 
@@ -1121,9 +1178,13 @@ class TestReviewPane:
         reader, _, dispatch = self.reader()
         original = reader._app
         with create_pipe_input() as pipe:
+            assert original is not None
             app = Application(
-                layout=original.layout, key_bindings=original.key_bindings,
-                input=pipe, output=DummyOutput(), full_screen=False,
+                layout=original.layout,
+                key_bindings=original.key_bindings,
+                input=pipe,
+                output=DummyOutput(),
+                full_screen=False,
                 before_render=lambda app: reader._sync_review(),
             )
             reader._app = app
@@ -1139,18 +1200,28 @@ class TestReviewPane:
             async def run():
                 async def feed():
                     try:
-                        await until(lambda: app.layout.current_window.render_info is not None)
+                        await until(
+                            lambda: app.layout.current_window.render_info is not None
+                        )
                         pipe.send_text("\x0f")
                         area = reader._review_area.window
-                        await until(lambda: reader._review_expanded and area.render_info is not None)
+                        await until(
+                            lambda: reader._review_expanded
+                            and area.render_info is not None
+                        )
                         pipe.send_text("\x1b[6~")
-                        await until(lambda: area.render_info.vertical_scroll > 0)
+                        await until(
+                            lambda: require_value(area.render_info).vertical_scroll > 0
+                        )
+                        assert area.render_info is not None
                         observed["top"] = area.render_info.vertical_scroll
                     finally:
                         app.exit()
+
                 feeder = asyncio.create_task(feed())
                 await app.run_async()
                 await feeder
+
             asyncio.run(run())
         assert observed["top"] > 0
         assert reader._buffer.text == "my unsent message"
@@ -1162,26 +1233,38 @@ class TestReviewPane:
         reader, _, dispatch = self.reader()
         reader._open_review()
         monkeypatch.setattr(tui.notify, "notify_waiting", lambda: None)
+
         async def in_terminal(func):
             func()
+
         monkeypatch.setattr(tui, "run_in_terminal", in_terminal)
 
         async def run():
             reader._loop = asyncio.get_running_loop()
-            task = asyncio.create_task(asyncio.to_thread(
-                reader._await_confirm, "Proceed?", "[y/n]", lambda: None,
-            ))
+            task = asyncio.create_task(
+                asyncio.to_thread(
+                    reader._await_confirm,
+                    "Proceed?",
+                    "[y/n]",
+                    lambda: None,
+                )
+            )
             try:
+
                 async def ready():
                     while not reader._confirm_pending or reader._review_expanded:
                         await asyncio.sleep(0.01)
+
                 await asyncio.wait_for(ready(), 2)
+                assert reader._app is not None
                 assert reader._app.layout.has_focus(reader._buffer)
+                assert reader._confirm_answer is not None
                 reader._confirm_answer("no")
                 assert await asyncio.wait_for(task, 2) == "no"
             finally:
                 reader._cancelled = True
                 await task
+
         asyncio.run(run())
         assert reader._buffer.text == "my unsent message"
         dispatch.assert_not_called()
@@ -1223,9 +1306,11 @@ class TestDetailScroll:
 
         with create_pipe_input() as pipe:
             holder["pipe"] = pipe
-            with m.patch.object(tui, "_dialog_is_tty", lambda: True), m.patch.object(
-                Application, "__init__", cap_init
-            ), m.patch.object(Application, "run", lambda self: None):
+            with (
+                m.patch.object(tui, "_dialog_is_tty", lambda: True),
+                m.patch.object(Application, "__init__", cap_init),
+                m.patch.object(Application, "run", lambda self: None),
+            ):
                 tui._run_detail_app(text)
             body = holder["body"]
             # Scrollbar present (visible position indicator).
