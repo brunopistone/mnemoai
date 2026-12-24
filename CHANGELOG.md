@@ -9,6 +9,10 @@ from 1.0.0 on, breaking changes to the public surface (config keys, the
 
 ## [Unreleased]
 
+### Fixed
+
+- GitHub Actions automatically retries the macOS installer up to twice when GitHub cannot assign a hosted runner. The existing macOS install and update checks run on each acquired runner.
+
 ## [1.36.1] — 2026-12-24
 
 ### Fixed

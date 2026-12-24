@@ -1,0 +1,85 @@
+name: Retry macOS installer allocation
+
+on:
+  workflow_run:
+    workflows: [Tests]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  retry:
+    if: >-
+      github.event.workflow_run.path == '.github/workflows/tests.yml' &&
+      (github.event.workflow_run.conclusion == 'cancelled' || github.event.workflow_run.conclusion == 'failure')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      checks: read
+    steps:
+      # This job can rerun Actions jobs. It never checks out or executes code
+      # from the triggering branch or pull request.
+      - name: Requeue an installer that GitHub could not assign to a runner
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+        shell: python
+        run: |
+          import json
+          import os
+          import subprocess
+
+          def get(path, *options):
+              return json.loads(subprocess.check_output(["gh", "api", path, *options]))
+
+          def recover():
+              attempt = int(os.environ["ATTEMPT"])
+              if attempt >= 3:
+                  return "Automatic retry limit reached."
+
+              repo = "repos/" + os.environ["GITHUB_REPOSITORY"]
+              run = f"{repo}/actions/runs/{os.environ['RUN_ID']}"
+              pages = get(f"{run}/attempts/{attempt}/jobs?per_page=100", "--paginate", "--slurp")
+              unsuccessful = [
+                  job for page in pages for job in page["jobs"]
+                  if job["conclusion"] not in ("success", "skipped", "neutral")
+              ]
+              if len(unsuccessful) != 1:
+                  return "The macOS installer was not the sole unsuccessful job."
+              job = unsuccessful[0]
+              if (
+                  job["name"] != "Installer (macos-latest)"
+                  or job["conclusion"] not in ("cancelled", "failure")
+                  or job.get("runner_id") or job.get("runner_name") or job.get("steps")
+              ):
+                  return "No unassigned macOS installer job to retry."
+
+              check_id = int(job["check_run_url"].rsplit("/", 1)[1])
+              pages = get(f"{repo}/check-runs/{check_id}/annotations?per_page=100", "--paginate", "--slurp")
+              failures = {
+                  item["message"].strip().rstrip(".") for page in pages for item in page
+                  if item["annotation_level"] == "failure"
+              }
+              # The general capacity notice is also present on manual cancellations.
+              allocation_error = "The job was not acquired by Runner of type hosted even after multiple attempts"
+              if failures != {allocation_error}:
+                  return "GitHub did not attribute the cancellation to runner allocation."
+
+              def still_current():
+                  latest = get(run)
+                  return latest["run_attempt"] == attempt and latest["status"] == "completed"
+
+              if not still_current():
+                  return "Another attempt has already been queued."
+              endpoint = f"{repo}/actions/jobs/{job['id']}/rerun"
+              try:
+                  subprocess.run(["gh", "api", "--method", "POST", endpoint], check=True)
+              except subprocess.CalledProcessError:
+                  if still_current():
+                      raise
+                  return "Another retry was queued concurrently."
+              return f"Requested attempt {attempt + 1} for the macOS installer."
+
+          print(recover())
