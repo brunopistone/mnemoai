@@ -1,4 +1,4 @@
-"""Interactive configurator (first-run setup + /config, /model, /params).
+"""Interactive configurator (first-run setup + /config, /models, /params).
 
 Walks the user through creating/editing ``<app_home>/config.yaml`` from a
 provider template. Edits are line-targeted (never a YAML round-trip) so the
@@ -1166,7 +1166,7 @@ def _optional_field_step(section: str, key: str, prompt: str, default: str = "")
 
 def _connection_steps(section: str, provider: str) -> list:
     """Back-able steps for the connection/auth keys ``provider`` needs (per the
-    registry). Each is ``fn(text, allow_back) -> text``; shared by /config, /model."""
+    registry). Each is ``fn(text, allow_back) -> text``; shared by /config, /models."""
     allowed = supported_keys(_registry_section(section), provider) or set()
     steps = []
 
@@ -1401,7 +1401,7 @@ def _build_config(
     )
 
     # --- Vision model (optional) ---
-    # Full section flow (provider choice + connection + Back), same as /model — so
+    # Full section flow (provider choice + connection + Back), same as /models — so
     # vision isn't locked to the chat provider and each step is Back-able. The
     # template always carries a VISION_MODEL_ID block for the prompts to write into.
     if _ask_bool("Configure a vision model (for image description)?", True):
@@ -1500,7 +1500,7 @@ def _build_config(
     # that never happens is dead config. Each offers "same as chat" first, and
     # answering yes writes NOTHING (absence is what makes the area follow the chat
     # model), so Enter-through leaves the template exactly as it was. SUMMARY has
-    # no toggle to hang off, so it stays a /model-only choice.
+    # no toggle to hang off, so it stays a /models-only choice.
     for area, enabled in (
         ("ROUTER", routing),
         ("ORCHESTRATOR", orchestration),
@@ -1904,7 +1904,7 @@ def run_reconfigure() -> Optional[Path]:
         return None
 
 
-# /model-overridable sections: key -> (config section, label, is_chat_llm — the
+# /models-overridable sections: key -> (config section, label, is_chat_llm — the
 # LLM also gets the context-window prompt).
 _MODEL_SECTIONS = {
     "1": ("MODEL_ID", "Chat model", True),
@@ -1912,7 +1912,7 @@ _MODEL_SECTIONS = {
     "3": ("EMBED_MODEL_ID", "Embeddings model", False),
     # The internal calls that may run on their own model (AREA_MODELS). Each is a
     # partial MODEL_ID, so they reuse the chat model's provider table; the job
-    # wording is the area registry's, so /model and /doctor say the same thing.
+    # wording is the area registry's, so /models and /doctor say the same thing.
     "4": ("ROUTER", f"Router model — {AREA_DESCRIPTIONS['ROUTER']}", False),
     "5": (
         "ORCHESTRATOR",
@@ -1935,7 +1935,7 @@ _AREA_FEATURE = {
 
 
 class ModelOverride(NamedTuple):
-    """What ``/model`` wrote: the file, plus what it takes to apply the change.
+    """What ``/models`` wrote: the file, plus what it takes to apply the change.
 
     A bare Path can only say "something changed", which leaves the caller no
     option but the broadest apply there is. ``section`` names the block that was
@@ -2056,7 +2056,7 @@ def _print_current_setup(text: str) -> None:
 
 
 def _copy_chat_to_vision(text: str) -> str:
-    """Point VISION_MODEL_ID at the SAME model as the chat LLM (a /model shortcut).
+    """Point VISION_MODEL_ID at the SAME model as the chat LLM (a /models shortcut).
 
     Copies the chat section's provider (TYPE), NAME, and every other chat field
     the vision section supports for that provider (region, Mantle protocol,
@@ -2301,7 +2301,7 @@ def _validate_param(key: str, kind: str, raw: str) -> Optional[str]:
 
 
 def _prompt_num_batch(text: str, section: str, allow_back: bool = False) -> str:
-    """Use the same optional Ollama setting in /config, /model and /params."""
+    """Use the same optional Ollama setting in /config, /models and /params."""
     return _prompt_one_param(
         text, section, "NUM_BATCH", *_PARAM_META["NUM_BATCH"], allow_back=allow_back
     )
@@ -2353,7 +2353,7 @@ def _prompt_one_param(
 
 def _prompt_inference_params(text: str, section: str) -> str:
     """Prompt every inference param the section's provider accepts (from the
-    registry). Context window and connection keys are /model's job, not here."""
+    registry). Context window and connection keys are /models's job, not here."""
     if section in AREAS:
         # A bare-name area override has no block to write params into.
         text = _ensure_area_section(text, section)
@@ -2384,7 +2384,7 @@ class ParamsOverride(NamedTuple):
 
 def run_params_override() -> Optional[ParamsOverride]:
     """Tune a configured model's inference parameters (``/params``); edits only
-    those keys (use /model for provider/name/connection). Returns change metadata, or
+    those keys (use /models for provider/name/connection). Returns change metadata, or
     None if cancelled or unchanged."""
     dest = _config_to_edit()
     if not dest.is_file():
@@ -2413,7 +2413,7 @@ def run_params_override() -> Optional[ParamsOverride]:
         _print_current_setup(text)
         print("\n  Which model's parameters do you want to tune? Only inference")
         print("  params are changed; provider, name, and connection stay as-is")
-        print("  (use /model for those).\n")
+        print("  (use /models for those).\n")
         for k, lbl in labels.items():
             print(f"    {k}) {lbl}")
         print(_CANCEL_HINT)
@@ -2572,7 +2572,7 @@ def _browse_model(text, section):
 
 
 def run_model_override(*, browse=False) -> Optional[ModelOverride]:
-    """Override one model section in place (``/model``), preserving the rest;
+    """Override one model section in place (``/models``), preserving the rest;
     returns what was written, or None if cancelled or there's no config."""
     dest = _config_to_edit()
     if not dest.is_file():
@@ -2674,7 +2674,7 @@ def run_model_override(*, browse=False) -> Optional[ModelOverride]:
 
 # --- /features: enable/disable app subsystems (the ENABLE_* toggles) ---------
 # (config key, label) in display order. These are app capabilities, distinct from
-# /model (which models) and /params (how a model generates).
+# /models (which models) and /params (how a model generates).
 _FEATURE_TOGGLES = [
     ("ENABLE_RAG", "RAG — index & search your documents"),
     ("ENABLE_EPISODIC_MEMORY", "Episodic memory — recall similar past tasks"),

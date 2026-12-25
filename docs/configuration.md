@@ -6,7 +6,7 @@ hide:
 # Configuration
 
 Choose models, set defaults, and customize how MnemoAI works across conversations.
-Most settings can be changed from the terminal with `/config`, `/model`,
+Most settings can be changed from the terminal with `/config`, `/models`,
 `/params`, and `/features`.
 
 Your normal configuration file is `~/.mnemoai/config/config.yaml`.

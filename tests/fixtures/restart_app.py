@@ -126,7 +126,7 @@ else:
         def type_command():
             while getattr(ui, "_pinned_reader", None) is None:
                 time.sleep(0.01)
-            pipe.send_text("/model\r")
+            pipe.send_text("/models\r")
             if status[0]:
                 while getattr(ui, "_pending_restart_notice", None) is None:
                     time.sleep(0.01)

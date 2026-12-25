@@ -277,7 +277,7 @@ def test_chat_and_vision_changes_handoff_current_state(monkeypatch, section, lab
 
     monkeypatch.setattr("mnemoai.client.ui.chat_interface.os.execv", execute)
     with pytest.raises(Reexecuted):
-        ui._dispatch("/model")
+        ui._dispatch("/models")
     state = restart_state.read(executed[0][-1])
     assert state["messages"][-1]["content"][0]["text"] == "latest reply"
     assert state["auto_mode"] == "off"

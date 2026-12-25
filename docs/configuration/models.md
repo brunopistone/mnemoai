@@ -128,7 +128,7 @@ models. The provider uses Nebius's OpenAI-compatible Chat Completions API.
 ### Configure { #configure }
 
 Set `NEBIUS_API_KEY` in your environment, then select **Nebius Token Factory**
-in `/config` or use `/model` to change an existing model. The bundled
+in `/config` or use `/models` to change an existing model. The bundled
 `config.yaml.nebius.example` contains a complete configuration.
 
 ```yaml
@@ -171,7 +171,7 @@ The default endpoint is `https://api.tokenfactory.nebius.com/v1`. Set `API_BASE`
 | Configuration task                                            | Interface                        |
 | ------------------------------------------------------------- | -------------------------------- |
 | Initial setup                                                 | `/config` → Nebius Token Factory |
-| Chat, vision, embeddings and area models                      | `/model`                         |
+| Chat, vision, embeddings and area models                      | `/models`                         |
 | Sampling, output budget, streaming and reasoning effort       | `/params`                        |
 | Enable routing, orchestration, review, RAG or episodic memory | `/features`                      |
 | Check the active configuration and credential presence        | `/doctor`                        |
@@ -407,6 +407,6 @@ MODEL_ID:
 
 ### Browse models on your endpoint
 
-Use `/model browse`, select Chat, Vision, Embeddings or an internal model role, then choose a model. You can also enter `/browse` at the model name prompt. Discovery runs when requested. Ollama selections show the capabilities and maximum context advertised by the installed model. Bedrock lists foundation models and active inference profiles where the account can list them. OpenAI-compatible catalogs may provide only IDs. Manual entry also works with a private deployment or a provider without a listing API.
+Use `/models browse`, select Chat, Vision, Embeddings or an internal model role, then choose a model. You can also enter `/browse` at the model name prompt. Discovery runs when requested. Ollama selections show the capabilities and maximum context advertised by the installed model. Bedrock lists foundation models and active inference profiles where the account can list them. OpenAI-compatible catalogs may provide only IDs. Manual entry also works with a private deployment or a provider without a listing API.
 
-The confirmation screen lets you apply the choice, toggle a favorite, or return to the list. Favorites belong to the current profile and provider endpoint. Applying a selection uses the usual model-change and conversation-restart flow. Use `/model inspect` or `/model inspect REVIEWER` to see the configured endpoint or region, advertised context when available, configured conversation budget and output limit. Credentials are shown only as configured, set or unset.
+The confirmation screen lets you apply the choice, toggle a favorite, or return to the list. Favorites belong to the current profile and provider endpoint. Applying a selection uses the usual model-change and conversation-restart flow. Use `/models inspect` or `/models inspect REVIEWER` to see the configured endpoint or region, advertised context when available, configured conversation budget and output limit. Credentials are shown only as configured, set or unset.

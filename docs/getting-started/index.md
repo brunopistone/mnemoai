@@ -30,7 +30,7 @@ The first-run wizard asks for a model provider and saves your configuration to
 - **Hosted:** select your provider and configure its credentials.
   See [Model providers](../configuration/models.md).
 
-You can change settings later with `/config`, `/model`, `/params`, and `/features`.
+You can change settings later with `/config`, `/models`, `/params`, and `/features`.
 
 ## 3. Try a small task
 

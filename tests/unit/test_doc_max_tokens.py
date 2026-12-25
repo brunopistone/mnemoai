@@ -1,6 +1,6 @@
 """DOC_MAX_TOKENS is derived as 25% of MAX_CONVERSATION_TOKENS.
 
-The configurator (/config, /model, /params) keeps the document read cap at a
+The configurator (/config, /models, /params) keeps the document read cap at a
 quarter of the context window rather than letting it be hand-tuned. This tests
 the pure text transform used by all three flows.
 """

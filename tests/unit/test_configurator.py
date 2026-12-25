@@ -156,7 +156,7 @@ def test_set_field_only_touches_named_section():
     assert "API_PROTOCOL" not in d["MODEL_ID"]
 
 
-# --- Depth-agnostic field helpers (used by /model), incl. nested embeddings ---
+# --- Depth-agnostic field helpers (used by /models), incl. nested embeddings ---
 
 NESTED = textwrap.dedent(
     """\
@@ -355,7 +355,7 @@ def test_prune_unknown_provider_is_noop():
 
 
 def test_clear_inference_params_drops_tunables_keeps_identity():
-    # /model clears model-specific inference params on a model change (so a
+    # /models clears model-specific inference params on a model change (so a
     # leftover TEMPERATURE isn't carried into a model that rejects it), while
     # keeping identity/connection and any `keep` set (MAX_TOKENS).
     from mnemoai.utils.configurator import _clear_inference_params
@@ -422,7 +422,7 @@ def test_provider_params_registry_shape():
         "TEMPERATURE", "TOP_P", "MAX_TOKENS", "STOP",
         "REGION", "ENDPOINT_URL",
         "REASONING", "REASONING_EFFORT", "THINKING_TOKENS", "STREAM",
-        # Prompt-cache breakpoints: registered so /model pruning keeps an opt-out.
+        # Prompt-cache breakpoints: registered so /models pruning keeps an opt-out.
         "PROMPT_CACHE", "PROMPT_CACHE_TTL",
         "EXTRA_PARAMS",
     }
@@ -741,7 +741,7 @@ def test_build_kwargs_routes_to_model_kwargs():
     assert model_kwargs == {"reasoning_effort": "high"}  # nested, not main
 
 
-# --- Optional-section removal and current-setup summary (used by /config, /model) ---
+# --- Optional-section removal and current-setup summary (used by /config, /models) ---
 
 
 def test_remove_top_section_drops_block_and_keeps_others():
@@ -1166,11 +1166,11 @@ def test_config_providers_menu_covers_every_llm_provider():
         "litellm", "mlx", "nebius",
     }
     assert types == set(providers("MODEL_ID"))
-    # Every menu entry also needs a /model label (else it shows its raw key).
+    # Every menu entry also needs a /models label (else it shows its raw key).
     assert types <= set(_PROVIDER_LABELS)
 
 
-# --- Live connection steps: /config and /model run these with Back support ---
+# --- Live connection steps: /config and /models run these with Back support ---
 
 
 def test_connection_steps_sagemaker_asks_region_and_format(monkeypatch):
@@ -1463,7 +1463,7 @@ class TestRunStepsBackNavigation:
 
 
 class TestCopyChatToVision:
-    """The /model vision shortcut: point VISION_MODEL_ID at the same model as the
+    """The /models vision shortcut: point VISION_MODEL_ID at the same model as the
     chat LLM (same provider, name, connection keys, max_tokens)."""
 
     MANTLE = textwrap.dedent(
@@ -1549,7 +1549,7 @@ class TestCopyChatToVision:
 
 
 class TestEmbeddingsSetupWithRagOff:
-    """/model must let you set embeddings even when RAG is off (its block may be
+    """/models must let you set embeddings even when RAG is off (its block may be
     absent), then offer to enable the features that consume embeddings."""
 
     RAG_OFF = textwrap.dedent(
@@ -1729,7 +1729,7 @@ class TestFeaturesToggles:
 
 class TestPerAreaModels:
     """AREA_MODELS in the configurator: /config offers a model for each enabled
-    area, /model and /params can change one afterwards.
+    area, /models and /params can change one afterwards.
 
     The distinctive rule is what "same as chat" means here. Vision copies the chat
     block; an area must have NO block at all — absence is what makes it follow the
@@ -1904,7 +1904,7 @@ class TestPerAreaModels:
         model_labels = {s: lbl for s, lbl, _ in _MODEL_SECTIONS.values()}
         assert set(AREAS) <= set(model_labels)
         assert set(AREAS) <= {s for s, _ in _PARAM_SECTIONS.values()}
-        # The job wording comes from the area registry, so /model and /doctor
+        # The job wording comes from the area registry, so /models and /doctor
         # describe the same call the same way.
         for area in AREAS:
             assert DESCRIPTIONS[area] in model_labels[area]
@@ -1995,7 +1995,7 @@ class TestPerAreaModels:
 
 
 class TestModelOverrideReportsWhatItWrote:
-    """`/model` returns the section it edited, not just the file it wrote to.
+    """`/models` returns the section it edited, not just the file it wrote to.
 
     The caller has to choose between replacing the process and re-pointing a model
     in place, and only the write knows which. A bare Path could say no more than
@@ -2075,7 +2075,7 @@ class TestModelOverrideReportsWhatItWrote:
 
         monkeypatch.setattr(
             C, "_print_credential_note",
-            lambda *args: pytest.fail("/model must not print setup boilerplate"),
+            lambda *args: pytest.fail("/models must not print setup boilerplate"),
         )
         written, _ = self._run(monkeypatch, tmp_path, "1")
         assert written is not None
@@ -2154,7 +2154,7 @@ class TestModelOverrideReportsWhatItWrote:
 
 
 class TestChoiceDialogTracksTheArrowKeys:
-    """`/model` + the `/config` wizard route every single-choice prompt through
+    """`/models` + the `/config` wizard route every single-choice prompt through
     `_dialog_radio`, which built its `RadioList` without `select_on_focus`.
 
     A `RadioList` keeps the highlighted row separate from its committed

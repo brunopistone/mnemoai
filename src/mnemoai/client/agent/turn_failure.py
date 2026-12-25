@@ -21,7 +21,7 @@ on screen and in the log file, never in the context of every later turn.
 The recovery is **named, not implied**. "An error I can't recover from
 automatically" is true and useless: the commands that actually resolve each class
 already exist — ``/compact`` when the prompt outgrew the model, ``/rewind`` to
-take back the exchange the provider rejected, ``/model`` when this model is the
+take back the exchange the provider rejected, ``/models`` when this model is the
 one refusing — and nothing pointed at any of them.
 """
 
@@ -129,13 +129,13 @@ def recovery_advice(exc: BaseException) -> str:
             "The model rejected the conversation's contents rather than failing "
             "to reach it, so sending the same thing again will fail the same way: "
             "/rewind takes back the last exchange, /compact drops older messages "
-            "from the prompt if one of those is the cause, and /model switches to "
+            "from the prompt if one of those is the cause, and /models switches to "
             "a different model."
         )
     if kind == UNSERVED:
         return (
             "The server could not load this model, so the conversation is fine and "
-            "another attempt would fail the same way: /model picks a model it can "
+            "another attempt would fail the same way: /models picks a model it can "
             "serve, and /doctor reports which provider and endpoint are in use."
         )
     if kind == CONNECTION:

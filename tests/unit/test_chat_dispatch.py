@@ -372,3 +372,23 @@ def test_a_failing_expansion_leaves_the_line_as_typed(ci, monkeypatch):
     monkeypatch.setattr(ci_mod.file_mentions, "expand", _boom)
     ci._dispatch("summarize @notes.md")
     assert ("query", "summarize @notes.md") in ci.client.calls
+
+
+def test_plural_models_and_resume_are_the_registered_commands():
+    from prompt_toolkit.completion import CompleteEvent
+    from prompt_toolkit.document import Document
+
+    from mnemoai.client.ui.tui import SlashCommandCompleter
+    from mnemoai.client.user_commands import BUILTIN_COMMANDS
+
+    names = {name for name, _ in ChatInterface._COMMANDS}
+    assert {"/models", "/resume"} <= names and "/model" not in names
+    assert {"models", "resume"} <= set(
+        BUILTIN_COMMANDS
+    ) and "model" not in BUILTIN_COMMANDS
+    completer = SlashCommandCompleter(ChatInterface._COMMANDS)
+    assert {c.text for c in completer.get_completions(Document("/models "), CompleteEvent())} == {
+        "browse",
+        "list",
+        "inspect",
+    }

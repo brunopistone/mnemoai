@@ -1,6 +1,6 @@
 """Unit tests for instance-unique session ids + restart-orphan cleanup.
 
-A ``/model``/``/params`` change re-execs the process (os.execv preserves the
+A ``/models``/``/params`` change re-execs the process (os.execv preserves the
 env, so MNEMOAI_INSTANCE_ID and thus instance_id() survive) and mints a fresh
 session_id — which named a new chunk_cache/rag_store while the previous run's was
 orphaned, accumulating stale .db files. The session_id now embeds the instance id

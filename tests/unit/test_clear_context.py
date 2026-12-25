@@ -234,3 +234,112 @@ def test_clear_preserves_the_launch_directory(make_client, tmp_path, monkeypatch
     _turn(client, "Gemma")
     assert client.agent.session_log.path.parent == old.parent
     assert session_log.list_sessions(cwd=str(other)) == []
+
+
+def test_resume_picker_cancel_and_current_row_preserve_active_state(
+    make_client, monkeypatch
+):
+    client = make_client()
+    _turn(client, "Current conversation")
+    log = client.agent.session_log
+    original = log.path.read_bytes()
+    client.current_conversation_path = "user-saved.json"
+    interface = ChatInterface.__new__(ChatInterface)
+    interface.client = client
+    choices = iter([None, str(log.path)])
+
+    def select(title, options, **kwargs):
+        assert title == "Resume a session in this directory"
+        assert any(
+            path == str(log.path) and label.endswith("(current)")
+            for path, label in options
+        )
+        return next(choices)
+
+    monkeypatch.setattr("mnemoai.client.ui.tui.select_from_list", select)
+    for _ in range(2):
+        interface._dispatch("/resume")
+        assert client.agent.session_log is log
+        assert client.agent.messages[0].content == "Current conversation"
+        assert client.current_conversation_path == "user-saved.json"
+        assert log.path.read_bytes() == original
+
+
+def test_in_chat_resume_creates_a_separate_continuation(
+    make_client, monkeypatch, capsys
+):
+    from unittest.mock import patch
+
+    from mnemoai.client.durable_task import offer_recovery
+
+    target = make_client()
+    _turn(target, "Earlier conversation")
+    target_log = target.agent.session_log
+    target_log.set_label("Remember this")
+    original_target = target_log.path.read_bytes()
+    client = make_client()
+    _turn(client, "Conversation I am leaving")
+    old_log, old_lease = client.agent.session_log, client._session_lease
+    original_old = old_log.path.read_bytes()
+    client.current_conversation_path = "/tmp/old-saved.json"
+    interface = ChatInterface.__new__(ChatInterface)
+    interface.client = client
+    monkeypatch.setattr(
+        "mnemoai.client.ui.tui.select_from_list", lambda *a, **kw: str(target_log.path)
+    )
+    with patch(
+        "mnemoai.client.durable_task.offer_recovery", wraps=offer_recovery
+    ) as recovery:
+        interface._dispatch("/resume")
+        recovery.assert_called_once_with(client, target_log.session_id)
+
+    assert old_lease.closed
+    assert client.current_conversation_path is None
+    assert client.agent.session_log.path not in {old_log.path, target_log.path}
+    assert [m.content for m in client.agent.messages] == [
+        "Earlier conversation",
+        "answer",
+    ]
+    assert target_log.session_id in capsys.readouterr().out
+    _turn(client, "Follow-up in the resumed chat")
+    assert old_log.path.read_bytes() == original_old
+    assert target_log.path.read_bytes() == original_target
+    saved = session_log.read_session(client.agent.session_log.path)
+    assert saved["resumed_from"] == str(target_log.path)
+    assert saved["label"] == "Remember this" and saved["exchanges"] == 2
+
+
+def test_missing_resume_target_leaves_open_chat_usable(make_client, monkeypatch):
+    target = make_client()
+    _turn(target, "Disappearing conversation")
+    client = make_client()
+    _turn(client, "Keep this chat")
+    original = client.agent.session_log
+    path = target.agent.session_log.path
+
+    def vanished(*args, **kwargs):
+        path.unlink()
+        return str(path)
+
+    monkeypatch.setattr("mnemoai.client.ui.tui.select_from_list", vanished)
+    ui = ChatInterface.__new__(ChatInterface)
+    ui.client = client
+    ui._dispatch("/resume")
+    assert client.agent.session_log is original
+    assert client.agent.messages[0].content == "Keep this chat"
+
+
+def test_in_chat_picker_keeps_its_open_transcript_writable(make_client, monkeypatch):
+    from mnemoai.client.ui import tui
+
+    client = make_client()
+    _turn(client, "Keep recording")
+    log = client.agent.session_log
+    choices = iter([(tui._DELETE, str(log.path)), None])
+    monkeypatch.setattr(tui, "select_from_list", lambda *a, **kw: next(choices))
+    monkeypatch.setattr(tui, "confirm_dialog", lambda *_: pytest.fail("open transcript offered for deletion"))
+    ui = ChatInterface.__new__(ChatInterface)
+    ui.client = client
+    ui._dispatch("/resume")
+    _turn(client, "Still here")
+    assert session_log.read_session(log.path)["turns"] == 2

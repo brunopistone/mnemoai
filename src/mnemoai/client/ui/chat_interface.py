@@ -130,7 +130,7 @@ class ChatInterface:
         A mode that changes whether the app stops to ask has to be visible at the
         moment of typing — the two are mutually exclusive, so at most one tag
         shows. The (potentially long) model name is intentionally omitted — use
-        /model.
+        /models.
         """
         if getattr(self.client, "plan_mode_active", False):
             return "<ansiyellow>🔒 plan</ansiyellow> <ansiblue>></ansiblue> "
@@ -181,8 +181,8 @@ class ChatInterface:
             "Sessions",
             [
                 ("/save [path]", "Save conversation (optional file/dir path)"),
+                ("/resume", "Pick a session from this directory"),
                 ("/load [path]", "Load a saved conversation (lists if no path)"),
-                ("/export [md|txt]", "Write a shareable transcript here"),
                 ("/branch [turn]", "Fork this session and continue there"),
                 ("/rename [title]", "Name this session in the --resume picker"),
             ],
@@ -194,7 +194,13 @@ class ChatInterface:
                 ("/diff [path]", "Uncommitted changes (this session's marked)"),
                 ("/why [path]", "Which prompt asked for a file's changes"),
                 ("/output ID", "Read a saved shell output range"),
+            ],
+        ),
+        (
+            "Sharing",
+            [
                 ("/copy [code|N]", "Copy the last answer or its code to clipboard"),
+                ("/export [md|txt]", "Write a shareable transcript here"),
             ],
         ),
         (
@@ -219,7 +225,7 @@ class ChatInterface:
             "Configure",
             [
                 ("/config", "Full setup; /config search|playbook|review"),
-                ("/model", "Override one model (LLM/vision/embeds/router…)"),
+                ("/models", "Override one model (LLM/vision/embeds/router…)"),
                 ("/params", "Tune inference params (temp, top_p, …)"),
                 ("/features", "Enable/disable features (RAG, memory, web, …)"),
             ],
@@ -248,7 +254,7 @@ class ChatInterface:
         ("/worktree", "List worktrees or create an isolated branch"),
         ("/budget", "Set a session budget in reported tokens"),
         ("/config", "Full setup (/config search|playbook|review)"),
-        ("/model", "Choose a model (/model browse, list or inspect)"),
+        ("/models", "Choose a model (/models browse, list or inspect)"),
         ("/params", "Tune model inference params (temperature, top_p, …)"),
         ("/features", "Enable/disable features (RAG, memory, web search, …)"),
         ("/output", "Read a saved shell output range by ID"),
@@ -264,6 +270,7 @@ class ChatInterface:
         ("/auto", "Skip confirmations (/auto off|edits|writes|all)"),
         ("/review", "Code/document strategy and change review (/review on|off|last)"),
         ("/save", "Save conversation (/save [path])"),
+        ("/resume", "Resume a session from this directory"),
         ("/load", "Load a saved conversation (/load lists saved)"),
         ("/usage", "Show token usage for this session"),
         ("/context", "Show what's using the context window"),
@@ -1108,9 +1115,10 @@ class ChatInterface:
         # /branch is here only for its bare form (it opens a turn picker);
         # `/branch 3` still routes through the same handler, which skips the dialog.
         dialog_cmds = (
+            "/resume",
             "/load",
             "/config",
-            "/model",
+            "/models",
             "/params",
             "/features",
             "/memory",
@@ -1208,7 +1216,7 @@ class ChatInterface:
             )
 
         # Persistent footer: model · provider, launch dir, context meter. Model and
-        # directory are read once — /model and /config re-exec the process, so they
+        # directory are read once — /models and /config re-exec the process, so they
         # can't change under a live footer.
         model_cfg = config.get("MODEL_ID", {}) or {}
         footer_model = str(model_cfg.get("NAME", "") or "")
@@ -1505,20 +1513,20 @@ class ChatInterface:
 
             print(parameters(config.get("MODEL_ID", {}) or {}))
             return None
-        if query.lower().split()[:2] == ["/model", "inspect"]:
+        if query.lower().split()[:2] == ["/models", "inspect"]:
             from mnemoai.client.provider_status import model_inspection
 
             parts = query.split()
             section = parts[2].upper() if len(parts) == 3 else "MODEL_ID"
             if len(parts) > 3 or section not in {"MODEL_ID", "VISION_MODEL_ID", "EMBED_MODEL_ID", *AREAS}:
-                print_error("Usage: /model inspect [MODEL_ID | VISION_MODEL_ID | EMBED_MODEL_ID | area]")
+                print_error("Usage: /models inspect [MODEL_ID | VISION_MODEL_ID | EMBED_MODEL_ID | area]")
                 return None
             try:
                 print(model_inspection(config._config_data, section))
             except Exception as exc:
                 print_error(f"Model details unavailable ({type(exc).__name__}).")
             return None
-        if query == "/model list":
+        if query == "/models list":
             from mnemoai.client.provider_status import models
 
             try:
@@ -1737,7 +1745,7 @@ class ChatInterface:
                     )
             return None
 
-        # /model normally restarts for the same reason: the provider, model name and
+        # /models normally restarts for the same reason: the provider, model name and
         # connection are wired at startup. An AREA_MODELS row is the exception — it
         # only says which model an internal call runs on (classification,
         # decomposition, the compaction summary), which is re-pointable in a running
@@ -1746,7 +1754,7 @@ class ChatInterface:
         # that case: the router and the orchestrator are built during startup, so
         # there is no live holder to re-point.
         # Reviewer is always wired, even when off, so enabling it applies in place.
-        if query.lower() in ("/model", "/model browse"):
+        if query.lower() in ("/models", "/models browse"):
             written = run_model_override(browse=True) if query.lower().endswith(" browse") else run_model_override()
             if written is None:
                 return None
@@ -1955,6 +1963,12 @@ class ChatInterface:
             focus = query[len("/compact") :].strip()
             did = self.client.compact_conversation(focus)
             print("Conversation compacted." if did else "Nothing to compact yet.")
+            return None
+
+        if query.strip().lower() == "/resume":
+            from mnemoai.main import _resume_session
+
+            _resume_session(self.client, "pick", in_chat=True)
             return None
 
         # /load: no path → pick from saved list; with a path → load directly.

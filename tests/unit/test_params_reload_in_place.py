@@ -6,7 +6,7 @@ changed and there is no reason to re-exec. Re-exec'ing discarded the conversatio
 which was worst right after a `--resume`: the restored history lived only in the
 new session file, and that file was abandoned turn-less by the restart.
 
-/model is the same question asked per ROW: an AREA_MODELS row names the model an
+/models is the same question asked per ROW: an AREA_MODELS row names the model an
 internal call runs on and is re-pointable in a running process, while MODEL_ID can
 change the provider, the credentials and the model-scoped memory directories the
 startup opened. So the decision is what was written, not which command wrote it.
@@ -160,7 +160,7 @@ class TestParamsDoesNotRestart:
 
 
 class TestModelRestartsOnlyWhenItMustNot:
-    """/model decides per ROW: an area model is re-pointable, MODEL_ID is not."""
+    """/models decides per ROW: an area model is re-pointable, MODEL_ID is not."""
 
     def _wrote(self, monkeypatch, section, enabled_feature=False):
         monkeypatch.setattr(
@@ -172,7 +172,7 @@ class TestModelRestartsOnlyWhenItMustNot:
         # ROUTER only says which model classifies the query — the provider, name
         # and connection of the model that answers are untouched.
         self._wrote(monkeypatch, "ROUTER")
-        assert ci._dispatch("/model") is None
+        assert ci._dispatch("/models") is None
         assert ci.client.area_reload_calls == 1
         assert ci.restarts == 0
 
@@ -181,7 +181,7 @@ class TestModelRestartsOnlyWhenItMustNot:
             ci.client.area_reload_calls = 0
             ci.restarts = 0
             self._wrote(monkeypatch, area)
-            ci._dispatch("/model")
+            ci._dispatch("/models")
             assert ci.client.area_reload_calls == 1, area
             assert ci.restarts == 0, area
 
@@ -189,7 +189,7 @@ class TestModelRestartsOnlyWhenItMustNot:
         # MODEL_ID can change the provider, the credentials and the model-scoped
         # memory dirs opened during start() — all wired before the first prompt.
         self._wrote(monkeypatch, "MODEL_ID")
-        ci._dispatch("/model")
+        ci._dispatch("/models")
         assert ci.restarts == 1
         assert ci.client.area_reload_calls == 0
 
@@ -197,7 +197,7 @@ class TestModelRestartsOnlyWhenItMustNot:
         for section in ("VISION_MODEL_ID", "EMBED_MODEL_ID"):
             ci.restarts = 0
             self._wrote(monkeypatch, section)
-            ci._dispatch("/model")
+            ci._dispatch("/models")
             assert ci.restarts == 1, section
             assert ci.client.area_reload_calls == 0, section
 
@@ -205,7 +205,7 @@ class TestModelRestartsOnlyWhenItMustNot:
         # ENABLE_ROUTING decides whether a QueryRouter is CONSTRUCTED in start(),
         # so with the feature off there is no live holder to re-point.
         self._wrote(monkeypatch, "ROUTER", enabled_feature=True)
-        ci._dispatch("/model")
+        ci._dispatch("/models")
         assert ci.restarts == 1
         assert ci.client.area_reload_calls == 0
 
@@ -216,7 +216,7 @@ class TestModelRestartsOnlyWhenItMustNot:
         c.restarts = 0
         c._restart_in_place = lambda notice=None: setattr(c, "restarts", c.restarts + 1)
         self._wrote(monkeypatch, "SUMMARY")
-        c._dispatch("/model")
+        c._dispatch("/models")
         assert c.client.area_reload_calls == 1
         assert c.restarts == 1
 
@@ -224,7 +224,7 @@ class TestModelRestartsOnlyWhenItMustNot:
         monkeypatch.setattr(
             "mnemoai.client.ui.chat_interface.run_model_override", lambda: None
         )
-        assert ci._dispatch("/model") is None
+        assert ci._dispatch("/models") is None
         assert ci.client.area_reload_calls == 0
         assert ci.restarts == 0
 
@@ -237,7 +237,7 @@ class TestModelRestartsOnlyWhenItMustNot:
                 Path("/cfg.yaml"), "ROUTER", label="Router model", model_name="small"
             ),
         )
-        ci._dispatch("/model")
+        ci._dispatch("/models")
         output = capsys.readouterr().out
         assert "Router model changed to small" in output
         assert "/cfg.yaml" not in output
@@ -258,7 +258,7 @@ class TestModelRestartsOnlyWhenItMustNot:
         )
         notices = []
         ci._restart_in_place = lambda notice=None: notices.append(notice)
-        ci._dispatch("/model")
+        ci._dispatch("/models")
         assert len(notices) == 1
         assert "Chat model saved: new-model" in notices[0]
         assert "Restarting to apply" in notices[0]

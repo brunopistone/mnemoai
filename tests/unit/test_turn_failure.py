@@ -160,7 +160,7 @@ class TestRecoveryAdvice:
 
     def test_rejected_names_rewind_and_model(self):
         advice = turn_failure.recovery_advice(Exception("ValidationException"))
-        assert "/rewind" in advice and "/model" in advice
+        assert "/rewind" in advice and "/models" in advice
 
     def test_rejected_says_retrying_is_pointless(self):
         # The one thing the old wording got actively wrong: "please try again" on
@@ -175,7 +175,7 @@ class TestRecoveryAdvice:
         advice = turn_failure.recovery_advice(
             Exception("503 - {'type': 'model_load_error'}")
         )
-        assert "/model" in advice and "/doctor" in advice
+        assert "/models" in advice and "/doctor" in advice
         assert "/rewind" not in advice
 
     def test_connection_defers_to_the_caller(self):
@@ -606,9 +606,9 @@ class TestEmptyStreamDiagnostic:
         # The whole chain: an empty stream says nothing (UNKNOWN), while the error
         # the probe recovers names the cause — and so names the right command.
         opaque = _EmptyStream(ValueError("No generation chunks were returned"))
-        assert "/model" not in turn_failure.recovery_advice(opaque)
+        assert "/models" not in turn_failure.recovery_advice(opaque)
         probed = RuntimeError("ValidationException: unsupported content block")
-        assert "/model" in turn_failure.recovery_advice(probed)
+        assert "/models" in turn_failure.recovery_advice(probed)
 
 
 class TestTheUserIsToldWhatToDo:
@@ -651,7 +651,7 @@ class TestTheUserIsToldWhatToDo:
 
     def test_the_answer_names_the_commands(self):
         text = self._answer(self._RejectingModel())
-        assert "/rewind" in text and "/model" in text
+        assert "/rewind" in text and "/models" in text
 
     def test_the_answer_still_says_what_happened(self):
         text = self._answer(self._RejectingModel())
@@ -671,7 +671,7 @@ class TestTheUserIsToldWhatToDo:
                 raise RuntimeError("ValidationException: unsupported content block")
 
         text = self._answer(_SilentThenHonest())
-        assert "/model" in text, f"the probe's finding never reached the user: {text}"
+        assert "/models" in text, f"the probe's finding never reached the user: {text}"
 
     def test_an_undiagnosable_failure_still_gets_a_usable_line(self):
         class _Odd:

@@ -1236,14 +1236,22 @@ class TestAnExplicitIdStillReachesACollapsedLink:
         blob = str(parent["messages"])
         assert "original" in blob and "follow-up" not in blob
 
-    def test_the_resume_path_resolves_against_all_sessions(self, home):
-        # Guard the wiring: reading the menu list here is what broke it.
-        import inspect
+    def test_the_resume_path_resolves_against_all_sessions(self, home, monkeypatch):
+        from functools import partial
+        from unittest.mock import Mock
 
         from mnemoai import main as m
 
-        src = inspect.getsource(m._resume_session)
-        assert "collapse_chains=False" in src
+        first, second = self._chain()
+        monkeypatch.setattr(slog, "list_sessions", partial(slog.list_sessions, cwd="/proj/a"))
+        assert [row["path"] for row in slog.list_sessions()] == [str(second.path)]
+
+        client = Mock()
+        client.resume_session.return_value = True
+        assert m._resume_session(client, first.session_id) == "resumed"
+        client.resume_session.assert_called_once_with(str(first.path))
+
+
 def test_checkpoint_explicitly_excludes_already_included_next_turn_prefix(tmp_path, monkeypatch):
     from langchain_core.messages import AIMessage, HumanMessage
 

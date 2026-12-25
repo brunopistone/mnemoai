@@ -3,7 +3,7 @@
 `REVIEWER` selects the optional coding/document supervisor model. It exchanges feedback with the
 chat model, which alone executes authorized corrections. Enable it for
 this session with `/review on`, or set its startup default in `/features`.
-Choose its provider/model with `/model` → Reviewer and tune an explicit override
+Choose its provider/model with `/models` → Reviewer and tune an explicit override
 with `/params`. `/config review` edits `REVIEW.TIMEOUT` (45 seconds by default)
 and `REVIEW.MAX_INPUT_TOKENS` (6000 estimated input tokens), plus shared
 `REVIEW.MAX_STRATEGY_ROUNDS` (1 strategy revision), `REVIEW.MAX_CHANGE_REVIEWS`
@@ -55,7 +55,7 @@ AREA_MODELS:
 
 **You don't have to write it by hand.** The first-run configurator offers a
 router model when `ENABLE_ROUTING` is on and an orchestrator model when
-`ENABLE_ORCHESTRATION` is on, and `/model` lists all areas beside the chat,
+`ENABLE_ORCHESTRATION` is on, and `/models` lists all areas beside the chat,
 vision and embeddings sections (`/params` tunes an area you've already
 configured). Each starts with the same question — _use the same model as chat?_ —
 and answering yes writes **nothing**, because that is exactly what "no entry"
@@ -102,7 +102,7 @@ Notes:
 - **`/usage` attributes each call to the model that ran it**, so a smaller router
   shows up as its own row.
 - **Changing one applies without restarting**, from either command: `/params` for
-  its inference knobs, `/model` for the model itself. Changing the chat, vision or
+  its inference knobs, `/models` for the model itself. Changing the chat, vision or
   embeddings model restarts the app and automatically restores the conversation. (The one
   exception: if that same edit also switches routing or orchestration **on**, the
   app restarts, because the router and the orchestrator are built at startup.)

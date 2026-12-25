@@ -35,7 +35,7 @@ tool's instructions file is picked up as your always-on rules.
 ```text
 ~/.mnemoai/
 ├── config/
-│   ├── config.yaml           # ← you edit (or use /config, /model, /params, /features)
+│   ├── config.yaml           # ← you edit (or use /config, /models, /params, /features)
 │   └── prompts.yaml          # ← you edit; model-facing prompts
 ├── mcp/
 │   └── mcp.json              # ← you edit; external MCP servers

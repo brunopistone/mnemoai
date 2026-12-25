@@ -165,7 +165,7 @@ class SlashCommandCompleter(Completer):
                 "/params": ("show",),
                 "/task": ("list","start","resume","status","resolve","cancel"),
                 "/checkpoints": ("list","preview","restore","on","off"),
-                "/worktree": ("list","create"), "/model": ("list",), "/diff": ("--side",),
+                "/worktree": ("list","create"), "/models": ("browse", "list", "inspect"), "/diff": ("--side",),
                 "/review": ("on","off","last"), "/auto": ("off","edits","writes","all"),
                 "/export": ("md","txt"), "/budget": ("off",),
             }

@@ -90,8 +90,6 @@ def main(
 
     # Resume AFTER the spinner stops: the picker is interactive and replaying a
     # transcript prints to scrollback, neither of which can run under it.
-    # Cancelling the picker exits instead of falling through to a fresh session —
-    # `--resume` means "resume", so starting a new chat would be a surprise.
     try:
         resumed = False
         if handoff is not None and restart_path is not None:
@@ -193,7 +191,9 @@ def _format_session_label(entry: dict) -> str:
     return f"{when:>8}  {count:>3} turn{'s' if count != 1 else ''}  {title}{tag}"
 
 
-def _pick_session(sessions: list[dict]) -> Optional[dict]:
+def _pick_session(
+    sessions: list[dict], *, current_path: Optional[Path] = None
+) -> Optional[dict]:
     from prompt_toolkit.shortcuts import input_dialog
 
     from mnemoai.client.session_log import (
@@ -210,7 +210,14 @@ def _pick_session(sessions: list[dict]) -> Optional[dict]:
         choice = select_from_list(
             ("Archived sessions" if archived else "Resume a session in this directory")
             + (f" — {search}" if search else ""),
-            [(path, _format_session_label(row)) for path, row in rows.items()],
+            [
+                (
+                    path,
+                    _format_session_label(row)
+                    + (" (current)" if Path(path) == current_path else ""),
+                )
+                for path, row in rows.items()
+            ],
             allow_delete=True,
             actions=(
                 "Search",
@@ -260,6 +267,15 @@ def _pick_session(sessions: list[dict]) -> Optional[dict]:
                 archive_session(history, action == "Archive")
             except (OSError, ValueError) as exc:
                 print_error(str(exc))
+        elif (
+            action is _DELETE
+            and current_path is not None
+            and any(file.path == current_path for file in history)
+        ):
+            print(
+                "This is the open conversation. Switch to another chat before deleting it."
+            )
+            continue
         elif action is _DELETE and confirm_dialog(
             f"Permanently delete this conversation?\n\n{title}\n"
             f"Session {row['session_id']}\n\n"
@@ -277,31 +293,31 @@ def _pick_session(sessions: list[dict]) -> Optional[dict]:
         )
         if not sessions:
             search = ""
-            sessions = list_sessions(limit=None, include_delete_plan=True, archived=archived)
+            sessions = list_sessions(
+                limit=None, include_delete_plan=True, archived=archived
+            )
         if not sessions:
             archived = not archived
-            sessions = list_sessions(limit=None, include_delete_plan=True, archived=archived)
+            sessions = list_sessions(
+                limit=None, include_delete_plan=True, archived=archived
+            )
 
     print("No sessions left to resume in this directory.")
     return None
 
 
-def _resume_session(client: Any, resume: str, chat_interface: Any = None) -> str:
+def _resume_session(
+    client: Any, resume: str, chat_interface: Any = None, *, in_chat: bool = False
+) -> str:
     """Restore a previous session from this directory into the running client.
 
     ``resume`` is ``"pick"`` (choose from a list), ``"latest"`` (most recent), or
     a session id / file path.
 
-    Returns one of three outcomes, because the caller needs to know both whether
-    to continue AND whether the banner was already shown:
-
-    * ``"exit"`` — the user cancelled the picker or named a session that doesn't
-      exist. `--resume` is a request to resume, so silently starting a new
-      conversation would surprise the user and leave an empty session behind.
-    * ``"resumed"`` — restored; the banner was printed here, BEFORE the
-      transcript, so the conversation ends up next to the prompt.
-    * ``"fresh"`` — nothing to resume (no sessions yet); carry on normally and
-      let the caller print the banner.
+    Return ``"resumed"`` after replay, ``"fresh"`` when the picker is dismissed
+    or empty, and ``"exit"`` for a failed lookup or restore. A startup picker
+    leaves a new chat ready. An in-chat picker leaves the current chat in place
+    until the selected transcript has been read and decoded.
     """
     from mnemoai.client.session_log import list_sessions, session_lease
     from mnemoai.client.ui import turn_view
@@ -317,19 +333,28 @@ def _resume_session(client: Any, resume: str, chat_interface: Any = None) -> str
         sessions = list_sessions(limit=1, archived=None)
     if not sessions:
         print_error("No previous sessions found for this directory.")
-        if resume == "pick":
+        if resume == "pick" and not in_chat:
             from mnemoai.client.durable_task import offer_recovery
 
             offer_recovery(client)
-        return "fresh"  # nothing to resume, but a fresh session is still useful
+        return "fresh" if resume in ("pick", "latest") else "exit"
 
     target = None
     if resume == "latest":
         target = sessions[0]
     elif resume == "pick":
-        target = _pick_session(sessions)
+        current_log = (
+            getattr(getattr(client, "agent", None), "session_log", None)
+            if in_chat
+            else None
+        )
+        current_path = getattr(current_log, "path", None)
+        target = _pick_session(sessions, current_path=current_path)
         if target is None:
-            return "exit"
+            return "fresh"
+        if current_path == Path(target["path"]):
+            print("This conversation is already open.")
+            return "resumed"
     else:
         # An explicit id (or a path) — match the id, then fall back to a suffix
         # match so a partial/abbreviated id still resolves. Resolved against ALL
@@ -354,7 +379,12 @@ def _resume_session(client: Any, resume: str, chat_interface: Any = None) -> str
         print(
             "This conversation is open in another terminal. Resuming creates a separate continuation."
         )
-    if target and client.resume_session(target["path"]):
+    restored = (
+        client.resume_session(target["path"], new_conversation=True)
+        if in_chat
+        else client.resume_session(target["path"])
+    )
+    if restored:
         # Full id, not a prefix: `--resume <id>` matches by suffix, so this line is
         # also how you copy the id of the session you're now in.
         print(turn_view.render_session_notice(f"resumed  {target['session_id']}"))
@@ -401,7 +431,7 @@ def cli() -> None:
         const="pick",
         metavar="SESSION_ID",
         help="Resume a previous session from this directory "
-        "(no value: choose from a list)",
+        "(no value: choose from a list, or press Esc to start a new chat)",
     )
     parser.add_argument(
         "--continue",

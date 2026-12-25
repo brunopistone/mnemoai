@@ -531,7 +531,7 @@ class TestReloadRederivesThem:
 
 
 class TestReloadingOnlyTheAreaModels:
-    """/model on an AREA_MODELS row re-points the areas and nothing else.
+    """/models on an AREA_MODELS row re-points the areas and nothing else.
 
     Such a row names the model an internal call runs on. It cannot change the
     provider, name or connection of the model that writes the answer, and it

@@ -48,7 +48,7 @@ demand, but a single-process server (MLX, `llama-server`, vLLM) only answers for
 the models it was launched with, and a name it doesn't serve falls back to the chat
 model instead of failing.
 
-`/model` sets it without editing YAML (it lists a **Router model** row, which
+`/models` sets it without editing YAML (it lists a **Router model** row, which
 starts by asking whether to keep using the chat model). See
 [per-area models](../configuration/area-models.md#per-area-models-area_models) for the full
 shape (any partial `MODEL_ID`, including a different provider).
@@ -113,7 +113,7 @@ AREA_MODELS:
 
 The workers and the aggregator keep using `MODEL_ID` — the aggregator writes the
 answer you read, so it stays on the main model by design. Both areas are offered
-by the first-run configurator (once the toggle above is on) and by `/model`
+by the first-run configurator (once the toggle above is on) and by `/models`
 afterwards. Details in
 [per-area models](../configuration/area-models.md#per-area-models-area_models).
 
