@@ -113,6 +113,42 @@ def _history(log):
 
 
 class TestDeleteFromResume:
+    @pytest.mark.parametrize("archived", [False, True], ids=["active", "archived"])
+    def test_arrows_reach_older_sessions_before_and_after_delete(
+        self, home, monkeypatch, archived
+    ):
+        from prompt_toolkit.application import create_app_session
+        from prompt_toolkit.input.defaults import create_pipe_input
+        from prompt_toolkit.output import DummyOutput
+
+        for n in range(27):
+            _make_session(f"Conversation {n}")
+        if archived:
+            for row in slog.list_sessions(limit=None, include_delete_plan=True):
+                slog.archive_session(row["delete_files"], True)
+        ordered = [
+            row["path"] for row in slog.list_sessions(limit=None, archived=archived)
+        ]
+        down, up = "\x1b[B", "\x1b[A"
+        # Delete row 23, then reopen the picker and resume its new row 23.
+        keys = iter([down * 22 + "\x1b[3~", "\r", down * 24 + up * 2 + "\r"])
+        with (
+            create_pipe_input() as pipe,
+            create_app_session(input=pipe, output=DummyOutput()),
+        ):
+
+            def drive(dialog):
+                pipe.send_text(next(keys))
+                return asyncio.run(asyncio.wait_for(dialog.run_async(), timeout=5))
+
+            monkeypatch.setattr(tui, "_dialog_is_tty", lambda: True)
+            monkeypatch.setattr(tui.Application, "run", drive)
+            client = _Client()
+            assert main_mod._resume_session(client, "pick") == "resumed"
+        assert not Path(ordered[22]).exists()
+        assert client.resumed == ordered[23]
+        assert list(keys) == []
+
     @pytest.mark.parametrize(
         "delete_keys", ["\x1b[3~", "\t\t\r"], ids=["key", "button"]
     )
