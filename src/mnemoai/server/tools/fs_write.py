@@ -193,19 +193,26 @@ def _create_file(path: str, content: str, summary: str) -> str:
         if os.path.isfile(path) and os.path.getsize(path) == len(data):
             with open(path, "rb") as existing:
                 if existing.read() == data:
-                    return json.dumps({
-                        "success": True, "changed": False, "operation": "create", "path": path,
-                        "message": "File already contains the requested content.", "summary": summary,
-                    })
+                    return json.dumps(
+                        {
+                            "success": True,
+                            "changed": False,
+                            "operation": "create",
+                            "path": path,
+                            "message": "File already contains the requested content.",
+                            "summary": summary,
+                        }
+                    )
         # Create directory if it doesn't exist
         os.makedirs(os.path.dirname(path), exist_ok=True)
 
-        write_bytes(path, data)
+        formatted = write_bytes(path, data)
 
         return json.dumps(
             {
                 "success": True,
                 "changed": True,
+                **(formatted or {}),
                 "operation": "create",
                 "path": path,
                 "message": f"File created successfully",
@@ -261,12 +268,13 @@ def _str_replace(path: str, old_str: str, new_str: str, summary: str) -> str:
         # Perform replacement
         new_content = content.replace(old_str, new_str)
 
-        write_bytes(path, encode_from_lf(new_content, shape))
+        formatted = write_bytes(path, encode_from_lf(new_content, shape))
 
         return json.dumps(
             {
                 "success": True,
                 "changed": True,
+                **(formatted or {}),
                 "operation": "str_replace",
                 "path": path,
                 "message": "Text replaced successfully",
@@ -321,12 +329,13 @@ def _insert_line(path: str, line_number: int, content: str, summary: str) -> str
 
         lines.insert(line_number, content)
 
-        write_bytes(path, encode_from_lf("".join(lines), shape))
+        formatted = write_bytes(path, encode_from_lf("".join(lines), shape))
 
         return json.dumps(
             {
                 "success": True,
                 "changed": True,
+                **(formatted or {}),
                 "operation": "insert",
                 "path": path,
                 "message": f"Content inserted after line {line_number}",
@@ -368,12 +377,13 @@ def _append_file(path: str, content: str, summary: str) -> str:
         if existing_content and not existing_content.endswith("\n"):
             content = "\n" + content
 
-        write_bytes(path, encode_from_lf(existing_content + content, shape))
+        formatted = write_bytes(path, encode_from_lf(existing_content + content, shape))
 
         return json.dumps(
             {
                 "success": True,
                 "changed": True,
+                **(formatted or {}),
                 "operation": "append",
                 "path": path,
                 "message": "Content appended successfully",

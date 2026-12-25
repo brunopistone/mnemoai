@@ -23,6 +23,7 @@ CANCEL_META_KEY = "mnemoai/cancellation"
 class ToolServerState:
     initial_cwd: str = field(default_factory=os.getcwd)
     cwd: str | None = None
+    output_session: str | None = None
     read_versions: dict = field(default_factory=dict)
     background_tasks: dict = field(default_factory=dict)
     task_lock: Any = field(default_factory=threading.Lock)

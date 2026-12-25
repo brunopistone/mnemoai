@@ -137,6 +137,7 @@ PLAN_ALLOWED_TOOLS = {
     "search_in_documents",
     "get_task_status",
     "get_task_output",
+    "read_shell_output",
     "list_background_tasks",
     "wait_for_task",
     "todo_read",

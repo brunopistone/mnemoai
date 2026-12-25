@@ -7,9 +7,8 @@ contents are **appended to the prompt** before the turn runs (:func:`expand`), s
 the model has them whether or not it would have reached for a tool.
 
 The syntax is the one steering files already use — ``@`` at a line start or after
-whitespace, path running to the next space — and the scan is literally
-:func:`memory.steering_store.references`, so there is one definition of what an
-``@path`` is. As there, a reference that doesn't resolve is left in the prose
+whitespace, path running to the next space — with an optional inclusive
+line selection such as ``#12-20``. As there, a reference that doesn't resolve is left in the prose
 untouched: that is what keeps ``@staticmethod`` and ``@someone`` harmless.
 
 Three deliberate limits, because an inlined file lands in the conversation as the
@@ -30,7 +29,7 @@ import time
 from pathlib import Path
 from typing import List, NamedTuple, Optional, Tuple
 
-from mnemoai.client.memory.steering_store import references
+from mnemoai.server.tools.readers.bounded_lines import iter_lines
 from mnemoai.utils.config import config
 from mnemoai.utils.logger import logger
 
@@ -56,15 +55,38 @@ _SNIFF_BYTES = 8192
 # An in-progress mention at the cursor: same left-context rule as a complete one,
 # but the fragment may be empty (just after `@`) or end on a separator, since it's
 # still being typed. Backslash included so a pasted Windows path still completes.
-_AT_CURSOR_RE = re.compile(r"(?:(?<=\s)|(?<=[(\[<'\"`])|^)@([\w.~/\\-]*)$")
+_AT_CURSOR_RE = re.compile(r"(?:(?<=\s)|(?<=[(\[<'\"`])|^)@([\w.~/#\\-]*)$")
+
+_MENTION_RE = re.compile(
+    r"""(?:(?<=\s)|(?<=[(\[<'"`])|^)@([\w.~/-]*[\w/](?:#[\w.~/#-]*[\w/#-]|#)?)"""
+)
+_RANGE_RE = re.compile(r"([1-9][0-9]{0,9})(?:-([1-9][0-9]{0,9}))?")
 
 # Directories never worth offering: build output and caches drown the real
 # candidates. Only consulted by the no-git fallback walk (git already ignores them).
-_SKIP_DIRS = frozenset({
-    ".git", ".hg", ".svn", "__pycache__", ".mypy_cache", ".pytest_cache",
-    ".ruff_cache", "node_modules", ".venv", "venv", "dist", "build", ".tox",
-    ".idea", ".vscode", ".DS_Store", "site-packages", ".next", "target",
-})
+_SKIP_DIRS = frozenset(
+    {
+        ".git",
+        ".hg",
+        ".svn",
+        "__pycache__",
+        ".mypy_cache",
+        ".pytest_cache",
+        ".ruff_cache",
+        "node_modules",
+        ".venv",
+        "venv",
+        "dist",
+        "build",
+        ".tox",
+        ".idea",
+        ".vscode",
+        ".DS_Store",
+        "site-packages",
+        ".next",
+        "target",
+    }
+)
 
 # Bounds on the completion index: a walk that never ends is a hung keystroke.
 _MAX_INDEX_FILES = 20_000
@@ -181,6 +203,38 @@ def _read_text(path: Path, cap: int) -> Tuple[Optional[str], str, int]:
     return text, "", len(text)
 
 
+def _read_range(
+    path: Path, start: int, end: int, cap: int
+) -> Tuple[Optional[str], str, int]:
+    """Read an inclusive range without buffering a long preceding line."""
+    parts = []
+    used = 0
+    clipped = False
+    last = 0
+    try:
+        with path.open("rb") as stream:
+            if b"\x00" in stream.read(_SNIFF_BYTES):
+                return None, "not a text file", 0
+        with path.open(encoding="utf-8", errors="replace") as stream:
+            for number, (line, shortened) in enumerate(iter_lines(stream, cap), 1):
+                if number < start:
+                    continue
+                last = number
+                item = f"{number}: {line}"
+                room = cap - used
+                if room:
+                    parts.append(item[:room])
+                used += min(room, len(item))
+                clipped |= shortened or len(item) > room
+                if number == end:
+                    break
+        if last != end:
+            return None, f"requested lines {start}-{end} extend past end of file", 0
+    except (OSError, ValueError):
+        return None, "could not read selected lines", 0
+    return "".join(parts), "line selection truncated" if clipped else "", used
+
+
 def _dir_listing(path: Path) -> Tuple[str, int]:
     """``(listing, entry count)`` for a mentioned directory, names only.
 
@@ -221,13 +275,34 @@ def expand(text: str, cwd: Optional[Path] = None) -> Tuple[str, List[Mention]]:
     results: List[Mention] = []
     seen = set()
     inlined = 0
-    for ref in references(text):
+    for ref in dict.fromkeys(_MENTION_RE.findall(text)):
         path = resolve(ref, cwd)
+        selection = None
+        if path is None and "#" in ref:
+            base, _, suffix = ref.rpartition("#")
+            path = resolve(base, cwd)
+            match = _RANGE_RE.fullmatch(suffix)
+            if path is not None:
+                if match:
+                    start = int(match[1])
+                    end = int(match[2] or start)
+                    if start <= end and path.is_file():
+                        selection = (start, end)
+                if selection is None:
+                    results.append(
+                        Mention(
+                            ref,
+                            path,
+                            "skipped",
+                            summary="use a file and #LINE or #START-END",
+                        )
+                    )
+                    continue
         if path is None:
             if _looks_like_a_path(ref):
                 results.append(Mention(ref, None, "missing", summary="no such file"))
             continue
-        key = _key(path)
+        key = (_key(path), selection)
         if key in seen:
             continue
         seen.add(key)
@@ -254,7 +329,17 @@ def expand(text: str, cwd: Optional[Path] = None) -> Tuple[str, List[Mention]]:
             )
             inlined += 1
             continue
-        body, cut, chars = _read_text(path, cap)
+        if selection and budget <= 0:
+            results.append(
+                Mention(ref, path, "skipped", summary="over the size budget")
+            )
+            continue
+        if selection:
+            body, cut, chars = _read_range(
+                path, *selection, min(cap, budget) if cap > 0 else budget
+            )
+        else:
+            body, cut, chars = _read_text(path, cap)
         if body is None:
             results.append(Mention(ref, path, "skipped", summary=cut))
             continue
@@ -267,7 +352,9 @@ def expand(text: str, cwd: Optional[Path] = None) -> Tuple[str, List[Mention]]:
             continue
         budget -= chars
         blocks.append(f"Contents of {path} (mentioned as @{ref}):\n\n{body}")
-        if cut:
+        if cut and selection:
+            blocks.append("[... selected lines truncated to the mention budget]")
+        elif cut:
             # Never silent: an answer based on the first half of a file, presented
             # as an answer about the file, is the failure this line prevents.
             blocks.append(
@@ -276,7 +363,18 @@ def expand(text: str, cwd: Optional[Path] = None) -> Tuple[str, List[Mention]]:
                 "omitted part says nothing.]"
             )
         results.append(
-            Mention(ref, path, "file", chars=chars, summary=cut or _lines(body))
+            Mention(
+                ref,
+                path,
+                "file",
+                chars=chars,
+                summary=cut
+                or (
+                    f"lines {selection[0]}-{selection[1]}"
+                    if selection
+                    else _lines(body)
+                ),
+            )
         )
         inlined += 1
     if not blocks:
@@ -416,6 +514,17 @@ def completions(
     root = Path(cwd or Path.cwd())
     try:
         frag = fragment or ""
+        if "#" in frag:
+            base, _, suffix = frag.rpartition("#")
+            if (
+                re.fullmatch(r"[0-9]*(?:-[0-9]*)?", suffix)
+                and resolve(frag, root) is None
+            ):
+                return [
+                    (name + "#" + suffix, meta)
+                    for name, meta in completions(base, root, limit)
+                    if not name.endswith("/")
+                ]
         if "/" in frag or frag.startswith("~") or frag.startswith("\\"):
             head, _, tail = frag.replace("\\", "/").rpartition("/")
             parent = Path(head).expanduser() if head else Path("/")

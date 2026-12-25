@@ -342,3 +342,20 @@ class TestDocumentedCap:
             )
             assert quoted, f"{ex.name} does not document MENTIONS.MAX_FILE_CHARS"
             assert int(quoted.group(1)) == fm._DEFAULT_MAX_FILE_CHARS, ex.name
+
+
+def test_line_ranges_are_inclusive_distinct_and_preserve_literal_hash(tmp_path):
+    (tmp_path / "demo.py").write_text("one\ntwo\nthree\nfour\n")
+    (tmp_path / "literal#2").write_text("literal contents")
+    prompt, mentions = fm.expand(
+        "@demo.py#2-3 @demo.py#4 @demo.py#2-3 @literal#2", tmp_path
+    )
+    assert (
+        "1: one" not in prompt and "2: two\n3: three" in prompt and "4: four" in prompt
+    )
+    assert "literal contents" in prompt and len(mentions) == 3
+    for suffix in ("#0", "#3-1", "#9", "#2-no"):
+        text, items = fm.expand("@demo.py" + suffix, tmp_path)
+        assert items[0].kind == "skipped" and "two" not in text
+    assert fm.fragment_at_cursor("See @demo.py#2-3") == "demo.py#2-3"
+    assert ("demo.py#2-3", "file") in fm.completions("demo.py#2-3", tmp_path)

@@ -34,6 +34,7 @@ Pure: reads the config singleton and returns dicts. No model is built here — t
 client owns that (and the caching), because building one needs a live controller.
 """
 
+from copy import deepcopy
 from typing import Any, Dict, Tuple
 
 from mnemoai.models.provider_params import connection_keys
@@ -110,7 +111,27 @@ def overrides_for(area: str) -> Dict[str, Any]:
     # Empty identity/generation entries retain the historical tolerant behavior.
     # Transport keys can explicitly clear an inherited destination/credential.
     clearable = connection_keys("MODEL_ID") | {"EXTRA_PARAMS"}
-    return {k: v for k, v in raw.items() if (v is not None and v != "") or k in clearable}
+    return {
+        k: v for k, v in raw.items() if (v is not None and v != "") or k in clearable
+    }
+
+
+def merged_settings(base, overrides, base_type):
+    """Resolve an area's settings exactly as the chat adapter will use them."""
+    variant = deepcopy(base)
+    if not overrides:
+        return variant
+    connection = connection_keys("MODEL_ID") | {"EXTRA_PARAMS"}
+    if str(overrides.get("TYPE", base_type)).lower() != base_type.lower():
+        variant = {
+            key: value for key, value in variant.items() if key not in connection
+        }
+    for key, value in overrides.items():
+        if key in connection and (value is None or value == ""):
+            variant.pop(key, None)
+        else:
+            variant[key] = deepcopy(value)
+    return variant
 
 
 def configured() -> Dict[str, Dict[str, Any]]:

@@ -7,6 +7,45 @@ Everything here goes to stdout to stay in order with the rest of the chat UI
 (the welcome box, status lines, model responses).
 """
 
+import os
+import sys
+
+# Use the terminal's own palette. Keep labels and +/- markers readable in
+# redirected output, plain terminals, and for people who disable color.
+_TONES = {
+    "identifier": 36,
+    "ready": 32,
+    "warning": 33,
+    "error": 31,
+    "capability": 35,
+    "heading": 34,
+}
+
+
+def tone(text: str, role: str) -> str:
+    if (
+        "NO_COLOR" in os.environ
+        or os.environ.get("TERM") == "dumb"
+        or not sys.stdout.isatty()
+    ):
+        return text
+    return f"\033[{_TONES[role]}m{text}\033[0m"
+
+
+def colored_diff(diff: str) -> str:
+    rows = []
+    for line in diff.splitlines():
+        if line.startswith(("--- ", "+++ ", "@@")):
+            rows.append(tone(line, "identifier"))
+        elif line.startswith("+"):
+            rows.append(tone(line, "ready"))
+        elif line.startswith("-"):
+            rows.append(tone(line, "error"))
+        else:
+            rows.append(line)
+    return "\n".join(rows)
+
+
 _RED = "\033[91m"
 _GREEN = "\033[92m"
 _DIM = "\033[90m"

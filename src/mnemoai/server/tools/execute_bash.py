@@ -2,17 +2,15 @@
 
 import json
 import os
-import signal
 import subprocess
 import tempfile
-import time
 
 from mcp.server.fastmcp import FastMCP
 
-from mnemoai.server import tool_state
 from mnemoai.utils.logger import logger
 
 from ..error_handler import tool_error_handler
+from . import shell_output
 from .safety import classify_shell_command
 from .shell_state import (
     bash_path,
@@ -22,37 +20,8 @@ from .shell_state import (
     wrap_with_cwd_probe,
 )
 
-# Cap the output we RETURN so a chatty command can't blow up the token/context
-# budget or the tool-result JSON. We keep the head and the tail (the start plus
-# the final status/error lines, which are usually the interesting ones) and drop
-# the middle. The child's full output is still bounded only by its own behaviour
-# + the timeout; this guards what leaves the server, ahead of the client's downstream
-# MAX_TOOL_RESULT_CHARS compaction.
+# Bound the inline preview independently of the retained foreground log.
 MAX_OUTPUT_CHARS = 30_000
-
-
-def _communicate(proc, timeout):
-    event = tool_state.cancel_event()
-    if event is None:
-        return proc.communicate(timeout=timeout)
-    deadline = time.monotonic() + timeout
-    while True:
-        tool_state.check_cancelled()
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            raise subprocess.TimeoutExpired(proc.args, timeout)
-        try:
-            return proc.communicate(timeout=min(remaining, 0.1))
-        except subprocess.TimeoutExpired:
-            if time.monotonic() >= deadline:
-                raise
-
-
-def _kill_group(proc):
-    try:
-        os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
-    except (ProcessLookupError, PermissionError):
-        proc.kill()
 
 
 def _truncate_output(text: str) -> str:
@@ -141,58 +110,49 @@ def register_execute_bash_tools(mcp: FastMCP) -> None:
         # prompt) would otherwise consume the client's JSON-RPC stream — and a
         # command waiting on input that can never arrive burns the full timeout
         # instead of seeing EOF.
-        proc = subprocess.Popen(
-            wrap_with_cwd_probe(command, probe_path),
-            shell=True,
-            executable=bash_path(),
-            cwd=cwd,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            start_new_session=True,
-        )
         try:
-            stdout, stderr = _communicate(proc, timeout)
-            # A `cd` only carries over once the command actually finished there.
-            ended_in = read_cwd_probe(probe_path)
-            if ended_in and ended_in != cwd:
-                set_cwd(ended_in)
-                cwd = ended_in
-            return json.dumps(
-                {
-                    "stdout": _truncate_output(stdout),
-                    "stderr": _truncate_output(stderr),
-                    "exit_status": proc.returncode,
-                    "cwd": cwd,
-                }
+            proc = subprocess.Popen(
+                wrap_with_cwd_probe(command, probe_path),
+                shell=True,
+                executable=bash_path(),
+                cwd=cwd,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                start_new_session=True,
             )
-        except subprocess.TimeoutExpired:
-            # Kill the entire process group, then reap so we don't orphan
-            # grandchildren, and return whatever partial output we captured. The
-            # tracked directory is left alone: a killed command didn't finish
-            # anywhere.
-            _kill_group(proc)
-            stdout, stderr = proc.communicate()
-            return json.dumps(
-                {
-                    "error": True,
-                    "message": f"Command timed out after {timeout} seconds",
-                    "stdout": _truncate_output(stdout),
-                    "stderr": _truncate_output(stderr),
-                    "cwd": cwd,
-                }
-            )
-        except KeyboardInterrupt:
-            _kill_group(proc)
-            proc.communicate()
-            raise
-        except Exception as e:
-            logger.error(f"Error executing bash command: {e}")
-            proc.kill()
-            return json.dumps({"error": True, "message": str(e)})
+            try:
+                result, timed_out = shell_output.capture(proc, timeout, MAX_OUTPUT_CHARS, _truncate_output)
+            finally:
+                # Setup errors can happen before capture takes ownership of the pipes.
+                if proc.poll() is None:
+                    shell_output.stop(proc)
+                if proc.stdout:
+                    proc.stdout.close()
+                if proc.stderr:
+                    proc.stderr.close()
+                proc.wait()
+            if timed_out:
+                result.update(
+                    error=True, message=f"Command timed out after {timeout} seconds"
+                )
+            else:
+                ended_in = read_cwd_probe(probe_path)
+                if ended_in and ended_in != cwd:
+                    set_cwd(ended_in)
+                    cwd = ended_in
+                result["exit_status"] = proc.returncode
+            return json.dumps({**result, "cwd": cwd})
         finally:
             try:
                 os.unlink(probe_path)
-            except OSError:
+            except FileNotFoundError:
                 pass
+
+    @mcp.tool()
+    @tool_error_handler
+    def read_shell_output(
+        output_id: str, stream: str = "stdout", offset: int = 0, limit: int = 8192
+    ) -> str:
+        """Read retained foreground shell output by byte offset, up to 32768 bytes per call."""
+        return json.dumps(shell_output.read_output(output_id, stream, offset, limit))

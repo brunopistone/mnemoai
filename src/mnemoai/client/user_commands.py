@@ -59,6 +59,7 @@ BUILTIN_COMMANDS = (
     "learned",
     "load",
     "mcp",
+    "output",
     "memory",
     "model",
     "params",

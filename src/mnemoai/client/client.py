@@ -1821,6 +1821,8 @@ class LangGraphClient:
         # Clear these first: if opening a new log fails, later turns must never
         # fall back to appending to the conversation the user just cleared.
         self.agent.session_log = None
+        import uuid
+        self._set_shell_output_session(uuid.uuid4().hex)
         self.agent.provenance = None
         if previous is not None:
             try:
@@ -2074,6 +2076,7 @@ class LangGraphClient:
         if source:
             try:
                 previous = read_session(source)
+                self._continue_shell_output(previous)
                 if (
                     previous["messages"] == data["messages"]
                     and previous["summary"] == data["summary"]
@@ -2126,6 +2129,20 @@ class LangGraphClient:
         except (TypeError, ValueError):
             return LOG_MAX_AGE_DAYS
 
+    def _continue_shell_output(self, previous):
+        meta = previous.get("meta") or {}
+        ident = meta.get("output_session") or meta.get("session_id")
+        if isinstance(ident, str) and ident:
+            self._set_shell_output_session(ident)
+            log = getattr(self.agent, "session_log", None)
+            if isinstance(log, SessionLog):
+                log.set_output_session(ident)
+
+    def _set_shell_output_session(self, ident):
+        setter = getattr(getattr(self, "mcp_client", None), "set_output_session", None)
+        if setter is not None:
+            setter(ident)
+
     def _attach_session_log(self) -> None:
         """Start this session's transcript and attach it to the agent.
 
@@ -2147,6 +2164,7 @@ class LangGraphClient:
                 cwd=self._session_log_cwd, model=self.model_name_for_log()
             )
             self._session_lease = session_lease(self.agent.session_log.path)
+            self._set_shell_output_session(self.agent.session_log.session_id)
         except Exception as e:  # noqa: BLE001 — never block startup
             logger.debug(f"Session log unavailable: {e}")
         try:
@@ -2409,6 +2427,7 @@ class LangGraphClient:
             )
             self.agent.session_log = SessionLog.reopen(new_path)
             self._session_lease = session_lease(new_path)
+            self._set_shell_output_session(self.agent.session_log.session_id)
             # A branch is not the open /save file — a bare /save must not
             # overwrite the conversation this was forked from.
             self.current_conversation_path = None
@@ -2503,6 +2522,7 @@ class LangGraphClient:
                 # the whole conversation into the file a second time.
                 kept=messages if data["checkpoint"] else None,
             )
+            self._continue_shell_output(data)
             logger.info(f"Resumed {len(messages)} messages from {path}")
 
             # The conversation replays in full; what it came back as (the kept

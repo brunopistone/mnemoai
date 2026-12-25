@@ -240,3 +240,14 @@ Give the model something to act on when a tool fails:
 - [Safety & permissions](safety.md): the confirmation prompt, plan mode, and the floor a hook sits below
 - [Usage & commands](../reference/commands.md#commands): `/hooks`, and `/doctor` for checking an install
 - [Tools reference](../reference/tools.md): the tool names to match on
+
+## Format a staged edit before publishing
+
+For edits that should remain restorable with `/checkpoints`, configure a stdin/stdout formatter in the active `config.yaml`. For example:
+
+```yaml
+FORMATTERS:
+  ".py": ["ruff", "format", "--stdin-filename", "{filename}", "-"]
+```
+
+The executable receives the proposed text on stdin and returns the final text on stdout. Arguments are passed directly, with `{filename}` replaced by the basename. The command runs in the target file’s directory. Choose a formatter that operates on stdin and does not edit the live file. MnemoAI preserves the file’s encoding, BOM and line endings, then records the formatted bytes for undo. A formatter failure, timeout or concurrent edit stops publication. The result carries a bounded final diff. Existing post-tool shell hooks still run after publication.

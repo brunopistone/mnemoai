@@ -242,7 +242,7 @@ def register_edit_tools(mcp: FastMCP) -> None:
         # Write back to file, restoring the original encoding, BOM, and line
         # ending (new_content is LF; encode_from_lf re-applies the file's shape).
         try:
-            write_bytes(file_path, encode_from_lf(new_content, file_shape))
+            formatted = write_bytes(file_path, encode_from_lf(new_content, file_shape))
             record_read(file_path)  # our write is the new read baseline
         except Exception as e:
             logger.error(f"Error writing file {file_path}: {str(e)}", exc_info=True)
@@ -267,6 +267,7 @@ def register_edit_tools(mcp: FastMCP) -> None:
             {
                 "success": True,
                 "changed": True,
+                **(formatted or {}),
                 "file_path": file_path,
                 "replacements": count if replace_all else 1,
                 "old_lines": old_lines,

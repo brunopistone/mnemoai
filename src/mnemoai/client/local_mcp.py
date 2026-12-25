@@ -35,6 +35,7 @@ class LocalMCPClient(MCPClientWrapper):
     def __init__(self):
         super().__init__(None)
         self._builtin = True
+        self.output_session = uuid.uuid4().hex
 
     def call_tool_sync(self, name, arguments):
         with _cancellable_request():
@@ -56,6 +57,7 @@ class LocalMCPClient(MCPClientWrapper):
         # MCP request tasks and AnyIO worker threads inherit this context; the
         # foreground agent's own file reads cannot grant server write permission.
         state = tool_state.ToolServerState()
+        state.output_session = getattr(self, "output_session", None)
         state.checkpoints = getattr(self, "checkpoints", None)
         self._local_state = state
         with tool_state.use(state):

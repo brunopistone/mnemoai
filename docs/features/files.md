@@ -53,3 +53,7 @@ Worth knowing:
   about an image and the vision tool handles it instead.
 - **Attaching isn't reading.** Before editing a file, the assistant still opens it
   with its own read tool; a mention doesn't stand in for that.
+
+### Attach specific lines
+
+Use `@src/example.py#12` for one line or `@src/example.py#12-20` for an inclusive range. The prompt and saved turn contain the numbered excerpt. Separate ranges from the same file can be attached together. An existing filename containing a literal hash takes precedence. The usual mention size limits apply. The terminal reports a reversed range or a range past the end of the file.

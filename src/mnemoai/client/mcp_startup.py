@@ -96,7 +96,8 @@ class MCPStartup:
                 state = (
                     "ready" if getattr(wrapper, "_connected", True) else "disconnected"
                 )
-                count = len(future.result())
+                tools = getattr(wrapper, "_tools", None)
+                count = len(tools if isinstance(tools, list) else future.result())
             statuses.append(ServerStatus(name, state, count))
         return tuple(statuses)
 

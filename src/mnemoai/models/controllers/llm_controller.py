@@ -7,9 +7,10 @@ from langchain_core.callbacks import BaseCallbackHandler
 from langchain_core.language_models.chat_models import BaseChatModel
 
 from mnemoai.models import nebius
+from mnemoai.models.area_models import merged_settings
 from mnemoai.models.chat_models.bedrock_stream_compat import harden_converse_stream
 from mnemoai.models.controllers.base_model_controller import BaseModelController
-from mnemoai.models.provider_params import build_kwargs, connection_keys, extra_params
+from mnemoai.models.provider_params import build_kwargs, extra_params
 from mnemoai.utils.config import config
 from mnemoai.utils.logger import logger
 
@@ -519,23 +520,7 @@ class LangChainLLMController(BaseModelController):
             A new model instance. Never mutates this controller or its model.
         """
         peer = LangChainLLMController(verbose=self.verbose_mode and not non_reasoning)
-        variant = deepcopy(peer.model_id)
-        if overrides:
-            connection = connection_keys("MODEL_ID") | {"EXTRA_PARAMS"}
-            if (
-                str(overrides.get("TYPE", peer.model_type)).lower()
-                != peer.model_type.lower()
-            ):
-                variant = {
-                    key: value
-                    for key, value in variant.items()
-                    if key not in connection
-                }
-            for key, value in overrides.items():
-                if key in connection and (value is None or value == ""):
-                    variant.pop(key, None)
-                else:
-                    variant[key] = deepcopy(value)
+        variant = merged_settings(peer.model_id, overrides, peer.model_type)
         if non_reasoning:
             variant["REASONING_EFFORT"] = None
             variant["REASONING"] = False
