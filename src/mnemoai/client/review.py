@@ -293,7 +293,9 @@ class Reviewer:
         self._in_flight = threading.Lock()
         self._generation = 0
         self._last_evidence = []
-        self.view: ReviewDisplay | None = None  # optional immutable UI snapshot; never part of model context
+        self.view: ReviewDisplay | None = (
+            None  # optional immutable UI snapshot; never part of model context
+        )
         self._outage_notified = False
         self.artifact_task = ""
 
@@ -825,7 +827,7 @@ def command(client, arguments):
                 if reviewer.enabled
                 else ""
             )
-            + "Permissions unchanged. /model → Reviewer; /config review; /features for the startup default."
+            + "Permissions unchanged. /models → Reviewer; /config review; /features for the startup default."
         )
     if action not in {"", "last"}:
         return "Usage: /review [on|off|last]"

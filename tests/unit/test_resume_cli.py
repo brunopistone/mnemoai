@@ -1,10 +1,6 @@
 """Unit tests for the `--resume` CLI flow (`main._resume_session`).
 
-The contract that matters: `--resume` is a request to RESUME. If the user
-cancels the picker (Esc) or names a session that doesn't exist, the app must
-**exit** rather than fall through into a fresh chat — silently starting a new
-conversation is a surprise, and it leaves an unwanted empty session behind.
-`_resume_session` signals that by returning "exit" (vs "resumed" / "fresh").
+Dismissing the startup picker opens a fresh chat. A failed explicit lookup exits.
 
 Pure logic — no client, no LLM; the client is a stub and the picker is patched.
 """
@@ -50,12 +46,13 @@ def test_main_closes_pending_servers_on_every_exit(monkeypatch, stage):
             pass
 
         def run_chat_loop(self, **kwargs):
-            assert stage == "exit"
+            assert stage in ("exit", "resume-cancel")
+            assert kwargs["welcome"] is True
 
     def resume(*args):
         if stage == "resume-error":
             raise ValueError("restore failed")
-        return "exit"
+        return "fresh"
 
     monkeypatch.setattr("mnemoai.client.client.LangGraphClient", Client)
     monkeypatch.setattr("mnemoai.client.ui.chat_interface.ChatInterface", UI)
@@ -194,7 +191,7 @@ class TestDeleteFromResume:
         )
         assert list(inputs) == []
 
-    def test_delete_last_row_confirms_full_chain_and_exits(self, home, monkeypatch):
+    def test_delete_last_row_confirms_full_chain_and_starts_fresh(self, home, monkeypatch):
         ancestor = _make_session()
         parent = _continue_session(ancestor)
         tip = _continue_session(parent)
@@ -207,7 +204,7 @@ class TestDeleteFromResume:
             tui, "confirm_dialog", lambda text: confirmations.append(text) or True
         )
         client = _Client()
-        assert main_mod._resume_session(client, "pick") == "exit"
+        assert main_mod._resume_session(client, "pick") == "fresh"
         assert client.resumed is None and slog.list_sessions() == []
         assert len(confirmations) == 1
         assert all(
@@ -346,9 +343,8 @@ class TestDeleteFromResume:
         assert slog.list_sessions() == []
 
 
-class TestCancelAborts:
-    def test_cancelling_the_picker_exits(self, home, monkeypatch):
-        # THE reported bug: Esc used to fall through and start a fresh session.
+class TestPickerDismissal:
+    def test_cancelling_the_picker_starts_fresh(self, home, monkeypatch):
         _make_session()
         _make_session("second")
         monkeypatch.setattr(main_mod, "print_error", lambda *_: None)
@@ -356,7 +352,7 @@ class TestCancelAborts:
             "mnemoai.client.ui.tui.select_from_list", lambda *a, **k: None
         )
         client = _Client()
-        assert main_mod._resume_session(client, "pick") == "exit"
+        assert main_mod._resume_session(client, "pick") == "fresh"
         assert client.resumed is None
 
     def test_unknown_session_id_exits(self, home, monkeypatch):
@@ -379,7 +375,7 @@ class TestCancelAborts:
 
         monkeypatch.setattr("mnemoai.client.ui.tui.select_from_list", _picker)
         client = _Client()
-        assert main_mod._resume_session(client, "pick") == "exit"
+        assert main_mod._resume_session(client, "pick") == "fresh"
         assert seen["count"] == 1
 
 

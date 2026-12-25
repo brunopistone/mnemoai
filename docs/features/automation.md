@@ -106,7 +106,7 @@ in wide interactive terminals.
 
 ## Provider and evaluation controls
 
-`/model list` queries the configured Ollama, MLX, OpenAI-compatible, or Nebius
+`/models list` queries the configured Ollama, MLX, OpenAI-compatible, or Nebius
 endpoint, or lists text foundation models in the configured Bedrock region.
 `/params show` lists the selected adapter's controls and `/params` edits them.
 `/doctor` includes rate limits observed during this session.

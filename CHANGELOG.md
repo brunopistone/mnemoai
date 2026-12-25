@@ -9,6 +9,17 @@ from 1.0.0 on, breaking changes to the public surface (config keys, the
 
 ## [Unreleased]
 
+## [2.0.0] — 2026-12-25
+
+### Changed
+
+- Renamed `/model` to `/models`. Use `/models browse`, `/models list`, and `/models inspect` for the existing model actions.
+- Press Esc in the startup `mnemoai --resume` picker to start a fresh chat.
+
+### Added
+
+- Open the session picker during a chat with `/resume`. Select a conversation to continue it, or press Esc to return to the current chat.
+
 ## [1.37.0] — 2026-12-25
 
 ### Added
@@ -5740,7 +5751,8 @@ all]`), the full command/plan echoes to scrollback above it just once, and the
   memory, ACE playbook, user-profile learning, RAG, web search/crawl, vision,
   and a `prompt_toolkit` chat UI with `/config` / `/model` configurators.
 
-[Unreleased]: https://github.com/brunopistone/mnemoai/compare/v1.37.0...HEAD
+[Unreleased]: https://github.com/brunopistone/mnemoai/compare/v2.0.0...HEAD
+[2.0.0]: https://github.com/brunopistone/mnemoai/compare/v1.37.0...v2.0.0
 [1.37.0]: https://github.com/brunopistone/mnemoai/compare/v1.36.3...v1.37.0
 [1.36.3]: https://github.com/brunopistone/mnemoai/compare/v1.36.2...v1.36.3
 [1.36.2]: https://github.com/brunopistone/mnemoai/compare/v1.36.1...v1.36.2

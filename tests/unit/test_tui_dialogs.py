@@ -230,7 +230,7 @@ class TestArrowKeysCommitTheHighlightedRow:
 
     def test_every_single_pick_list_in_the_app_asks_for_it(self):
         # One key must not behave differently depending on which dialog is open.
-        # The /model + /config pickers live in utils.configurator, not here, and
+        # The /models + /config pickers live in utils.configurator, not here, and
         # shipped without the flag: arrows moved the marker in --resume but not
         # there, where the pick had to be committed with Space first. Scanning the
         # SOURCE covers a picker added in a third module later on.

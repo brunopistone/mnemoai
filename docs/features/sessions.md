@@ -35,10 +35,11 @@ an earlier point specifically, `mnemoai --resume <session-id>` still restores th
 exact one. (A [`/branch`](#branching-a-session) fork is _not_ collapsed, since it
 diverges rather than continues.)
 
-Pick one and the conversation replays into the terminal and continues where you
-left off, with the restored conversation shown just above the prompt. `Esc`
-cancels and **exits** — since you asked to resume, it won't quietly start a new
-conversation instead; run `mnemoai` without a flag for that.
+Press Enter to resume the selected conversation. At startup, pressing **Esc** in
+`mnemoai --resume` opens a fresh chat. During a chat, type **`/resume`** to open
+the same picker. Esc takes you back to the current conversation. Selecting
+another conversation replays its transcript and starts a separate continuation.
+You can return to your previous conversation through the picker.
 
 To delete a conversation, highlight its row, press **Delete** (**Fn+Delete** on
 a Mac laptop), or Tab to the **Delete** button and press **Enter**. Confirm
@@ -48,7 +49,7 @@ includes earlier continuations exclusive to that row. Other branches, history
 shared with another continuation, and separate `/save` copies are preserved.
 The picker refreshes after deletion and closes when you delete its last row.
 Choose **Search** to find a title, opening prompt or session ID across the
-current project's history, including rows beyond the initial twenty.
+current project's full history.
 **Archive** hides a row from the active picker. Open **Archived** and select
 **Restore** to bring it back. If a selected transcript has a live writer,
 MnemoAI warns before continuing it in another terminal.
@@ -73,7 +74,7 @@ files, one per session. A turn that was **cancelled or that failed** is recorded
 too — so a resumed session shows exactly what the live one did, including a
 question you interrupted and one a dropped connection cut short.
 
-**Changing models also preserves the conversation.** If `/model` restarts the app,
+**Changing models also preserves the conversation.** If `/models` restarts the app,
 the current messages, summary, label and draft input are restored automatically.
 For a conversation opened with `/load`, the save-file association survives too,
 including any replies you have not saved yet. See

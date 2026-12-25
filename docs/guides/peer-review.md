@@ -90,13 +90,13 @@ Reviewer suggestions have **not** been executed until actual tool evidence says 
 | ----------------------------------------- | ---------------------------------------------------------------- |
 | Enable/disable for this session           | `/review on` / `/review off`                                     |
 | Startup default                           | `/features` → Peer review                                        |
-| Reviewer model/provider                   | `/model` → Reviewer                                              |
+| Reviewer model/provider                   | `/models` → Reviewer                                              |
 | Reviewer generation parameters            | `/params` → Reviewer, after selecting an explicit model override |
 | Time and input limits, without restarting | `/config review`                                                 |
 | Configuration diagnostics                 | `/doctor`                                                        |
 
 Full `/config` setup also offers reviewer selection and limits.
-Selecting or enabling the reviewer through `/model` preserves the conversation.
+Selecting or enabling the reviewer through `/models` preserves the conversation.
 
 ```yaml
 ENABLE_REVIEW: false

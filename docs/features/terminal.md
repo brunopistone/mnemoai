@@ -105,7 +105,7 @@ screen (the assistant still gets all of it). The collapsed view is only while
 you're composing. Backspace over the placeholder deletes the **whole block at
 once** (not character by character). Short pastes insert normally.
 
-In dialogs (the `/load` picker and the `/config`, `/model`, `/params`,
+In dialogs (the `/load` picker and the `/config`, `/models`, `/params`,
 `/features` prompts): arrow keys move, `Enter` confirms, `Esc` cancels, and
 `Ctrl+B` steps back to the previous prompt within a model-section flow. These
 briefly take over the full screen, then return you to the pinned prompt.

@@ -53,7 +53,7 @@ Python standard library.
 
 ## The model fails to load
 
-Check `MODEL_ID.TYPE` and `MODEL_ID.NAME` in `config.yaml` first (`/model` edits
+Check `MODEL_ID.TYPE` and `MODEL_ID.NAME` in `config.yaml` first (`/models` edits
 both), then the provider's own prerequisite:
 
 | Provider             | Verify with                                                                                                                                      |

@@ -315,7 +315,7 @@ def test_enabling_reviewer_in_model_picker_applies_without_restart(monkeypatch):
         "mnemoai.client.ui.chat_interface.render_model_update",
         lambda *a, **kw: "applied in place",
     )
-    ui._dispatch("/model")
+    ui._dispatch("/models")
     assert ui.client.reviewer.enabled
     ui.client.reload_area_models.assert_called_once()
 

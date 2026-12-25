@@ -1,6 +1,6 @@
 # Model parameters { #model-parameters }
 
-After `/model`, the confirmation names the selected model without repeating
+After `/models`, the confirmation names the selected model without repeating
 credential instructions or the config-file path. An in-place update reports
 “changed to”; a change requiring the existing restart reports “saved” and
 “Restarting to apply…”. A short `/params` hint appears only when configured
@@ -34,7 +34,7 @@ discard your current conversation, or claim those saved values are already live.
 This is the full reference for what you can put under `MODEL_ID`,
 `VISION_MODEL_ID`, and `RAG.EMBED_MODEL_ID`. Only `NAME` and `TYPE` are
 required; everything else is optional and omitted keys fall back to the
-documented MnemoAI default or the provider/model default. The interactive configurator (`/config`, `/model`)
+documented MnemoAI default or the provider/model default. The interactive configurator (`/config`, `/models`)
 sets the common ones — use this reference to hand-tune `config.yaml` for
 anything else a provider or model supports.
 
@@ -134,7 +134,7 @@ setting it would look effective and do nothing.
 ### Ollama prompt-processing batch size
 
 Use `/params` → select an Ollama model → `NUM_BATCH`, or set it during
-`/config` model setup. `/model` also offers it when configuring an Ollama model.
+`/config` model setup. `/models` also offers it when configuring an Ollama model.
 Enter a positive integer such as `512`; enter `none` in `/params` to remove the
 override and restore MnemoAI's default of **2048**. Omitted or YAML `null`
 values also use 2048. MnemoAI sends this value in the request, overriding a
@@ -205,7 +205,7 @@ Caching pays off when the prefix is **stable**, which is why mnemoai keeps it th
 way: the system prompt is assembled once per session, and the per-turn injections
 (steering, episodic memory, plan reminders) ride the newest message rather than
 being spliced into the middle of the history. A `/compact`, a `/params` reload, or
-a `/model` switch rewrites the prefix and the next call re-writes the cache entry
+a `/models` switch rewrites the prefix and the next call re-writes the cache entry
 once.
 
 ### `EXTRA_PARAMS` — generic passthrough for anything else { #extra_params-generic-passthrough-for-anything-else }
@@ -246,7 +246,7 @@ scalar) — set it in `config.yaml` directly.
 
 > **Provider-appropriate tuning matters.** Newer Claude and GPT models reject
 > `TEMPERATURE` outright; `STOP`, penalties, and `TOP_K` are largely
-> Ollama/SageMaker concepts. When `/model` switches a section's provider it
+> Ollama/SageMaker concepts. When `/models` switches a section's provider it
 > drops the keys the new provider doesn't consume for you, but for everything
 > else edit `config.yaml` to match what your specific provider/model accepts.
 

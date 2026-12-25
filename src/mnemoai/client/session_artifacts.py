@@ -1,7 +1,7 @@
 """Per-instance session id + RAG/chunk-cache artifact lifecycle (client helpers).
 
 Mints this instance's session id, sweeps its own prior-run artifacts on startup
-(a ``/model`` restart re-execs and mints a new id, orphaning the old store/cache),
+(a ``/models`` restart re-execs and mints a new id, orphaning the old store/cache),
 and flushes them on ``/clear`` — all scoped to a single ``session_id`` so a
 concurrent instance's files are never touched.
 
@@ -48,7 +48,7 @@ def new_session_id(client) -> str:
 
 def prev_session_from_pointer(client, pointer_path) -> Optional[str]:
     """This instance's PREVIOUS session_id, read from its own per-instance
-    pointer file, or None. A ``/model``/``/params`` restart re-execs in place
+    pointer file, or None. A ``/models``/``/params`` restart re-execs in place
     (``os.execv`` preserves ``MNEMOAI_INSTANCE_ID``), so the pointer still
     names THIS instance's id — but the fresh startup mints a NEW ``session_id``.
     The old one identifies this instance's now-orphaned store/cache.
@@ -85,7 +85,7 @@ def initialize_rag_session(client) -> None:
     """Initialize RAG session at application startup.
 
     Also cleans up THIS instance's own store left by a prior run (e.g. after a
-    ``/model`` restart), so stale ``rag_store_*`` don't accumulate.
+    ``/models`` restart), so stale ``rag_store_*`` don't accumulate.
     """
     try:
         profile_dir()  # ensure the dir exists
@@ -102,7 +102,7 @@ def initialize_chunk_cache(client) -> None:
     """Initialize chunk cache DB at application startup.
 
     Also deletes THIS instance's own chunk cache left by a prior run (e.g.
-    after a ``/model`` restart re-execs and mints a new session_id), so stale
+    after a ``/models`` restart re-execs and mints a new session_id), so stale
     ``chunk_cache_*.db`` don't accumulate.
     """
     try:

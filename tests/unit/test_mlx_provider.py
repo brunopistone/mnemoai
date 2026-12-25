@@ -424,7 +424,7 @@ class TestEndpointUrlAlias:
     """ENDPOINT_URL is the accepted alias for API_BASE, as on `openai`.
 
     All three controllers fall back to it, so it has to be DECLARED in all three
-    registry entries too: `supported_keys` drives the `/model` provider-switch
+    registry entries too: `supported_keys` drives the `/models` provider-switch
     pruning, which strips any key the chosen provider doesn't claim — so an
     undeclared-but-read key is silently deleted from a working config.
     """

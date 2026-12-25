@@ -178,7 +178,7 @@ def _config_checks() -> List[Check]:
                     "MODEL_ID",
                     FAIL,
                     "missing from the loaded config — no chat model is configured",
-                    "Run /config (or /model) to write a model section.",
+                    "Run /config (or /models) to write a model section.",
                 )
             )
 
@@ -886,7 +886,7 @@ def collect(client: Any = None) -> List[Check]:
                 f"{options['MAX_ROUNDS']} final correction rounds; overhead {options['TOTAL_TIMEOUT']}s; "
                 f"review wait {options['TIMEOUT']}s; input estimate ≤{options['MAX_INPUT_TOKENS']} tokens",
                 (
-                    "Reviewer unavailable; /model → Reviewer to reconfigure."
+                    "Reviewer unavailable; /models → Reviewer to reconfigure."
                     if unavailable
                     else "/review on|off; /config review; /features controls the startup default."
                 ),
@@ -899,7 +899,7 @@ def collect(client: Any = None) -> List[Check]:
                 "peer review",
                 WARN,
                 "invalid review configuration",
-                "Use /config review and /model → Reviewer; no fallback approval.",
+                "Use /config review and /models → Reviewer; no fallback approval.",
             )
         )
     return checks

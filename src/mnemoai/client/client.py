@@ -863,7 +863,7 @@ class LangGraphClient:
             # NAME the recovery rather than implying it. Which command actually
             # unsticks this depends on the failure (see turn_failure), and a turn
             # that dies without saying leaves the user to guess between /rewind,
-            # /compact, /model and starting over.
+            # /compact, /models and starting over.
             recovery = turn_failure.recovery_advice(e) or (
                 "Your conversation is intact — please try again or rephrase."
             )
@@ -1137,7 +1137,7 @@ class LangGraphClient:
     def reload_area_models(self) -> bool:
         """Re-read config and re-point the per-area models; True if it took effect.
 
-        Backs ``/model`` on an ``AREA_MODELS`` row. Such an edit says only which
+        Backs ``/models`` on an ``AREA_MODELS`` row. Such an edit says only which
         model an internal call runs on (classification, decomposition, the
         compaction summary) — the provider, name and connection of the model that
         writes the answer are untouched, as is everything the MCP subprocess fixed
@@ -1162,7 +1162,7 @@ class LangGraphClient:
     def _rederive_area_models(self) -> None:
         """Drop the cached area models and re-point every holder from config.
 
-        Shared by ``/params`` and ``/model``-on-an-area so the two can't drift.
+        Shared by ``/params`` and ``/models``-on-an-area so the two can't drift.
         Clearing comes FIRST: reading an area before dropping its cache would
         re-install the pre-reload model. ``SUMMARY`` has no holder to re-point —
         ``_summary_model()`` rebuilds it lazily off the dropped cache.
@@ -1818,6 +1818,10 @@ class LangGraphClient:
         if self.agent is None:
             return
         previous = getattr(self.agent, "session_log", None)
+        lease = getattr(self, "_session_lease", None)
+        if lease is not None:
+            lease.close()
+            self._session_lease = None
         # Clear these first: if opening a new log fails, later turns must never
         # fall back to appending to the conversation the user just cleared.
         self.agent.session_log = None
@@ -2475,7 +2479,7 @@ class LangGraphClient:
             logger.debug(f"Could not rename session: {e}")
             return False
 
-    def resume_session(self, path: str) -> bool:
+    def resume_session(self, path: str, *, new_conversation: bool = False) -> bool:
         """Rehydrate a session transcript into the live agent; True on success.
 
         Reuses the same decode + replay path as ``/load`` so a resumed chat looks
@@ -2505,8 +2509,16 @@ class LangGraphClient:
             messages = self._decode_restored(raw)
             replayed = self._decode_restored(full) if data["checkpoint"] else messages
 
-            getattr(self.agent, "retire_background_work", lambda: None)()
-            self.agent.messages.clear()
+            if new_conversation:
+                # Rotate the source transcript and reset conversation-scoped state
+                # only after the selected file has been successfully decoded.
+                self.clear_context()
+                if config.get("ENABLE_RAG", False):
+                    self._initialize_rag_session()
+                self._initialize_chunk_cache()
+            else:
+                getattr(self.agent, "retire_background_work", lambda: None)()
+                self.agent.messages.clear()
             self.agent.messages.extend(messages)
             self._forget_context_size()
             self.conversation_manager.apply_restored_summary(

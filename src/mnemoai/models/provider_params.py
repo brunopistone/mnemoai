@@ -5,7 +5,7 @@ provider ``TYPE``, records the passthrough inference params (config key → clie
 kwarg + destination, consumed via :func:`build_kwargs`) plus the connection/auth
 and controller-handled "special" keys. Feeds both the controllers (which build
 their kwargs from this table) and the configurator (which prunes unsupported
-keys on a ``/model`` provider switch). Mirrors the controllers'
+keys on a ``/models`` provider switch). Mirrors the controllers'
 ``_initialize_*_model`` methods — keep in sync.
 """
 
@@ -27,7 +27,7 @@ ParamSpec = namedtuple("ParamSpec", ["config_key", "attr", "kwarg", "dest"])
 _TRUTHY_KEYS = {"STOP"}
 
 # A generic passthrough every provider accepts: an arbitrary dict merged into
-# the model's request body (model_kwargs). Universally supported so `/model`
+# the model's request body (model_kwargs). Universally supported so `/models`
 # pruning never strips it on a provider switch. See :func:`extra_params`.
 EXTRA_PARAMS_KEY = "EXTRA_PARAMS"
 DEFAULT_OLLAMA_NUM_BATCH = 2048
@@ -69,7 +69,7 @@ _LLM = {
             "STREAM",
             # Prompt-cache breakpoints (models/prompt_cache.py): on by default
             # where supported, so these only ever opt out or lengthen the TTL.
-            # Registered so a /model provider switch doesn't prune them.
+            # Registered so a /models provider switch doesn't prune them.
             "PROMPT_CACHE",
             "PROMPT_CACHE_TTL",
         },
@@ -198,7 +198,7 @@ _LLM = {
         # API_BASE/API_KEY stay available for a non-default mount point or a
         # server behind auth; HOST/PORT is the ordinary path. ENDPOINT_URL is an
         # accepted alias for API_BASE (as on openai) — all three controllers read
-        # it, so it must be declared or a /model switch would prune it away.
+        # it, so it must be declared or a /models switch would prune it away.
         "connection": {"HOST", "PORT", "API_BASE", "ENDPOINT_URL", "API_KEY"},
         # KEEP_ALIVE is MLX-specific: how long the server keeps the model
         # resident after the request (e.g. `30m`, `0` to unload immediately,
