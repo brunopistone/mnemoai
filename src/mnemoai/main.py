@@ -248,7 +248,7 @@ def _pick_session(sessions: list[dict]) -> Optional[dict]:
             continue
         if action in ("Active", "Archived"):
             found = list_sessions(
-                include_delete_plan=True, archived=action == "Archived"
+                limit=None, include_delete_plan=True, archived=action == "Archived"
             )
             if found:
                 archived, search, sessions = action == "Archived", "", found
@@ -273,14 +273,14 @@ def _pick_session(sessions: list[dict]) -> Optional[dict]:
             include_delete_plan=True,
             archived=archived,
             search=search,
-            limit=None if search else 20,
+            limit=None,
         )
         if not sessions:
             search = ""
-            sessions = list_sessions(include_delete_plan=True, archived=archived)
+            sessions = list_sessions(limit=None, include_delete_plan=True, archived=archived)
         if not sessions:
             archived = not archived
-            sessions = list_sessions(include_delete_plan=True, archived=archived)
+            sessions = list_sessions(limit=None, include_delete_plan=True, archived=archived)
 
     print("No sessions left to resume in this directory.")
     return None
@@ -306,9 +306,13 @@ def _resume_session(client: Any, resume: str, chat_interface: Any = None) -> str
     from mnemoai.client.session_log import list_sessions, session_lease
     from mnemoai.client.ui import turn_view
 
-    sessions = list_sessions(include_delete_plan=resume == "pick")
+    sessions = (
+        list_sessions(limit=None, include_delete_plan=True)
+        if resume == "pick"
+        else list_sessions()
+    )
     if not sessions and resume == "pick":
-        sessions = list_sessions(include_delete_plan=True, archived=True)
+        sessions = list_sessions(limit=None, include_delete_plan=True, archived=True)
     if not sessions and resume not in ("pick", "latest"):
         sessions = list_sessions(limit=1, archived=None)
     if not sessions:

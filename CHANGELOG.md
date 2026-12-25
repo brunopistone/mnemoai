@@ -9,6 +9,12 @@ from 1.0.0 on, breaking changes to the public surface (config keys, the
 
 ## [Unreleased]
 
+## [1.36.3] — 2026-12-25
+
+### Fixed
+
+- In `--resume`, the Down arrow now reaches conversations older than the first 20. The full list is also available in the archived view and after deleting a conversation.
+
 ## [1.36.2] — 2026-12-24
 
 ### Fixed
@@ -5724,7 +5730,8 @@ all]`), the full command/plan echoes to scrollback above it just once, and the
   memory, ACE playbook, user-profile learning, RAG, web search/crawl, vision,
   and a `prompt_toolkit` chat UI with `/config` / `/model` configurators.
 
-[Unreleased]: https://github.com/brunopistone/mnemoai/compare/v1.36.2...HEAD
+[Unreleased]: https://github.com/brunopistone/mnemoai/compare/v1.36.3...HEAD
+[1.36.3]: https://github.com/brunopistone/mnemoai/compare/v1.36.2...v1.36.3
 [1.36.2]: https://github.com/brunopistone/mnemoai/compare/v1.36.1...v1.36.2
 [1.36.1]: https://github.com/brunopistone/mnemoai/compare/v1.36.0...v1.36.1
 [1.36.0]: https://github.com/brunopistone/mnemoai/compare/v1.35.0...v1.36.0
