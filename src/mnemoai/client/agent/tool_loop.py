@@ -47,6 +47,7 @@ from mnemoai.client import hooks
 from mnemoai.client.agent import ask_user, confirmation_gate, supervised_turn
 from mnemoai.client.agent.agent_activity import ActivitySink
 from mnemoai.utils import execution_context
+from mnemoai.utils.console import colored_diff, tone
 from mnemoai.utils.logger import logger
 from mnemoai.utils.review_protocol import ReviewStopped
 from mnemoai.utils.tool_results import is_error_result, is_unchanged_result
@@ -301,6 +302,27 @@ def run_tool_calls(
             failed_result = is_error_result(result)
             if not failed_result and not is_unchanged_result(result):
                 agent._record_file_activity(name, args)
+            if not quiet and getattr(agent, "verbose", False) and name in {"fs_write", "file_edit", "execute_bash"}:
+                try:
+                    details = json.loads(result) if isinstance(result, str) else result
+                except ValueError:
+                    details = None
+                if isinstance(details, dict):
+                    if details.get("formatter") and details.get("final_diff"):
+                        printable = "".join(
+                            c
+                            for c in details["final_diff"]
+                            if c in "\n\t" or c.isprintable()
+                        )
+                        print(tone("Formatted changes:", "heading") + "\n" + colored_diff(printable), flush=True)
+                    if details.get("output_id"):
+                        label = "Full command output: "
+                        if details.get("retention_truncated"):
+                            label = tone("Saved output (retention limit reached): ", "warning")
+                        print(
+                            label + tone("/output " + details["output_id"], "identifier"),
+                            flush=True,
+                        )
             content = agent._truncate_tool_result(str(result))
             event = (
                 hooks.POST_TOOL_USE_FAILURE if failed_result else hooks.POST_TOOL_USE

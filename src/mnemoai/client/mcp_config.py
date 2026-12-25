@@ -128,6 +128,39 @@ def _parse_entry(name: str, entry: dict) -> Optional[ExternalServer]:
     )
 
 
+def effective_path() -> Path:
+    primary = mcp_config_path()
+    legacy = legacy_mcp_config_path()
+    return legacy if not primary.is_file() and legacy.is_file() else primary
+
+
+def add_server(name: str, entry: dict) -> ExternalServer:
+    import re
+
+    from mnemoai.utils.atomic_write import atomic_write_json
+    from mnemoai.utils.file_lock import file_lock
+
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", name):
+        raise ValueError(
+            "Use 1–64 letters, digits, dots, underscores or hyphens for the server name"
+        )
+    server = _parse_entry(name, entry)
+    if server is None:
+        raise ValueError("Invalid MCP configuration")
+    path = effective_path()
+    with file_lock(path.with_suffix(".lock")):
+        doc = json.loads(path.read_text()) if path.exists() else {}
+        if not isinstance(doc, dict) or not isinstance(
+            doc.setdefault("mcpServers", {}), dict
+        ):
+            raise ValueError("Invalid mcpServers object")
+        if name in doc["mcpServers"]:
+            raise ValueError("An entry with this name already exists")
+        doc["mcpServers"][name] = entry
+        atomic_write_json(str(path), doc)
+    return server
+
+
 def load_external_servers(path: Optional[Path] = None) -> List[ExternalServer]:
     """Load enabled external MCP servers from ``mcp.json``.
 

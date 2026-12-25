@@ -119,3 +119,5 @@ mnemoai              # Verbose mode (shows thinking)
 mnemoai --no-verbose # Hide thinking process
 # from a checkout: PYTHONPATH=src python -m mnemoai [--no-verbose]
 ```
+
+The model browser and MCP views use cyan for identifiers, green for available or connected states, amber for warnings, and purple for capabilities such as vision and thinking. Formatted diffs keep their `+` and `-` markers and use green and red. These highlights are omitted when output is redirected or `NO_COLOR` is set.

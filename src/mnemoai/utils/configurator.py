@@ -16,6 +16,7 @@ from typing import NamedTuple, Optional
 import yaml
 from prompt_toolkit.application import Application
 from prompt_toolkit.application.current import get_app
+from prompt_toolkit.formatted_text import ANSI
 from prompt_toolkit.key_binding import KeyBindings
 from prompt_toolkit.layout import Layout
 from prompt_toolkit.layout.containers import HSplit
@@ -41,7 +42,7 @@ from mnemoai.models.provider_params import (
 )
 from mnemoai.utils.atomic_write import atomic_write_text
 from mnemoai.utils.config import Config
-from mnemoai.utils.console import print_error, print_notice
+from mnemoai.utils.console import print_error, print_notice, tone
 from mnemoai.utils.file_lock import file_lock
 from mnemoai.utils.logger import logger
 from mnemoai.utils.paths import config_path
@@ -716,6 +717,7 @@ def _dialog_radio(
     number keys, though, so the confirm reads :func:`highlighted_value` and
     :func:`commit_paging` extends the same reconciliation to PgUp/PgDn.
     """
+    options = [(value, ANSI(label) if isinstance(label, str) and "\x1b[" in label else label) for value, label in options]
     radio = RadioList(values=options, default=default, select_on_focus=True)
 
     def _ok() -> None:
@@ -733,7 +735,7 @@ def _dialog_radio(
 
     body_items = []
     if info:
-        body_items.append(Label(text=info))
+        body_items.append(Label(text=ANSI(info) if "\x1b[" in info else info))
     body_items.append(Label(text=_dialog_hint("↑/↓ move · Enter confirm", allow_back)))
     body_items.append(radio)
 
@@ -2138,6 +2140,8 @@ def _prompt_model_section(
 
     def _name_step(t, b):
         name = _ask("Model name", _get_field(t, section, "NAME"), allow_back=b)
+        if name == "/browse":
+            return _browse_model(t, section)
         return _set_field(t, section, "NAME", name) if name else t
 
     steps = [_name_step, *_connection_steps(section, new_type)]
@@ -2474,7 +2478,100 @@ def _prompt_enable_embedding_features(text: str) -> str:
     return text
 
 
-def run_model_override() -> Optional[ModelOverride]:
+def _browse_model(text, section):
+    from mnemoai.client import provider_status as status
+
+    document = yaml.safe_load(text)
+    settings = status.effective_settings(document, section)
+    notice = ""
+    try:
+        records = status.catalog(settings)
+    except Exception as exc:
+        notice = (
+            f"Catalog unavailable ({type(exc).__name__}). You can enter the model ID."
+        )
+        records = []
+    try:
+        favorites = status.model_preferences(settings)
+    except (ValueError, OSError):
+        favorites = []
+    records.sort(key=lambda model: model.name not in favorites)
+    while True:
+        choices = {"0": "Enter a model ID manually"}
+        options = [model for model in records if model.supports(section)]
+        choices.update(
+            {
+                str(i): (tone("★ ", "warning") if model.name in favorites else "") + model.label()
+                for i, model in enumerate(options, 1)
+            }
+        )
+        if not _is_tty():
+            for key, value in choices.items():
+                print(f"  {key}) {value}")
+        picked = _ask_choice(
+            "Choose a model",
+            set(choices),
+            labels=choices,
+            info=f"{tone(section, 'heading')} · {status.endpoint_label(settings)}\n{tone(notice, 'warning') if notice else ''}".rstrip(),
+        )
+        if picked == "0":
+            name = _ask_required("Model ID", settings.get("NAME"))
+            model = status.CatalogModel(name)
+        else:
+            model = options[int(picked) - 1]
+            try:
+                detailed = status.describe_model(settings, model)
+                records[records.index(model)] = detailed
+                model = detailed
+            except Exception as exc:
+                print_notice(f"Model details unavailable ({type(exc).__name__}).")
+            if not model.supports(section):
+                notice = f"{model.name} does not advertise support for {section}."
+                print_notice(notice)
+                continue
+        if not model.name.isprintable():
+            raise ValueError("Invalid model ID")
+        info = (
+            f"{status.endpoint_label(settings)} · {model.label()} · configured context "
+            f"{document.get('MAX_CONVERSATION_TOKENS', '(default)')} · output "
+            f"{settings.get('MAX_TOKENS', '(default)')}. Changing models clears model-specific tuning."
+        )
+        print(info)
+        action = _ask_choice(
+            "Apply (1), toggle favorite (2), or return to list (3)?",
+            {"1", "2", "3"},
+            "1",
+            labels={
+                "1": "Apply selection",
+                "2": "Toggle favorite",
+                "3": "Back to models",
+            },
+            info=info,
+        )
+        if action == "2":
+            favorites = status.model_preferences(settings, favorite=model.name)
+            records.sort(
+                key=lambda item: (item.name not in favorites, item.name.casefold())
+            )
+            continue
+        if action == "1":
+            if section in AREAS:
+                text = _ensure_area_section(text, section)
+            if section == "EMBED_MODEL_ID":
+                text = _ensure_embed_section(text)
+            if settings.get("NAME") != model.name:
+                text = _clear_inference_params(text, section, keep={"MAX_TOKENS"})
+            value = model.name
+            try:
+                plain = yaml.safe_load("name: " + value)
+            except yaml.YAMLError:
+                plain = {}
+            if plain != {"name": value}:
+                value = json.dumps(value, ensure_ascii=False)
+            return _set_field(text, section, "NAME", value)
+
+
+def run_model_override(*, browse=False) -> Optional[ModelOverride]:
     """Override one model section in place (``/model``), preserving the rest;
     returns what was written, or None if cancelled or there's no config."""
     dest = _config_to_edit()
@@ -2538,7 +2635,7 @@ def run_model_override() -> Optional[ModelOverride]:
                 return None
             base = _set_top_level_or_add(base, toggle, "true")
             enabled_feature = True
-        new_text = _prompt_model_section(
+        new_text = _browse_model(base, section) if browse else _prompt_model_section(
             base, section, is_llm, show_credential_note=False
         )
         # After configuring embeddings, offer to turn on the features that use

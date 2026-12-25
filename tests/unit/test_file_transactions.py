@@ -195,3 +195,65 @@ def test_external_change_during_edit_is_not_overwritten(tools, tmp_path, monkeyp
     monkeypatch.setattr(edit, "encode_from_lf", external_edit)
     assert json.loads(tools["file_edit"](str(source), "original", "new"))["error"]
     assert source.read_text() == "external change"
+
+
+def test_formatter_checkpoint_tracks_final_bytes_and_restores_original(
+    tools, tmp_path, monkeypatch
+):
+    import sys
+
+    from mnemoai.client.file_checkpoints import Checkpoints
+    from mnemoai.server import tool_state
+    from mnemoai.utils.config import config
+
+    monkeypatch.setenv("MNEMOAI_HOME", str(tmp_path / "home"))
+    monkeypatch.setitem(
+        config._config_data,
+        "FORMATTERS",
+        {
+            ".py": [
+                sys.executable,
+                "-c",
+                "import sys; print(sys.stdin.read().replace('x=1', 'x = 1'), end='')",
+            ]
+        },
+    )
+    path = tmp_path / "hello.py"
+    original = b"x = 0\r\n"
+    path.write_bytes(original)
+    checkpoints = Checkpoints(tmp_path)
+    with tool_state.use(tool_state.ToolServerState(checkpoints=checkpoints)):
+        read_state.record_read(str(path))
+        result = json.loads(tools["file_edit"](str(path), "x = 0", "x=1"))
+        assert result["success"] and "+x = 1" in result["final_diff"]
+        assert path.read_bytes() == b"x = 1\r\n"
+        ident, _ = checkpoints.list()[0]
+        assert "x = 1" in checkpoints.preview(ident)
+        checkpoints.restore(ident)
+        assert path.read_bytes() == original
+
+
+def test_formatter_failure_preserves_original_and_concurrent_edit(
+    tools, tmp_path, monkeypatch
+):
+    import sys
+
+    from mnemoai.utils.config import config
+
+    path = tmp_path / "demo.txt"
+    path.write_text("unchanged")
+    for script, expected in [
+        ("raise SystemExit(2)", "unchanged"),
+        (
+            "from pathlib import Path; Path('demo.txt').write_text('editor'); print('formatted')",
+            "editor",
+        ),
+    ]:
+        monkeypatch.setitem(
+            config._config_data, "FORMATTERS", {".txt": [sys.executable, "-c", script]}
+        )
+        read_state.record_read(str(path))
+        result = json.loads(
+            tools["fs_write"](str(path), "create", file_text="proposal")
+        )
+        assert result["error"] and path.read_text() == expected

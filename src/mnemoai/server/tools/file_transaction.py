@@ -71,7 +71,6 @@ def write_bytes(path, data, *, checkpoint=True):
     checkpoints = getattr(tool_state.current(), "checkpoints", None)
     expected = _baseline.get()
     before = _version(target)
-    entry = checkpoints.prepare(target, data) if checkpoint and checkpoints else None
     if expected is not None and expected != (target, before):
         raise OSError("File changed during this edit; read it again before retrying.")
     info = os.stat(target) if before is not None else None
@@ -79,6 +78,23 @@ def write_bytes(path, data, *, checkpoint=True):
         raise PermissionError(f"File is not writable: {target}")
     parent = os.path.dirname(target)
     os.makedirs(parent, exist_ok=True)
+    details = {}
+    if checkpoint:
+        from .edit_formatter import format_edit, formatted_result
+
+        data, formatter = format_edit(target, data)
+        if formatter:
+            from pathlib import Path
+
+            original = Path(target).read_bytes() if before is not None else None
+            details = formatted_result(target, original, data, formatter)
+            if _version(target) != before:
+                raise OSError(
+                    "File changed while formatting; read it again before retrying."
+                )
+            if not details["changed"]:
+                return details
+    entry = checkpoints.prepare(target, data) if checkpoint and checkpoints else None
     fd, temporary = tempfile.mkstemp(dir=parent, prefix=".mnemoai-", suffix=".tmp")
     try:
         with os.fdopen(fd, "wb") as stream:
@@ -99,6 +115,8 @@ def write_bytes(path, data, *, checkpoint=True):
             raise OSError(
                 "File changed during this edit; read it again before retrying."
             )
+        if details:
+            tool_state.check_cancelled()
         if checkpoints is not None and entry is not None:
             # Preserve the inverse before publication so a checkpoint I/O
             # failure cannot turn a successful file edit into a reported error.
@@ -106,6 +124,8 @@ def write_bytes(path, data, *, checkpoint=True):
         try:
             if _version(target) != before:
                 raise OSError("File changed while checkpointing; read it again.")
+            if details:
+                tool_state.check_cancelled()
             os.replace(temporary, target)
         except BaseException:
             if checkpoints is not None and entry is not None:
@@ -114,3 +134,4 @@ def write_bytes(path, data, *, checkpoint=True):
     finally:
         if os.path.exists(temporary):
             os.unlink(temporary)
+    return details

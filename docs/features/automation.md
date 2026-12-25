@@ -149,3 +149,7 @@ For servers and tools advertising MCP task support, MnemoAI follows the
 accepted ID, displays status and retrieves the result. Check `/mcp tasks` or
 use `/mcp task SERVER TASK_ID` to retrieve an existing task after interruption.
 Cancellation asks the server to cancel when it advertises that capability.
+
+### Read a long foreground command result
+
+When `execute_bash` returns a shortened preview, its result includes an output ID, byte counts and retained byte counts for stdout and stderr. Use `/output ID stdout 40000 2048` to read a section without executing the command again. The model can call `read_shell_output` with the same ID, stream, byte offset and byte limit. Each read returns up to 32 KiB. Capture retains the first 8 MiB per stream. Logs expire after seven days, and older captures are evicted when the profile reaches 64 MiB. A conversation and its resumed continuations share access within the project. A new conversation gets a separate namespace. Disabling session persistence keeps these logs temporary.

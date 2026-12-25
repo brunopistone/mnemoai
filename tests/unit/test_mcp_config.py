@@ -363,7 +363,7 @@ def test_route_table_has_no_orphans_or_stale_refs():
     registered = {
         "cancel_background_task", "clear_completed_tasks", "clear_documents",
         "describe_image", "execute_bash", "exit_plan_mode",
-        "file_edit", "fs_read", "fs_write", "get_task_output",
+        "file_edit", "fs_read", "fs_write", "get_task_output", "read_shell_output",
         "get_task_status", "git_commit_safe", "git_safe", "git_status_safe",
         "glob_search", "grep_search", "list_background_tasks", "list_documents",
         "memory", "search_in_documents", "start_background_task",

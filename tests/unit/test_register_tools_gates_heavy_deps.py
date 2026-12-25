@@ -118,8 +118,9 @@ def test_both_groups_off_still_registers_everything_else():
     verdict = _register(vision=False, rag=False)
     for expected in ("fs_read", "execute_bash", "git_safe", "todo_write", "use_skill"):
         assert expected in verdict["tools"]
-    # 23 unconditional + memory + use_skill (both default-on, no heavy deps).
-    assert len(verdict["tools"]) == 25, verdict["tools"]
+    # 24 unconditional + memory + use_skill (both default-on, no heavy deps).
+    assert "read_shell_output" in verdict["tools"]
+    assert len(verdict["tools"]) == 26, verdict["tools"]
 
 
 def test_rag_off_keeps_faiss_out_even_though_fs_read_imports_every_reader():

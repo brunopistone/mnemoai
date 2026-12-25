@@ -245,6 +245,11 @@ def _provider_checks() -> List[Check]:
         )
     )
 
+    from mnemoai.client.provider_status import endpoint_label
+
+    out.append(
+        Check("Provider", "endpoint / region", INFO, endpoint_label(section), "")
+    )
     out.append(_credentials_check(provider, section))
 
     out.extend(_area_model_checks(section))

@@ -160,6 +160,7 @@ class Task:
             "git_status_safe",
             "get_task_status",
             "get_task_output",
+            "read_shell_output",
             "list_background_tasks",
             "search_in_documents",
             "list_documents",

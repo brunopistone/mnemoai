@@ -9,6 +9,16 @@ from 1.0.0 on, breaking changes to the public surface (config keys, the
 
 ## [Unreleased]
 
+## [1.37.0] — 2026-12-25
+
+### Added
+
+- Attach numbered file ranges with `@path#12-20`. Browse models by role and inspect endpoint capabilities with `/model browse` and `/model inspect`.
+- Retrieve a byte range from long foreground command output with `/output` or `read_shell_output`.
+- Add, inspect and retry individual MCP servers. Preview resources and named prompts before attaching them, and refresh live tool schemas when a server announces changes.
+- Configure stdin/stdout formatters for built-in file edits. Checkpoints and final diffs use the bytes published after formatting.
+- Model and MCP views use color to distinguish identifiers, capabilities and connection states. Formatted diffs highlight additions and removals. The labels and diff markers remain readable with `NO_COLOR`.
+
 ## [1.36.3] — 2026-12-25
 
 ### Fixed
@@ -5730,7 +5740,8 @@ all]`), the full command/plan echoes to scrollback above it just once, and the
   memory, ACE playbook, user-profile learning, RAG, web search/crawl, vision,
   and a `prompt_toolkit` chat UI with `/config` / `/model` configurators.
 
-[Unreleased]: https://github.com/brunopistone/mnemoai/compare/v1.36.3...HEAD
+[Unreleased]: https://github.com/brunopistone/mnemoai/compare/v1.37.0...HEAD
+[1.37.0]: https://github.com/brunopistone/mnemoai/compare/v1.36.3...v1.37.0
 [1.36.3]: https://github.com/brunopistone/mnemoai/compare/v1.36.2...v1.36.3
 [1.36.2]: https://github.com/brunopistone/mnemoai/compare/v1.36.1...v1.36.2
 [1.36.1]: https://github.com/brunopistone/mnemoai/compare/v1.36.0...v1.36.1

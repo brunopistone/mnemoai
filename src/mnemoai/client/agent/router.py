@@ -94,6 +94,7 @@ ROUTE_TOOLS: Dict[str, Optional[List[str]]] = {
         "start_background_task",
         "get_task_status",
         "get_task_output",
+        "read_shell_output",
         "list_background_tasks",
         "cancel_background_task",
         "wait_for_task",

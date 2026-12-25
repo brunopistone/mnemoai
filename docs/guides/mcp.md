@@ -72,3 +72,9 @@ MCP Tools
 
 The example shows one server; the built-in server and any other connected
 servers each get their own row.
+
+## Manage a connector from the terminal
+
+Use `/mcp add` for guided setup or supply the entry directly, for example `/mcp add docs {"command":"docs-server","args":["serve"]}`. Remote entries use the existing HTTP and OAuth fields. An existing name must be edited in the configuration file. Saving an enabled entry makes it available to the running conversation. Use `/mcp retry docs` to connect or refresh that server and `/mcp inspect docs` for its effective configuration path, discovery status, and login action. A tool-list notification refreshes that server’s schemas. A call bound to an obsolete schema must discover it again.
+
+Use `/mcp resources docs` to browse resource URIs and templates. Use `/mcp prompts docs` to browse named prompts and fill in their declared arguments. You can also use `/mcp:docs:checklist {"topic":"packaging"}`. The preview identifies the server and URI or prompt name. Confirm it to send an ordinary user turn with the selected content. Text previews are capped at 32,768 characters. With a vision model configured, up to four supported images totaling 1 MiB can be staged for the usual `describe_image` tool during that turn. Other binary parts are identified and skipped. A server’s `read_resource` and `get_prompt` permission rules govern those requests.

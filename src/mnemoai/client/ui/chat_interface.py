@@ -61,7 +61,7 @@ from mnemoai.utils.configurator import (
     run_review_settings,
     run_search_settings,
 )
-from mnemoai.utils.console import print_error
+from mnemoai.utils.console import print_error, tone
 from mnemoai.utils.logger import logger, one_line
 from mnemoai.utils.paths import (
     mcp_config_path,
@@ -111,7 +111,10 @@ class ChatInterface:
         built-ins from completing.
         """
         try:
+            shortcuts = getattr(getattr(self, "client", None), "_mcp_prompt_shortcuts", {})
             custom = self.user_commands.completions()
+            if isinstance(shortcuts, dict):
+                custom = [*custom, *(row for group in shortcuts.values() for row in group)]
             names = {name.lower() for name, _ in custom}
             return [
                 (name, label)
@@ -190,6 +193,7 @@ class ChatInterface:
                 ("/files", "Files this session read, changed or attached"),
                 ("/diff [path]", "Uncommitted changes (this session's marked)"),
                 ("/why [path]", "Which prompt asked for a file's changes"),
+                ("/output ID", "Read a saved shell output range"),
                 ("/copy [code|N]", "Copy the last answer or its code to clipboard"),
             ],
         ),
@@ -244,10 +248,11 @@ class ChatInterface:
         ("/worktree", "List worktrees or create an isolated branch"),
         ("/budget", "Set a session budget in reported tokens"),
         ("/config", "Full setup (/config search|playbook|review)"),
-        ("/model", "Override one model (LLM, vision, embeddings, router, …)"),
+        ("/model", "Choose a model (/model browse, list or inspect)"),
         ("/params", "Tune model inference params (temperature, top_p, …)"),
         ("/features", "Enable/disable features (RAG, memory, web search, …)"),
-        ("/mcp", "MCP status (/mcp verbose for tools & setup)"),
+        ("/output", "Read a saved shell output range by ID"),
+        ("/mcp", "MCP status, add, inspect, retry, resources and prompts"),
         ("/hooks", "List the tool hooks this session runs"),
         ("/skills", "List installed skills (/skills <name> to preview)"),
         ("/clear", "Clear conversation context"),
@@ -1456,7 +1461,11 @@ class ChatInterface:
             return query
         ledger = getattr(getattr(self.client, "agent", None), "files", None)
         for mention in mentions:
-            print(turn_view.render_mention_notice(mention.label))
+            if "#" in mention.ref:
+                role = "ready" if mention.attached and "truncated" not in mention.summary else "warning"
+                print(tone("@" + mention.ref, "identifier") + " · " + tone(mention.summary, role))
+            else:
+                print(turn_view.render_mention_notice(mention.label))
             # An attached FILE is a touch like any other, so /files can answer
             # "what did I hand it?" — a directory listing names no single file.
             if ledger is not None and mention.kind == "file" and mention.path:
@@ -1495,6 +1504,19 @@ class ChatInterface:
             from mnemoai.client.provider_status import parameters
 
             print(parameters(config.get("MODEL_ID", {}) or {}))
+            return None
+        if query.lower().split()[:2] == ["/model", "inspect"]:
+            from mnemoai.client.provider_status import model_inspection
+
+            parts = query.split()
+            section = parts[2].upper() if len(parts) == 3 else "MODEL_ID"
+            if len(parts) > 3 or section not in {"MODEL_ID", "VISION_MODEL_ID", "EMBED_MODEL_ID", *AREAS}:
+                print_error("Usage: /model inspect [MODEL_ID | VISION_MODEL_ID | EMBED_MODEL_ID | area]")
+                return None
+            try:
+                print(model_inspection(config._config_data, section))
+            except Exception as exc:
+                print_error(f"Model details unavailable ({type(exc).__name__}).")
             return None
         if query == "/model list":
             from mnemoai.client.provider_status import models
@@ -1724,8 +1746,8 @@ class ChatInterface:
         # that case: the router and the orchestrator are built during startup, so
         # there is no live holder to re-point.
         # Reviewer is always wired, even when off, so enabling it applies in place.
-        if query.lower() == "/model":
-            written = run_model_override()
+        if query.lower() in ("/model", "/model browse"):
+            written = run_model_override(browse=True) if query.lower().endswith(" browse") else run_model_override()
             if written is None:
                 return None
             in_place = written.section in AREAS and (
@@ -1788,7 +1810,53 @@ class ChatInterface:
                     self._restart_in_place()
             return None
 
+        if query.split()[:1] == ["/output"]:
+            fields = query.split()
+            try:
+                if not 2 <= len(fields) <= 5:
+                    raise ValueError("Usage: /output ID [stdout|stderr] [byte-offset] [limit]")
+                wrapper = self.client.mcp_client._members[0][1]
+                args = {"output_id": fields[1], "stream": fields[2] if len(fields) > 2 else "stdout",
+                        "offset": int(fields[3]) if len(fields) > 3 else 0, "limit": int(fields[4]) if len(fields) > 4 else 8192}
+                import json
+
+                result = json.loads(wrapper.call_tool_sync("read_shell_output", args))
+                if "text" in result:
+                    print("".join(c for c in result["text"] if c in "\n\t" or c.isprintable()))
+                    if result.get("next_offset") is not None:
+                        print(tone(f"Next byte offset: {result['next_offset']}", "identifier"))
+                else:
+                    print_error(result.get("message", "Output unavailable"))
+            except (ValueError, RuntimeError) as exc:
+                print_error(str(exc))
+            return None
+
+        if query.startswith("/mcp:"):
+            shortcut, _, arguments = query.partition(" ")
+            fields = shortcut.split(":")
+            if len(fields) != 3 or not all(fields[1:]):
+                print_error("Usage: /mcp:SERVER:PROMPT [JSON arguments]")
+                return None
+            query = f"/mcp prompt {fields[1]} {fields[2]} {arguments}".rstrip()
         if query.lower() == "/mcp" or query.lower().startswith("/mcp "):
+            if len(query.split()) > 1 and query.split()[1].lower() in {"add", "inspect", "retry", "resources", "resource", "prompts", "prompt"}:
+                from mnemoai.client.mcp_browser import browse
+
+                with contextlib.ExitStack() as files:
+                    def select_attachment():
+                        return browse(self.client, query, files=files)
+                    reader = getattr(self, "_pinned_reader", None)
+                    try:
+                        content = reader.run_dialog(select_attachment) if reader else select_attachment()
+                    except (KeyboardInterrupt, EOFError):
+                        return None
+                    except (ValueError, KeyError) as exc:
+                        print_error(str(exc))
+                        return None
+                    except Exception as exc:
+                        print_error(f"MCP operation failed ({type(exc).__name__}). Use /mcp inspect SERVER for connection details.")
+                        return None
+                    return self._send_query(content) if content else None
             if query.startswith("/mcp login "):
                 try:
                     self.client.mcp_client.login(query[len("/mcp login ") :].strip())
@@ -1913,7 +1981,9 @@ class ChatInterface:
         # `@path` mentions attach the file itself. After the command expansion, so
         # a command's own body can mention files; after every built-in, so a path
         # typed as an argument to one (`/export @dir`) keeps its literal meaning.
-        query = self._expand_mentions(query)
+        return self._send_query(self._expand_mentions(query))
+
+    def _send_query(self, query):
 
         if not query.strip():
             # An empty line is normally rejected — EXCEPT a delivery-only turn

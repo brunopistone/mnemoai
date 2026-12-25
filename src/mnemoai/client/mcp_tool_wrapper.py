@@ -201,6 +201,11 @@ class MCPClientWrapper:
     permission_rules: tuple
     default_permission: str
     file_transfers: tuple
+    _catalog_revision: int = 0
+    _listed_revision: int = 0
+    _list_lock: asyncio.Lock | None = None
+    _refresh_task: asyncio.Task | None = None
+    output_session: str | None = None
     _builtin: bool
 
     def __init__(self, server_params: "StdioServerParameters | RemoteServer | None") -> None:
@@ -211,6 +216,12 @@ class MCPClientWrapper:
         """
         self.server_params = server_params
         self._tools: List[MCPToolWrapper] = []
+        self._catalog_revision = 0
+        self._listed_revision = 0
+        self.last_discovery = 0.0
+        self.catalog_failed = False
+        self._refresh_task = None
+        self._list_lock = None
         self._connected = False
 
         self._loop: Optional[asyncio.AbstractEventLoop] = None
@@ -365,7 +376,7 @@ class MCPClientWrapper:
         from mnemoai.client.remote_mcp import RemoteServer
 
         if isinstance(self.server_params, RemoteServer):
-            async with self.server_params.connect() as session:
+            async with self.server_params.connect(message_handler=self._catalog_message) as session:
                 yield session
             return
         if self.server_params is None:
@@ -382,7 +393,12 @@ class MCPClientWrapper:
                 else stdio_client(self.server_params)
             )
             async with client_cm as (read, write):
-                async with ClientSession(read, write) as session:
+                context = (
+                    ClientSession(read, write, message_handler=self._catalog_message)
+                    if getattr(self, "server_name", "")
+                    else ClientSession(read, write)
+                )
+                async with context as session:
                     await session.initialize()
                     yield session
         finally:
@@ -427,6 +443,11 @@ class MCPClientWrapper:
             elif not isinstance(e, asyncio.CancelledError):
                 logger.debug(f"MCP session task ended: {type(e).__name__}: {e}")
         finally:
+            task = self._refresh_task
+            if task is not None:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+                self._refresh_task = None
             self._connected = False
             self._session = None
             self._errlog = None
@@ -499,6 +520,24 @@ class MCPClientWrapper:
         """
         return self._run_coroutine(self._list_tools())
 
+    async def _catalog_message(self, message):
+        from mcp.types import ToolListChangedNotification
+
+        if isinstance(getattr(message, "root", None), ToolListChangedNotification):
+            self._catalog_revision += 1
+            if self._refresh_task is None or self._refresh_task.done():
+                self._refresh_task = asyncio.create_task(self._refresh_notifications())
+
+    async def _refresh_notifications(self):
+        # The receive loop must remain free to process the listing response.
+        try:
+            await asyncio.sleep(0.05)
+            while self._session and self._catalog_revision != self._listed_revision:
+                await asyncio.wait_for(self._list_tools(), MCP_CALL_TIMEOUT)
+        except Exception:
+            self.catalog_failed = True
+            logger.warning("MCP tool list changed but discovery failed")
+
     async def _list_tools(self) -> List[MCPToolWrapper]:
         """List available tools from the MCP server.
 
@@ -508,14 +547,37 @@ class MCPClientWrapper:
         if not self._session:
             raise RuntimeError("Not connected to MCP server")
 
+        if self._list_lock is None:
+            self._list_lock = asyncio.Lock()
+        async with self._list_lock:
+            session = self._session
+            if session is None:
+                raise RuntimeError("MCP connection closed")
+            revision = self._catalog_revision
+            from mcp.types import ServerCapabilities
+
+            capabilities = session.get_server_capabilities() if hasattr(session, "get_server_capabilities") else None
+            tools = [] if isinstance(capabilities, ServerCapabilities) and capabilities.tools is None else await self._tool_pages(session)
+            if session is not self._session:
+                raise RuntimeError("MCP connection changed during discovery")
+            self._tools = [MCPToolWrapper(mcp_tool=tool, mcp_client=self) for tool in tools]
+            self._listed_revision = revision
+            self.last_discovery = time.time()
+            self.catalog_failed = False
+            if getattr(self, "descriptor", None):
+                from mnemoai.client import mcp_inventory
+                mcp_inventory.publish(self.descriptor, self._tools)
+            return self._tools
+
+    async def _tool_pages(self, session):
         discovered = []
         cursor = None
         seen = set()
         while True:
             result = await (
-                self._session.list_tools(cursor=cursor)
+                session.list_tools(cursor=cursor)
                 if cursor is not None
-                else self._session.list_tools()
+                else session.list_tools()
             )
             discovered.extend(result.tools)
             cursor = getattr(result, "nextCursor", None)
@@ -526,10 +588,7 @@ class MCPClientWrapper:
                     "MCP tool discovery returned an invalid or repeated pagination cursor"
                 )
             seen.add(cursor)
-        self._tools = [
-            MCPToolWrapper(mcp_tool=tool, mcp_client=self) for tool in discovered
-        ]
-        return self._tools
+        return discovered
 
     def call_tool_sync(self, name: str, arguments: Dict[str, Any]) -> str:
         """Synchronously call an MCP tool.
@@ -616,6 +675,10 @@ class MCPClientWrapper:
         if not self._session:
             await self._reconnect_current(None)
 
+        if self._listed_revision != self._catalog_revision:
+            await self._list_tools()
+            if self._listed_revision != self._catalog_revision:
+                raise ToolException("Tool catalog changed again. Discover the tool again.")
         expected = _bound_schema.get()
         if expected is not None and getattr(self, "server_name", None) and not any(
             tool.mcp_tool == expected for tool in self._tools
@@ -850,22 +913,53 @@ class MultiMCPClient:
         self._members = [("builtin", builtin)]
         self._members[0][1]._builtin = True
         for server in external_servers or []:
-            wrapper = MCPClientWrapper(server.params)
-            wrapper.server_name = server.name
-            wrapper.identity = getattr(server, "descriptor", None)
-            wrapper.descriptor = (
-                wrapper.identity
-                if config.get("MCP_TOOL_DISCOVERY", True)
-                else None
-            )
-            wrapper.permission_rules = getattr(server, "permissions", ())
-            wrapper.default_permission = getattr(server, "default_permission", "allow")
-            wrapper.file_transfers = getattr(server, "file_transfers", ())
-            self._members.append((server.name, wrapper))
+            self.add_member(server)
         self._tools: List[MCPToolWrapper] = []
         self._cancel_probe: Callable[[], bool] | None = None
         self._startup = None
         self._startup_merged = False
+
+    def add_member(self, server):
+        wrapper = MCPClientWrapper(server.params)
+        wrapper.server_name = server.name
+        wrapper.identity = getattr(server, "descriptor", None)
+        wrapper.descriptor = (
+            wrapper.identity
+            if config.get("MCP_TOOL_DISCOVERY", True)
+            else None
+        )
+        wrapper.permission_rules = getattr(server, "permissions", ())
+        wrapper.default_permission = getattr(server, "default_permission", "allow")
+        wrapper.file_transfers = getattr(server, "file_transfers", ())
+        self._members.append((server.name, wrapper))
+        startup = getattr(self, "_startup", None)
+        if startup is not None:
+            with startup.lock:
+                index = len(startup.members)
+                startup.members.append((server.name, wrapper))
+                startup.results.append(concurrent.futures.Future())
+                startup.hints[index] = []
+            self._startup_merged = False
+
+    def connector(self, name, *, refresh=False):
+        startup = self._startup
+        if startup is None:
+            raise ValueError("MCP is not running")
+        for index, (server, wrapper) in enumerate(startup.members[1:], 1):
+            if server != name:
+                continue
+            was_ready = startup.results[index].done() and startup.results[index].exception() is None
+            if refresh:
+                startup.retry_failed(index)
+            startup.wait(self._cancel_probe, [index])
+            startup.results[index].result()
+            if not wrapper._connected:
+                wrapper._run_coroutine(wrapper._reconnect_current(None))
+            elif refresh and was_ready:
+                wrapper._run_coroutine(wrapper._reconnect_current(wrapper._session))
+            startup.hints[index] = [t.name for t in wrapper._tools]
+            return wrapper
+        raise ValueError(f"Unknown or disabled MCP server: {name}")
 
     def start_background(self):
         """Make built-ins ready now; discover external schemas in the background."""
@@ -877,6 +971,13 @@ class MultiMCPClient:
                 self.shutdown()
                 raise
         return self._tools
+
+    def set_output_session(self, session_id):
+        builtin = self._members[0][1]
+        builtin.output_session = session_id
+        state = getattr(builtin, "_local_state", None)
+        if state is not None:
+            state.output_session = session_id
 
     def startup_status(self) -> tuple[ServerStatus, ...]:
         """A cached snapshot, safe to read from the terminal's paint callback."""
@@ -890,7 +991,8 @@ class MultiMCPClient:
             raise RuntimeError("MCP discovery has not started")
         if startup.closed.is_set():
             raise RuntimeError("MCP startup was closed")
-        if self._startup_merged:
+        generations = tuple(getattr(w, "last_discovery", 0) for _, w in startup.members)
+        if self._startup_merged and getattr(self, "_merged_generations", ()) == generations:
             return self._tools
         if not wait and any(not f.done() for f in startup.results):
             return self._tools
@@ -900,8 +1002,9 @@ class MultiMCPClient:
             exc = future.exception()
             if exc is not None and not isinstance(exc, Exception):
                 raise exc
-            results.append((member, None if exc else future.result(), exc))
+            results.append((member, None if exc else getattr(member[1], "_tools", future.result()), exc))
         self._tools = self._merge_tools(results)
+        self._merged_generations = generations
         self._startup_merged = True
         self.set_cancel_probe(self._cancel_probe)
         return self._tools
@@ -966,7 +1069,13 @@ class MultiMCPClient:
 
             async def authorize():
                 async with params.connect(interactive=True) as session:
-                    await session.list_tools()
+                    caps = session.get_server_capabilities()
+                    if caps is None or caps.tools is not None:
+                        await session.list_tools()
+                    elif caps.resources is not None:
+                        await session.list_resources()
+                    elif caps.prompts is not None:
+                        await session.list_prompts()
 
             asyncio.run(authorize())
             if self._startup:

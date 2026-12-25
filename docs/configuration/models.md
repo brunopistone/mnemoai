@@ -404,3 +404,9 @@ MODEL_ID:
   TEMPERATURE: 0.1
   MAX_TOKENS: 4096
 ```
+
+### Browse models on your endpoint
+
+Use `/model browse`, select Chat, Vision, Embeddings or an internal model role, then choose a model. You can also enter `/browse` at the model name prompt. Discovery runs when requested. Ollama selections show the capabilities and maximum context advertised by the installed model. Bedrock lists foundation models and active inference profiles where the account can list them. OpenAI-compatible catalogs may provide only IDs. Manual entry also works with a private deployment or a provider without a listing API.
+
+The confirmation screen lets you apply the choice, toggle a favorite, or return to the list. Favorites belong to the current profile and provider endpoint. Applying a selection uses the usual model-change and conversation-restart flow. Use `/model inspect` or `/model inspect REVIEWER` to see the configured endpoint or region, advertised context when available, configured conversation budget and output limit. Credentials are shown only as configured, set or unset.

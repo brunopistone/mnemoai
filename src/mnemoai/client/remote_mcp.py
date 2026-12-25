@@ -119,7 +119,7 @@ class RemoteServer:
         )
 
     @asynccontextmanager
-    async def connect(self, interactive=False):
+    async def connect(self, interactive=False, *, message_handler=None):
         from contextlib import AsyncExitStack
 
         import httpx
@@ -160,7 +160,9 @@ class RemoteServer:
                 write,
                 _,
             ):
-                async with ClientSession(read, write) as session:
+                async with ClientSession(
+                    read, write, message_handler=message_handler
+                ) as session:
                     await session.initialize()
                     yield session
 

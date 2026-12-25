@@ -363,6 +363,10 @@ class SessionLog:
         if "messages" in record and not seeded:
             self._pinned_state = True
 
+    def set_output_session(self, ident: str) -> None:
+        """Keep the foreground output namespace when continuing this conversation."""
+        self._append({"t": "output_session", "id": ident})
+
     def set_label(self, title: str) -> bool:
         """Name this session for the ``--resume`` picker; True if recorded.
 
@@ -816,6 +820,8 @@ def read_session(path) -> Dict[str, Any]:
             continue
         if kind == "meta":
             meta = rec
+        elif kind == "output_session" and isinstance(rec.get("id"), str):
+            meta["output_session"] = rec["id"]
         elif kind == "archive":
             archived = rec.get("archived") is True
         elif kind == "label":
