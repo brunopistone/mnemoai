@@ -1213,17 +1213,12 @@ class LangGraphClient:
         return cached
 
     def _forget_context_size(self) -> None:
-        """Drop the cached provider token count after live history is REPLACED.
-
-        ``_compact_now`` prefers the provider's exact ``input_tokens`` from the
-        last turn over its own estimate, so that number must never outlive the
-        conversation it measured. A resume, a ``/load`` and a ``/branch`` swap
-        the whole message list (using its compaction checkpoint when available).
-        The replacement needs a fresh full-prompt estimate, not another
-        conversation's cached provider count.
-        """
+        """Discard request measurements when the conversation history is replaced."""
         if self.agent is not None and hasattr(self.agent, "_last_input_tokens"):
             self.agent._last_input_tokens = None
+            budget = getattr(self.agent, "_request_budget", None)
+            if budget is not None:
+                budget.reset()
         # /load, /resume, /branch and /rewind replace the task context too.
         self._playbook_task = ""
         if getattr(self, "reviewer", None) is not None:
@@ -1322,7 +1317,7 @@ class LangGraphClient:
             if acquired and slot is not None:
                 slot.release()
 
-    def _compact_now(self, force: bool = False) -> bool:
+    def _compact_now(self, force: bool = False, *, still_over_budget=None) -> bool:
         """Mid-loop compaction hook the agent calls before each model call.
 
         Compacts when history exceeds the high-water mark (default 80% of
@@ -1339,20 +1334,21 @@ class LangGraphClient:
             high_water = config.get("LLM", {}).get(
                 "COMPACT_HIGH_WATER_TOKENS", int(mgr.max_tokens * 0.8)
             )
-            if high_water <= 0:
-                return False
-            # Last response usage measures a PAST request. The pending input
-            # includes its answer, new user text and refreshed instructions.
-            # Use the complete next-input estimate, not historical usage.
-            current = self._estimate_context_tokens()
-            if current <= high_water:
-                return False
+            if still_over_budget is None:
+                if high_water <= 0 or self._estimate_context_tokens() <= high_water:
+                    return False
+
             # Cheapest layer first: evict OLD tool-result bodies (no LLM call).
             # Eviction shrinks history and nulls the provider's exact count, so
             # re-measure with the (conservative) estimate; if that alone brings us
             # back under the high-water mark, skip the expensive full summary.
             if mgr.evict_old_tool_results(self.agent):
-                if self._estimate_context_tokens() <= high_water:
+                remains_over = (
+                    still_over_budget()
+                    if still_over_budget is not None
+                    else self._estimate_context_tokens() > high_water
+                )
+                if not remains_over:
                     self._log_eviction_checkpoint()
                     return True
         keep = 2 if force else config.get("LLM", {}).get("KEEP_RECENT_MESSAGES", 6)
@@ -1753,10 +1749,16 @@ class LangGraphClient:
         """
         if getattr(self, "status_footer_active", False):
             return
-        estimate_mark = "" if context_report.reported_input_tokens(self) else "~"
-        print(
-            f"\n\033[90m[Context: {estimate_mark}{self._count_context_tokens()} tokens]\033[0m"
+        tokens, estimated = context_report.request_readout(self) or (
+            self._count_context_tokens(),
+            not bool(context_report.reported_input_tokens(self)),
         )
+        label = (
+            f"{'~' if estimated else ''}{tokens} tokens"
+            if tokens
+            else "awaiting request"
+        )
+        print(f"\n\033[90m[Context: {label}]\033[0m")
 
     def clear_context(self, *, start_new_session: bool = True) -> None:
         """Clear conversation history and start a separate resumable conversation.
@@ -2286,16 +2288,22 @@ class LangGraphClient:
         tracker = getattr(self.agent, "usage", None) if self.agent else None
         if tracker is None:
             return "Usage tracking is unavailable (no agent running)."
-        report = usage_tracker.render(
-            tracker,
+        tokens, estimated = context_report.request_readout(self) or (
             self._count_context_tokens(),
-            estimated=not bool(context_report.reported_input_tokens(self)),
+            not bool(context_report.reported_input_tokens(self)),
         )
+        report = usage_tracker.render(tracker, tokens, estimated=estimated)
+        if not tokens:
+            report += "\nCurrent context: estimated next input unavailable until a request is assembled."
         if getattr(tracker, "token_budget", 0):
             total = tracker.totals()["total_tokens"]
-            report += f"\nSession token budget: {total:,}/{tracker.token_budget:,} reported"
+            report += (
+                f"\nSession token budget: {total:,}/{tracker.token_budget:,} reported"
+            )
         for model, limits in tracker.reported_limits().items():
-            report += f"\nProvider limits ({model}): " + ", ".join(f"{k}={v}" for k,v in limits.items())
+            report += f"\nProvider limits ({model}): " + ", ".join(
+                f"{k}={v}" for k, v in limits.items()
+            )
         return report
 
     def files_report(self) -> str:

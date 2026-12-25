@@ -9,6 +9,12 @@ from 1.0.0 on, breaking changes to the public surface (config keys, the
 
 ## [Unreleased]
 
+## [2.0.1] — 2026-12-25
+
+### Fixed
+
+- Count the routed model request when deciding whether to compact. The context meter waits for a measurement on a fresh chat and uses the provider's normal reply when a count-only endpoint is unavailable.
+
 ## [2.0.0] — 2026-12-25
 
 ### Changed
@@ -5751,7 +5757,8 @@ all]`), the full command/plan echoes to scrollback above it just once, and the
   memory, ACE playbook, user-profile learning, RAG, web search/crawl, vision,
   and a `prompt_toolkit` chat UI with `/config` / `/model` configurators.
 
-[Unreleased]: https://github.com/brunopistone/mnemoai/compare/v2.0.0...HEAD
+[Unreleased]: https://github.com/brunopistone/mnemoai/compare/v2.0.1...HEAD
+[2.0.1]: https://github.com/brunopistone/mnemoai/compare/v2.0.0...v2.0.1
 [2.0.0]: https://github.com/brunopistone/mnemoai/compare/v1.37.0...v2.0.0
 [1.37.0]: https://github.com/brunopistone/mnemoai/compare/v1.36.3...v1.37.0
 [1.36.3]: https://github.com/brunopistone/mnemoai/compare/v1.36.2...v1.36.3

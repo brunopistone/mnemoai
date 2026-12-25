@@ -485,6 +485,7 @@ class LangGraphAgent:
         self._last_input_tokens = None  # new schemas change the next request size
         if getattr(self, "_request_budget", None) is not None:
             self._request_budget.schemas.clear()
+            self._request_budget.reset()
 
     def _bind_tools(self, model: BaseChatModel, tools: Optional[Sequence[BaseTool]]):
         """Bind a tool subset plus this provider's prompt-cache breakpoint.
@@ -726,7 +727,7 @@ class LangGraphAgent:
             ]
         return None
 
-    def _checkpoint_context(self, state, turn_log, *, pending=None, force=False):
+    def _checkpoint_context(self, state, turn_log, *, pending=None, force=False, still_over_budget=None):
         """Commit the completed prefix once, then compact the actual live work.
 
         An unexecuted tool-call message stays outside compaction: sanitizing a
@@ -743,7 +744,12 @@ class LangGraphAgent:
             log.begin_turn(turn_log)
         compact = getattr(self, "_compact_provider", None)
         if compact is not None:
-            compact(force=True) if force else compact()
+            if force:
+                compact(force=True)
+            elif still_over_budget is not None:
+                compact(still_over_budget=still_over_budget)
+            elif getattr(self, "_request_budget", None) is None:
+                compact()
             task = vars(self).get("_task_context")
             if isinstance(task, task_continuation.TaskContext):
                 task.remember_reads(turn_log)
@@ -1925,6 +1931,9 @@ class LangGraphAgent:
         except Exception:
             pass
         self._last_input_tokens = input_tokens
+        budget = getattr(self, "_request_budget", None)
+        if budget is not None:
+            budget.observe(input_tokens)
 
     def _record_usage(self, response: Any, *, model=None) -> None:
         """Add one model call to the session usage totals (best-effort).
@@ -2022,25 +2031,37 @@ class LangGraphAgent:
 
         active_model = self._get_route_model(state)
         budget = getattr(self, "_request_budget", None)
-        if budget is not None:
-            def measure(pending):
-                assembled = subagent_runner.with_background_status(
-                    self, task_continuation.request_messages(self, pending)
-                )
-                return budget.measure(assembled, self._get_route_tools(state))
+        def measure(request_budget, pending):
+            assembled = subagent_runner.with_background_status(
+                self, task_continuation.request_messages(self, self._strip_malformed_reasoning(pending))
+            )
+            return request_budget.measure(
+                assembled, self._get_route_tools(state), bound_model=active_model,
+                cancel_event=getattr(self, "_cancel_event", None),
+            )
 
-            measured = measure(messages)
+        if budget is not None:
+            previous_over_limit = budget.reported_over_limit()
+            measured = measure(budget, messages)
+            limit = budget.compaction_limit(measured)
+
+            def still_over_budget():
+                remaining = list(self._messages)
+                if self.system_prompt:
+                    remaining.insert(0, self._system_message())
+                return budget.should_compact(measure(budget, remaining), limit)
+
             if (
                 len(messages) > 2
-                and measured["estimated_input"] + measured["reserved_output"]
-                > measured["window"]
+                and (budget.should_compact(measured, limit) or
+                     (not measured["native"] and previous_over_limit))
                 and getattr(self, "_task_turn_log", None) is not None
                 and supervised_turn.budget_for(self) is None
             ):
                 messages = self._checkpoint_context(
-                    state, self._task_turn_log, force=True
+                    state, self._task_turn_log, still_over_budget=still_over_budget
                 )
-                measure(messages)
+                measure(budget, messages)
             # Token estimates can exceed the provider's actual count. The
             # existing overflow handler handles an irreducible first input.
         try:
@@ -2096,6 +2117,8 @@ class LangGraphAgent:
             messages = self._sanitize_tool_pairs(
                 self._apply_mid_turn_compaction(list(state["messages"]))
             )
+            if budget is not None:
+                measure(budget, messages)
             self._start_spinner()
             try:
                 response, had_reasoning = self._stream_response(
@@ -3793,6 +3816,8 @@ class LangGraphAgent:
         self._continuation_announced = False
         self._task_logged = False
         self._task_turn_log = None
+        if getattr(self, "_request_budget", None) is not None:
+            self._request_budget.last = None
         try:
             return self._invoke_task(prompt)
         except BaseException as error:
@@ -3902,7 +3927,7 @@ class LangGraphAgent:
         # In-turn growth is bounded by the per-result cap (_truncate_tool_result) and
         # the overflow backstop.
         compact = getattr(self, "_compact_provider", None)
-        if compact is not None:
+        if compact is not None and getattr(self, "_request_budget", None) is None:
             compact()
 
         # The turn the model runs on: clean history + the full current prompt.
@@ -4269,6 +4294,8 @@ class LangGraphAgent:
         self._messages.clear()
         self._thinking = None
         self._last_input_tokens = None  # context is small again
+        if getattr(self, "_request_budget", None) is not None:
+            self._request_budget.reset()
         self._preapproved_bash = []  # plan-scoped approvals don't outlive a clear
         self._execute_plan_route = False  # plan-execution route pin is plan-scoped
         self.retire_background_work()

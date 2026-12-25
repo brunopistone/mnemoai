@@ -23,13 +23,11 @@ fills. The meter turns **amber past 70%** and **red past 90%**, which is the poi
 at which [compaction](../reference/commands.md#commands) is close (it starts at 80% by default), so a long
 session tells you it's getting long before a summary interrupts it.
 
-The count is the provider's input-token number for the last request, not the size
-of the unsent next request. It stays visible while the next request runs, then
-updates when the provider reports the new count. Before a measurement is available,
-after resume, `/load` or compaction, and when a request fails or omits usage, it is a local estimate
-marked `~`. The estimate includes instructions, tools and structured history;
-it can differ from the provider's actual tokenizer.
-A narrow terminal drops the path, then the provider, keeping the meter.
+A fresh or restored chat shows `—` until a routed request has a token count.
+`~` marks a pending model-specific count. The provider's reported input replaces
+it after the reply. During a turn, `last` identifies the most recent reported
+request. See [context accounting](context.md) for the compaction thresholds and
+provider-specific behavior.
 
 Off an interactive terminal (a pipe, CI) there's no footer, so the context size is
 printed after each turn as `[Context: N tokens]` instead (`~N` for an estimate).

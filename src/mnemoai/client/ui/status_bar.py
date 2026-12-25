@@ -88,9 +88,8 @@ def home_path(path: str) -> str:
 def context_group(tokens: int, window: int, estimated: bool = False) -> tuple:
     """``(text, style)`` for the context readout: meter, count, % of the window.
 
-    ``estimated`` marks the count with ``~``: before a turn has run there is no
-    provider-reported ``input_tokens``, and the local estimate over-counts — a
-    persistent number must say so rather than quietly showing the wrong one.
+    ``~`` marks a preflight count. Zero displays a dash until the app has a
+    measurement for this conversation.
     """
     tokens = max(0, int(tokens or 0))
     if not tokens:
@@ -125,6 +124,7 @@ def segments(
     tokens: int = 0,
     window: int = 0,
     estimated: bool = False,
+    last_request: bool = False,
     width: int = 80,
 ) -> list:
     """Styled ``(class, text)`` segments for the footer, right group flush right.
@@ -134,6 +134,8 @@ def segments(
     likely to be missed rather than wrapping the bar onto a second line.
     """
     right_text, right_cls = context_group(tokens, window, estimated)
+    if last_request and tokens:
+        right_text = f"last {right_text}"
     width = max(1, int(width or 1))
     name = short_model_name(model)
 
