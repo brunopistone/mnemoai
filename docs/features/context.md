@@ -27,17 +27,13 @@ Context window — 48,120 tokens of 1,000,000 (5%)
   Free: 951,880 tokens  ·  compaction starts at 800,000
 ```
 
-The two rows worth looking at are the ones nothing else surfaces: **steering files**
-and **tool schemas** are re-sent verbatim on every single call and
-[compaction](../reference/commands.md#commands) can never reclaim them, so a 14k-token repo `CLAUDE.md` is a
-permanent tax on every turn — trimming the file is the only thing that helps. The
-conversation row is the part `/compact` shrinks.
+The footer percentage is the input token count divided by `MAX_CONVERSATION_TOKENS`, rounded to the nearest whole percent. The denominator is the configured conversation budget. The numerator includes the instructions, messages and tools selected for one main-model request. A second request after a tool call includes the tool result. The reply being generated is output and is accounted for separately.
 
-The **total** is exact (the provider's own count for the last turn, the same number
-the [status footer](terminal.md#the-status-footer) shows); the **split** is estimated and scaled onto it,
-so the percentages are meaningful even though the per-part counts are approximate.
-After a restore, compaction, or a request with missing usage, the measurement is
-unavailable and the report explicitly switches to the full-input estimate.
+A fresh or restored chat shows `—` until its first count is available. For a pending request, `~` marks a model-specific preflight count. Once the provider reports usage, the footer shows its input count. When a provider supplies counts only with a reply, the last measured input stays visible while the next request runs. The rows in `/context` estimate each component's share of the displayed total.
+
+Compaction uses the selected route and reserves room for the reply. The default high-water mark is 80% of the configured window. Local Ollama text requests can use the model's rendered template and matching GGUF vocabulary when Ollama 0.40.18 or later and `llama-tokenize` are available. Bedrock uses its count-only API for supported models. Some Claude models use the same-region Bedrock Mantle count endpoint, which requires `bedrock-mantle:CountTokens`. Custom Bedrock endpoints stay on their configured endpoint.
+
+For Nebius and other models without a usable count-only endpoint, MnemoAI uses the normal reply's reported input tokens to decide whether to compact. A provider context-overflow error still triggers immediate recovery. The conversation history is the part compaction can shrink.
 
 ## Checking token usage { #checking-token-usage }
 
@@ -66,8 +62,7 @@ tool calls. See
 for what it applies to and how to turn it off.
 
 **`/usage` and the footer's context meter measure different things.** The footer
-shows the last measured request size, or an estimate of current input when that
-measurement is unavailable. `/usage` is cumulative spend since the session
+shows the main request's input count. `/usage` is cumulative spend since the session
 started (or since your last `/clear`, which resets it). A long conversation has a
 large context; a conversation with lots of delegated work has large usage. They move
 independently.

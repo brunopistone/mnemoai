@@ -14,8 +14,8 @@ is measured with the pre-flight estimator and then scaled onto the exact total
 (:func:`scale`). The estimator applies one uniform per-provider multiplier, so the
 SHARES are meaningful even where the raw numbers over-count; without the scaling
 the parts would add up to roughly twice the total the user was just shown, which
-reads as a bug. Before any turn has run there is nothing to scale to and the
-report says the numbers are estimates.
+reads as a bug. Before the route has a count, the live report shows the configured window
+and waits for a model-specific count or normal provider usage.
 
 The system prompt is broken up by SEGMENTING THE LIVE STRING
 (:func:`split_system_prompt`) rather than re-deriving each block, so the report
@@ -231,7 +231,12 @@ def _steering_part(client: Any) -> List[Part]:
 
 def _tools_part(client: Any) -> List[Part]:
     """The bound tool definitions, counted as one row."""
-    tools = list(getattr(client, "tools", None) or [])
+    budget = getattr(getattr(client, "agent", None), "_request_budget", None)
+    tools = list(
+        budget.selected_tools
+        if budget and isinstance(budget.last, dict)
+        else (getattr(client, "tools", None) or [])
+    )
     if not tools:
         return []
     total = sum(count_tokens(tool_schema_text(t)) + 4 for t in tools)
@@ -322,6 +327,26 @@ def reported_input_tokens(client: Any) -> int:
         return max(0, int(getattr(agent, "_last_input_tokens", 0) or 0))
     except (TypeError, ValueError, OverflowError):
         return 0
+
+
+def request_readout(client: Any) -> tuple[int, bool] | None:
+    """Routed request size and estimate flag. Zero means the route is unknown."""
+    from mnemoai.client.request_budget import RequestBudget
+
+    agent = getattr(client, "agent", None)
+    budget = getattr(agent, "_request_budget", None)
+    if not isinstance(budget, RequestBudget):
+        return None
+    last = budget.last
+    if (
+        last
+        and last["native"]
+        and getattr(agent, "_task_turn_log", None) is not None
+        and "reported_input" not in last
+    ):
+        return last["estimated_input"], True
+    measured = reported_input_tokens(client)
+    return measured, not bool(measured)
 
 
 def estimate_cache_key(client: Any) -> tuple:
@@ -502,9 +527,29 @@ def report(client: Any) -> str:
         context_injection.refresh_steering(client)
     except Exception as exc:
         logger.debug("/context: steering refresh unavailable: %s", exc)
+    readout = request_readout(client)
+    if readout is not None and readout[0] == 0:
+        limit = getattr(getattr(client, "conversation_manager", None), "max_tokens", 0)
+        lines = [
+            f"Context window — awaiting a model request ({limit:,} tokens configured).",
+            "The input percentage appears after a model-specific count or the provider's reported usage.",
+        ]
+        parts = collect(client)
+        if parts:
+            lines.extend(("", "Loaded components (local estimates):"))
+            for part in parts:
+                label = (
+                    part.label
+                    if part.group != "tools"
+                    else part.label + " (before routing)"
+                )
+                lines.append(f"  {label}  ~{part.tokens:,} tokens")
+                for name, tokens in part.detail:
+                    lines.append(f"    {name}  ~{tokens:,}")
+        return "\n".join(lines)
     parts = collect(client)
     exact = reported_input_tokens(client)
-    total = exact or sum(p.tokens for p in parts)
+    total = readout[0] if readout else exact or sum(p.tokens for p in parts)
     manager = getattr(client, "conversation_manager", None)
     limit = int(getattr(manager, "max_tokens", 0) or 0)
     high_water = 0
@@ -516,18 +561,17 @@ def report(client: Any) -> str:
         except (AttributeError, TypeError, ValueError):
             high_water = int(limit * 0.8)
     rendered = render(
-        scale(parts, exact),
+        scale(parts, total),
         total,
         limit=limit,
         high_water=high_water,
-        measured=bool(exact),
+        measured=not readout[1] if readout else bool(exact),
     )
     budget = getattr(getattr(client, "agent", None), "_request_budget", None)
     if budget and isinstance(budget.last, dict):
         b = budget.last
         rendered += (
-            f"\nLast assembled model request: ~{b['estimated_input']:,} input, "
-            f"{b['tools']} bound tools (~{b['schema_tokens']:,}), "
+            f"\nLast assembled model request: {b['tools']} bound tools, "
             f"{b['reserved_output']:,} tokens reserved for the reply."
         )
     return rendered

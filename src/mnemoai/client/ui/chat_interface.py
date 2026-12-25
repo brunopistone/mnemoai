@@ -1232,6 +1232,9 @@ class ChatInterface:
             repaints ~10x/second, so recount the history only when its contents
             or the system prompt actually change.
             """
+            readout = context_report.request_readout(self.client)
+            if readout is not None:
+                return readout
             exact = context_report.reported_input_tokens(self.client)
             if exact:
                 return exact, False
@@ -1254,6 +1257,7 @@ class ChatInterface:
                 tokens=tokens,
                 window=int(getattr(manager, "max_tokens", 0) or 0),
                 estimated=estimated,
+                last_request=not estimated and getattr(getattr(self.client, "agent", None), "_task_turn_log", None) is not None,
                 width=width,
             )
 

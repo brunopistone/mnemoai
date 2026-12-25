@@ -680,18 +680,36 @@ class AgentConversationManager:
     async def manage_messages(self, client: Any, model: Any, agent: Any) -> None:
         """Auto-compact: summarize if the conversation exceeds the token limit.
 
-        Only triggers when over ``max_tokens``; otherwise no-op.
+        Check the normal response against the routed request budget. Legacy clients
+        without request accounting use their configured maximum.
         """
-        raw_messages = agent.messages.copy() if hasattr(agent, "messages") else []
-        messages = messages_to_dict_list(raw_messages)
+        from mnemoai.client.request_budget import RequestBudget
 
-        estimate = getattr(client, "_estimate_context_tokens", None)
-        estimated = estimate() if callable(estimate) else None
-        tokens = (
-            estimated if isinstance(estimated, int) else self.count_tokens(messages)
-        )
-        if tokens <= self.max_tokens:
-            return
+        budget = getattr(agent, "_request_budget", None)
+        if isinstance(budget, RequestBudget):
+            # The next route might change every tool binding. Never compact a
+            # completed turn based on the size of the entire registered catalog.
+            last = budget.last
+            if not budget.reported_over_limit():
+                return
+            actual = getattr(agent, "_last_input_tokens", None)
+            if not last or actual != last.get("reported_input"):
+                return
+            if self.evict_old_tool_results(agent):
+                client._log_eviction_checkpoint()
+                return
+        else:
+            estimate = getattr(client, "_estimate_context_tokens", None)
+            estimated = estimate() if callable(estimate) else None
+            tokens = (
+                estimated
+                if isinstance(estimated, int)
+                else self.count_tokens(
+                    messages_to_dict_list(list(getattr(agent, "messages", ())))
+                )
+            )
+            if tokens <= self.max_tokens:
+                return
 
         keep_recent = config.get("LLM", {}).get("KEEP_RECENT_MESSAGES", 6)
         await self._compact(client, model, agent, keep_recent=keep_recent)

@@ -76,12 +76,7 @@ LLM:
   MCP_CALL_TIMEOUT: 300 # Transport-layer timeout for one MCP tool call (s)
 ```
 
-**Token counting.** `TOKEN_COUNTING` tunes the local estimate used when no current
-provider measurement is available, including after resume/load or compaction.
-The footer, `/context`, `/usage`'s context line and restore preflight share this
-full-input estimate: live system prompt, steering/plan instructions, tool
-definitions, message text, reasoning, tool calls and approximate framing.
-Estimates are marked `~` in the footer and context notices.
+**Token counting.** `TOKEN_COUNTING` tunes local estimates used for the per-part breakdown and for sizing summary batches. The main-model context meter and automatic compaction use the selected request's model-specific count or the normal reply's reported usage. [Context accounting](../features/context.md)
 
 Repeated tool failures and unchanged reads are also checked before another
 execution: after three matching observations, the model is told to reuse the
@@ -105,7 +100,7 @@ request framing vary by model and provider. Text is tokenized with tiktoken's
 | `bedrock`, `sagemaker`, `litellm` | 1.35                  | `BEDROCK_MULTIPLIER`, …                     |
 | anything else                     | 1.35                  | `<TYPE>_MULTIPLIER`                         |
 
-`ollama` is the exception: no tokenizer is available, so the count is
+For Ollama, the local text estimate used for the breakdown is
 `len(text) / OLLAMA_CHARS_PER_TOKEN` (default `3.0`).
 
 `mlx` has no entry of its own and so takes the 1.35 fallback: one MLX server can

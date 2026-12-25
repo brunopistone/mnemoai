@@ -171,7 +171,7 @@ The default endpoint is `https://api.tokenfactory.nebius.com/v1`. Set `API_BASE`
 | Configuration task                                            | Interface                        |
 | ------------------------------------------------------------- | -------------------------------- |
 | Initial setup                                                 | `/config` → Nebius Token Factory |
-| Chat, vision, embeddings and area models                      | `/models`                         |
+| Chat, vision, embeddings and area models                      | `/models`                        |
 | Sampling, output budget, streaming and reasoning effort       | `/params`                        |
 | Enable routing, orchestration, review, RAG or episodic memory | `/features`                      |
 | Check the active configuration and credential presence        | `/doctor`                        |
@@ -224,8 +224,7 @@ selected model's actual context limit when setting `MAX_CONVERSATION_TOKENS`.
 The example above uses the Qwen Instruct model's 262,144-token window.
 
 Streaming requests explicitly request usage metadata. `/usage` records reported
-input/output and cached-input tokens; the context meter uses the last measured
-input count when available and marks local estimates with `~`.
+input/output and cached-input tokens. The context meter and compaction use the normal reply's reported input count.
 Nebius's cumulative per-chunk counters are normalized before aggregation, so the
 same input tokens are not counted again for each streamed fragment.
 
