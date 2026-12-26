@@ -9,6 +9,18 @@ from 1.0.0 on, breaking changes to the public surface (config keys, the
 
 ## [Unreleased]
 
+## [2.1.1] — 2026-12-26
+
+### Fixed
+
+- Keep streamed answer text complete in the terminal and on session replay when providers mix strings, text blocks, reasoning summaries or refusal messages. Reasoning received after an answer has entered scrollback is preserved in the saved conversation.
+- Preserve tool-call history across LiteLLM follow-ups and resumes. Honor configured timeouts, sampling settings and buffered replies, and propagate the provider's output-limit signal so MnemoAI can continue a truncated answer.
+- Handle SageMaker token events, split reasoning tags and first-token whitespace. Preserve complete UTF-8 records from NLP Cloud and avoid sending OCI an unsupported usage option.
+
+### Changed
+
+- CI now tests terminal scrollback during a window resize alongside the existing ripgrep tests. Contributor guidance requires automated coverage for each feature and fix, including the existing behavior it can affect.
+
 ## [2.1.0] — 2026-12-26
 
 ### Added

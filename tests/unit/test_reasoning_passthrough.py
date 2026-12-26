@@ -340,3 +340,15 @@ def test_recovered_reasoning_is_never_sent_back():
     )
     assert "reasoning_content" not in payload
     assert "reasoning" not in payload
+
+
+def test_chat_refusal_without_content_is_a_visible_answer(model):
+    text = "The requested result is unavailable."
+    delta = model._convert_chunk_to_generation_chunk(
+        _delta_chunk({"refusal": text}), AIMessageChunk, None
+    )
+    assert extract_content(delta.message) == (text, "")
+    response = model._create_chat_result({
+        "choices": [{"message": {"role": "assistant", "content": None, "refusal": text}}]
+    })
+    assert response.generations[0].message.content == text

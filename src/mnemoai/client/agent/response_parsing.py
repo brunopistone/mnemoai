@@ -10,7 +10,12 @@ agent keeps thin delegating methods over them, mirroring ``tool_formatting`` /
 """
 
 import re
-from typing import Optional
+
+# Plain-text models put this envelope at the start of a reply. A tag inside
+# an example in the answer is user-visible text.
+_LEADING_THOUGHT = re.compile(
+    r"^\s*<(think(?:ing)?)>(.*?)(?:</\1>|\Z)", re.DOTALL | re.IGNORECASE
+)
 
 
 def reasoning_content_text(block: dict) -> str:
@@ -43,15 +48,16 @@ def block_reasoning_text(block: dict) -> str | None:
     """Return provider-supplied reasoning or summary text; None identifies other blocks."""
     kind = block.get("type")
     if kind == "thinking":
-        return block.get("thinking", "")
+        return block.get("thinking") or ""
     if kind == "reasoning_content":
         return reasoning_content_text(block)
     if kind == "reasoning":
-        return reasoning_summary_text(block)
+        text = block.get("reasoning")
+        return text if isinstance(text, str) else reasoning_summary_text(block)
     return None
 
 
-def extract_thinking(response) -> Optional[str]:
+def extract_thinking(response) -> str | None:
     """Extract thinking/reasoning from a response, or None.
 
     Checks additional_kwargs, Bedrock content blocks, OpenAI Responses
@@ -76,13 +82,9 @@ def extract_thinking(response) -> Optional[str]:
 
     # 3. <think>/<thinking> tags in string content (Ollama raw).
     if isinstance(response.content, str):
-        match = re.search(
-            r"<think(?:ing)?>(.*?)</think(?:ing)?>",
-            response.content,
-            flags=re.DOTALL | re.IGNORECASE,
-        )
+        match = _LEADING_THOUGHT.match(response.content)
         if match:
-            return match.group(1).strip()
+            return match.group(2).strip()
 
     return None
 
@@ -103,21 +105,28 @@ def was_truncated_by_tokens(response) -> bool:
     return isinstance(finish, str) and finish.lower() in ("length", "max_tokens")
 
 
+def visible_block_text(block) -> str:
+    """LangChain content lists may mix bare strings and text blocks."""
+    if isinstance(block, str):
+        return block
+    if not isinstance(block, dict):
+        return ""
+    kind = block.get("type", "text")
+    if kind == "refusal":
+        text = block.get("refusal")
+    elif kind in ("text", "output_text"):
+        text = block.get("text")
+    else:
+        return ""
+    return text if isinstance(text, str) else ""
+
+
 def extract_visible(content) -> str:
     """Extract visible text, stripping <think>/<thinking> tags."""
     if isinstance(content, str):
-        return re.sub(
-            r"<think(?:ing)?>.*?</think(?:ing)?>",
-            "",
-            content,
-            flags=re.DOTALL | re.IGNORECASE,
-        ).strip()
+        return _LEADING_THOUGHT.sub("", content, count=1).strip()
     if isinstance(content, list):
-        return "".join(
-            block.get("text", "")
-            for block in content
-            if isinstance(block, dict) and block.get("type") == "text"
-        )
+        return "".join(visible_block_text(block) for block in content)
     return ""
 
 
@@ -130,15 +139,11 @@ def extract_content(chunk) -> tuple[str, str]:
     if isinstance(raw_content, list):
         # Bedrock / Responses content blocks.
         for block in raw_content:
-            if isinstance(block, dict):
-                block_type = block.get("type", "")
-                thought = block_reasoning_text(block)
-                if thought is not None:
-                    reasoning_content += thought
-                elif block_type == "text":
-                    chunk_content += block.get("text", "")
-                elif "text" in block:
-                    chunk_content += block["text"]
+            thought = block_reasoning_text(block) if isinstance(block, dict) else None
+            if thought is not None:
+                reasoning_content += thought
+            else:
+                chunk_content += visible_block_text(block)
     else:
         chunk_content = str(raw_content) if raw_content else ""
 
@@ -147,9 +152,5 @@ def extract_content(chunk) -> tuple[str, str]:
         reasoning = chunk.additional_kwargs.get("reasoning_content", "")
         if reasoning:
             reasoning_content = reasoning
-
-    # Strip a stray </think> tag some models include.
-    if "</think>" in chunk_content:
-        chunk_content = chunk_content.replace("</think>", "").strip()
 
     return chunk_content, reasoning_content

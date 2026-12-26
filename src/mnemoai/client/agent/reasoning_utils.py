@@ -11,6 +11,8 @@ import copy
 import re
 from typing import Any, Dict, get_args
 
+from mnemoai.client.agent.response_parsing import visible_block_text
+
 
 def disable_boolean_reasoning(model) -> Dict[str, Any]:
     """Disable a declared boolean toggle without adding other provider options."""
@@ -148,20 +150,7 @@ def extract_visible_text(content) -> str:
     Bedrock-style content blocks (list of typed dicts).
     """
     if isinstance(content, list):
-        parts = []
-        for block in content:
-            value = (
-                block
-                if isinstance(block, str)
-                else (
-                    block.get("text")
-                    if isinstance(block, dict) and block.get("type") == "text"
-                    else None
-                )
-            )
-            if isinstance(value, str):
-                parts.append(value)
-        content = "".join(parts)
+        content = "".join(visible_block_text(block) for block in content)
 
     text = content if isinstance(content, str) else ""
     text = re.sub(

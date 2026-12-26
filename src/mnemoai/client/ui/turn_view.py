@@ -11,6 +11,11 @@ import time
 from functools import partial
 from io import StringIO
 
+from mnemoai.client.agent.response_parsing import (
+    extract_thinking,
+    extract_visible,
+    visible_block_text,
+)
 from mnemoai.utils.formatting.code_formatter import CodeFormatter
 from mnemoai.utils.review_protocol import feedback_summary, is_feedback
 from mnemoai.utils.write_request import write_text
@@ -684,11 +689,7 @@ def _visible_text(content) -> str:
     if isinstance(content, str):
         return content.strip()
     if isinstance(content, list):
-        return "".join(
-            b.get("text", "")
-            for b in content
-            if isinstance(b, dict) and (b.get("type") == "text" or "text" in b)
-        ).strip()
+        return "".join(visible_block_text(block) for block in content).strip()
     return ""
 
 
@@ -797,9 +798,7 @@ def render_conversation(messages: list) -> str:
             if text:
                 out.append(f"{_USER_PROMPT}{text}")
         elif cls == "AIMessage":
-            reasoning = (getattr(msg, "additional_kwargs", {}) or {}).get(
-                "reasoning_content"
-            )
+            reasoning = extract_thinking(msg)
             if reasoning and reasoning.strip():
                 # Duration isn't persisted; show the block without a time.
                 out.append(_bordered("Thought…", reasoning.strip()))
@@ -810,7 +809,7 @@ def render_conversation(messages: list) -> str:
                     out.append(
                         render_tool_call(tc.get("name", "tool"), tc.get("args") or {})
                     )
-            answer = _visible_text(content)
+            answer = extract_visible(content).strip()
             if answer:
                 # Render through the live formatter so a loaded answer matches a
                 # freshly-streamed one (markdown, code highlighting, no raw

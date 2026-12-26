@@ -5,6 +5,7 @@ from typing import Any, Optional
 
 from langchain_core.callbacks import BaseCallbackHandler
 
+from mnemoai.client.agent.response_parsing import visible_block_text
 from mnemoai.client.ui.spinner import Spinner
 
 
@@ -50,12 +51,7 @@ class StreamingCallbackHandler(BaseCallbackHandler):
         """
         content = getattr(message, "content", None)
         if isinstance(content, list):
-            return any(
-                isinstance(b, dict)
-                and (b.get("type") == "text" or "text" in b)
-                and str(b.get("text", "")).strip()
-                for b in content
-            )
+            return any(visible_block_text(block).strip() for block in content)
         if isinstance(content, str):
             return bool(content.strip())
         return bool(token and str(token).strip())

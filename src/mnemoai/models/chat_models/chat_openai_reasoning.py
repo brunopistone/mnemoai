@@ -116,13 +116,17 @@ def _raw_choices(response: Any) -> list[Any]:
     return []
 
 
-def _attach_reasoning(message: Any, *payloads: Any) -> None:
-    """Normalize any found reasoning onto `additional_kwargs`, first hit wins."""
+def _restore_chat_fields(message: Any, payload: Any, choice: Any) -> None:
+    """Restore fields that Chat Completions sends separately from content."""
+    if not message.content and isinstance(payload, Mapping):
+        refusal = payload.get("refusal")
+        if isinstance(refusal, str) and refusal:
+            message.content = refusal
     kwargs = getattr(message, "additional_kwargs", None)
     if kwargs is None or kwargs.get("reasoning_content"):
         return  # already set (a future adapter may extract it itself)
-    for payload in payloads:
-        text = reasoning_text(payload)
+    for source in (payload, choice):
+        text = reasoning_text(source)
         if text:
             kwargs["reasoning_content"] = text
             return
@@ -133,11 +137,13 @@ class ChatOpenAIReasoning(ChatOpenAI):
 
     def _convert_chunk_to_generation_chunk(self, chunk: Any, *args: Any, **kwargs: Any):
         """Streamed path (sync + async share it); `chunk` is already a dict."""
-        generation_chunk = super()._convert_chunk_to_generation_chunk(chunk, *args, **kwargs)
+        generation_chunk = super()._convert_chunk_to_generation_chunk(
+            chunk, *args, **kwargs
+        )
         if generation_chunk is None or generation_chunk.message is None:
             return generation_chunk
         choice = _first_choice(chunk)
-        _attach_reasoning(generation_chunk.message, choice.get("delta"), choice)
+        _restore_chat_fields(generation_chunk.message, choice.get("delta"), choice)
         return generation_chunk
 
     def _create_chat_result(self, response: Any, generation_info: Any = None):
@@ -149,5 +155,5 @@ class ChatOpenAIReasoning(ChatOpenAI):
         for generation, choice in zip(result.generations, choices):
             if not isinstance(choice, Mapping):
                 continue
-            _attach_reasoning(generation.message, choice.get("message"), choice)
+            _restore_chat_fields(generation.message, choice.get("message"), choice)
         return result
