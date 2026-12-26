@@ -9,8 +9,8 @@ import pytest
 from langchain_core.messages import AIMessage
 
 from mnemoai.client.agent.supervised_turn import budget_for
-from mnemoai.client.review import Reviewer
-from mnemoai.client.session_log import read_session
+from mnemoai.client.reviews.review import Reviewer
+from mnemoai.client.sessions.session_log import read_session
 from mnemoai.utils.config import config
 from mnemoai.utils.review_protocol import is_feedback
 

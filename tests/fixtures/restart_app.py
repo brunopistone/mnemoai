@@ -21,7 +21,7 @@ from mnemoai.client.agent.agent import LangGraphAgent
 from mnemoai.client.agent.agent_activity import AgentActivityStore
 from mnemoai.client.client import LangGraphClient
 from mnemoai.client.managers.agent_conversation_manager import AgentConversationManager
-from mnemoai.client.session_log import SessionLog
+from mnemoai.client.sessions.session_log import SessionLog
 from mnemoai.client.ui import chat_interface
 from mnemoai.client.ui.chat_interface import ChatInterface
 from mnemoai.utils.config import config

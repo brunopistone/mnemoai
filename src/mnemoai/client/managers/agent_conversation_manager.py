@@ -8,9 +8,9 @@ import threading
 from datetime import date
 from typing import Any, Dict, List
 
-from mnemoai.client import usage_tracker
 from mnemoai.client.agent import response_parsing, stream_policy
 from mnemoai.client.agent.subagents import available_subagents_block
+from mnemoai.client.context import usage_tracker
 from mnemoai.client.memory.skill_store import (
     SkillStore,
     format_available_skills,
@@ -645,7 +645,7 @@ class AgentConversationManager:
         Falls back to the client-independent blocks when no client is available.
         """
         if client is not None:
-            from mnemoai.client.context_injection import build_session_blocks
+            from mnemoai.client.context.context_injection import build_session_blocks
 
             try:
                 return build_session_blocks(client, include_playbook=True)
@@ -683,7 +683,7 @@ class AgentConversationManager:
         Check the normal response against the routed request budget. Legacy clients
         without request accounting use their configured maximum.
         """
-        from mnemoai.client.request_budget import RequestBudget
+        from mnemoai.client.context.request_budget import RequestBudget
 
         budget = getattr(agent, "_request_budget", None)
         if isinstance(budget, RequestBudget):

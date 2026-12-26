@@ -51,11 +51,11 @@ from prompt_toolkit.widgets import (
     TextArea,
 )
 
-from mnemoai.client import file_mentions
 from mnemoai.client.agent import ask_user
 from mnemoai.client.agent.agent_activity import glance_runs
 from mnemoai.client.pending_input import PendingInput
 from mnemoai.client.ui import notify, review_view, turn_view
+from mnemoai.client.workspace import file_mentions
 from mnemoai.utils.radio_select import commit_paging, highlighted_value, widget_bindings
 
 # Override the default reverse-video bottom-toolbar so the pinned status/queue

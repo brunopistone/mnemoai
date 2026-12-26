@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from mnemoai.client.file_checkpoints import Checkpoints
+    from mnemoai.client.workspace.file_checkpoints import Checkpoints
 
 _current: "ContextVar[ToolServerState | None]" = ContextVar(
     "mnemoai_tool_server", default=None

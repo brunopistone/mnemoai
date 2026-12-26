@@ -236,7 +236,7 @@ class TestExternalMcpChecks:
     def test_connecting_is_informational_not_a_false_failure(self, monkeypatch):
         from types import SimpleNamespace
 
-        from mnemoai.client.mcp_startup import ServerStatus
+        from mnemoai.client.mcp.mcp_startup import ServerStatus
 
         monkeypatch.setattr(doctor, "_declared_mcp_servers", lambda: ["browser"])
         client = SimpleNamespace(mcp_client=SimpleNamespace(

@@ -325,7 +325,7 @@ def test_all_urls_are_checked_before_extract_request(tavily, monkeypatch):
 def test_real_mcp_schema_and_optional_web_tools(provider, extra):
     from langchain_core.utils.function_calling import convert_to_openai_tool
 
-    from mnemoai.client.mcp_tool_wrapper import MCPToolWrapper
+    from mnemoai.client.mcp.mcp_tool_wrapper import MCPToolWrapper
 
     mcp = FastMCP("provider-schema")
     register_web_search_tools(mcp, provider, "test-key", include_web_tools=extra)

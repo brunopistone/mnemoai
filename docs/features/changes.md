@@ -9,8 +9,8 @@ open, and which did it change?
 Files this session
 
   Changed (2)
-    ✎ tests/unit/test_diff_report.py      1 edit
-    ✎ src/mnemoai/client/diff_report.py   2 edits · 1 read
+    ✎ tests/unit/workspace/test_diff_report.py      1 edit
+    ✎ src/mnemoai/client/workspace/diff_report.py   2 edits · 1 read
 
   Attached with @ (1)
     @ docs/guides/usage.md                attached
@@ -43,7 +43,7 @@ files this conversation wrote**:
 ```
 Changes in ~/development/mnemoai (dev)
 
-  ✎ src/mnemoai/client/diff_report.py        +402    new
+  ✎ src/mnemoai/client/workspace/diff_report.py        +402    new
   ✎ src/mnemoai/client/ui/chat_interface.py  +24 -1
   ✎ CHANGELOG.md                             +31
     docs/guides/usage.md                     +6 -2

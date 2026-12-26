@@ -96,6 +96,7 @@ lead to the corresponding topic.
 - [OpenAI](configuration/models.md#openai)
 
 <a id="nebius-token-factory"></a>
+- [Google Gemini (AI Studio)](configuration/models.md#google-gemini-api)
 - [Nebius Token Factory](configuration/models.md#nebius-token-factory)
 
 <a id="local-openai-compatible-servers-llamacpp-lm-studio-vllm"></a>

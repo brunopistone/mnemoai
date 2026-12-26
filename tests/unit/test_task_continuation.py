@@ -31,7 +31,7 @@ from mnemoai.client.agent.task_continuation import (
 )
 from mnemoai.client.client import LangGraphClient
 from mnemoai.client.managers.agent_conversation_manager import AgentConversationManager
-from mnemoai.client.session_log import SessionLog, read_session
+from mnemoai.client.sessions.session_log import SessionLog, read_session
 
 
 def _agent(tmp_path, *, repeat=False, steps=7):

@@ -7,8 +7,8 @@ import numpy as np
 
 from mnemoai.utils.atomic_write import atomic_write_json
 from mnemoai.utils.config import config
-from mnemoai.utils.embedding_integrity import require_clean_vectors
 from mnemoai.utils.logger import logger
+from mnemoai.utils.retrieval.embedding_integrity import require_clean_vectors
 
 
 class VectorStoreController:

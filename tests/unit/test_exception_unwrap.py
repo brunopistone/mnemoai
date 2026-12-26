@@ -212,7 +212,7 @@ class _OkWrapper:
 @pytest.fixture
 def reported(monkeypatch):
     """Capture what the user is shown and what reaches the log file."""
-    from mnemoai.client import mcp_tool_wrapper as mod
+    from mnemoai.client.mcp import mcp_tool_wrapper as mod
 
     printed, records = [], []
 

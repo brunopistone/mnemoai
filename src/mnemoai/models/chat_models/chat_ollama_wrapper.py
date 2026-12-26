@@ -1,8 +1,8 @@
 from langchain_ollama import ChatOllama
 from pydantic import Field, PrivateAttr
 
-from mnemoai.models.ollama_tokens import OllamaTokenCounter
 from mnemoai.models.provider_params import DEFAULT_OLLAMA_NUM_BATCH
+from mnemoai.models.providers.ollama_tokens import OllamaTokenCounter
 
 
 class ChatOllamaWrapper(ChatOllama):

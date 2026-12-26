@@ -8,8 +8,8 @@ import pytest
 import yaml
 from langchain_core.messages import AIMessage, HumanMessage
 
-from mnemoai.client import restart_state
 from mnemoai.client.client import LangGraphClient
+from mnemoai.client.sessions import restart_state
 from mnemoai.utils.config import config
 
 pytestmark = pytest.mark.integration

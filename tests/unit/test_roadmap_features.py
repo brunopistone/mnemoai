@@ -7,7 +7,9 @@ import pytest
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, HumanMessage
 
-from mnemoai.client import batch, durable_task, hooks, session_log
+from mnemoai.client import batch, hooks
+from mnemoai.client.sessions import session_log
+from mnemoai.client.tasks import durable_task
 from tests.assertions import require_instance, require_value
 
 
@@ -178,7 +180,7 @@ def test_restart_after_unacknowledged_write_and_two_workers(isolated):
     child = """
 import os
 from pathlib import Path
-from mnemoai.client.durable_task import Task
+from mnemoai.client.tasks.durable_task import Task
 task = Task.start("Collect both reports and save the result.")
 task.worker("first", "running", "explore\\nfirst assignment")
 task.worker("second", "running", "explore\\nsecond assignment")
@@ -273,7 +275,7 @@ def test_budget_includes_pending_prompt_steering_schema_and_reply(monkeypatch):
     from langchain_core.messages import SystemMessage
     from langchain_core.tools import StructuredTool
 
-    from mnemoai.client.request_budget import RequestBudget
+    from mnemoai.client.context.request_budget import RequestBudget
     from mnemoai.utils.config import config
 
     monkeypatch.setattr(
@@ -413,7 +415,7 @@ def test_recovered_push_checks_the_original_ref_and_commit(isolated):
 def test_pull_request_recovery_requires_matching_remote_head_and_title(
     isolated, monkeypatch
 ):
-    from mnemoai.client import task_git
+    from mnemoai.client.tasks import task_git
 
     oid = "a" * 40
     observations = []

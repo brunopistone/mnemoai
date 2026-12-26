@@ -11,7 +11,7 @@ from urllib.request import urlopen
 import pytest
 from mcp.types import TextContent
 
-from mnemoai.client.remote_mcp import RemoteServer
+from mnemoai.client.mcp.remote_mcp import RemoteServer
 
 
 @pytest.fixture

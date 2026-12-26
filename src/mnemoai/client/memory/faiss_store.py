@@ -11,20 +11,20 @@ from mnemoai.client.memory.similarity import (
     l2_normalize,
 )
 from mnemoai.utils.atomic_write import atomic_write_text
-from mnemoai.utils.bm25 import BM25
 from mnemoai.utils.config import config
-from mnemoai.utils.embedding_integrity import (
+from mnemoai.utils.logger import logger
+from mnemoai.utils.retrieval.bm25 import BM25
+from mnemoai.utils.retrieval.embedding_integrity import (
     discard_faiss_repair_state,
     load_faiss_pair,
     mark_faiss_clean,
     require_clean_vectors,
 )
-from mnemoai.utils.hybrid_search import (
+from mnemoai.utils.retrieval.hybrid_search import (
     candidate_count,
     normalized_bm25_candidates,
     rank_with_similarity,
 )
-from mnemoai.utils.logger import logger
 
 
 class FAISSEpisodicStore:

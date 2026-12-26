@@ -19,7 +19,7 @@ python -m pytest tests/unit
 MNEMOAI_CONFIG=/path/to/config.yaml python -m pytest -m integration
 
 # Run a single file
-python -m pytest tests/unit/test_bm25.py
+python -m pytest tests/unit/retrieval/test_bm25.py
 ```
 
 When adding new code, keep import-time side effects independent of `config.yaml` so the module stays unit-testable.

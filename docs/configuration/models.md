@@ -120,6 +120,33 @@ MODEL_ID:
 # Requires OPENAI_API_KEY environment variable
 ```
 
+## Google Gemini API (AI Studio) { #google-gemini-api }
+
+Choose **Google Gemini (AI Studio)** in `/config` for a new setup, or use `/models` to select Gemini for a single role. Chat, vision, embeddings and area overrides all use `TYPE: gemini`. Use `/models browse` to see the model IDs available to your key. A model's availability and quota depend on your Google project.
+
+Set `GEMINI_API_KEY` or `GOOGLE_API_KEY` in the environment, or enter the path to a plain-text key file in the wizard. For mixed-provider configurations, set `API_KEY_FILE` in each Gemini role that needs it. Area models inherit the chat connection when they use the same provider. Credential precedence is the configured file, a per-model `API_KEY`, `GOOGLE_API_KEY`, then `GEMINI_API_KEY`.
+
+```yaml
+MODEL_ID:
+  TYPE: gemini
+  NAME: gemini-3.5-flash-lite
+  API_KEY_FILE: ~/credentials/gemini.txt
+  MAX_TOKENS: 8192
+  STREAM: true
+VISION_MODEL_ID:
+  TYPE: gemini
+  NAME: gemini-3.5-flash-lite
+  API_KEY_FILE: ~/credentials/gemini.txt
+RAG:
+  EMBED_MODEL_ID:
+    TYPE: gemini
+    NAME: gemini-embedding-2
+    API_KEY_FILE: ~/credentials/gemini.txt
+    DIMENSION: 768
+```
+
+The bundled `config.yaml.gemini.example` is a complete profile. `REASONING: true` requests Google's thought summaries. `REASONING_EFFORT` selects a thinking level on models that support it. Tool-call signatures are retained when continuing a saved conversation. Context preflight uses Google's `countTokens` API with the system instructions, selected tools, and messages. When counting is unavailable, compaction uses usage from the normal reply. [Gemini API documentation](https://ai.google.dev/gemini-api/docs)
+
 ## Nebius Token Factory { #nebius-token-factory }
 
 MnemoAI supports Nebius Token Factory for chat, vision, embeddings and per-area

@@ -38,7 +38,7 @@ from langgraph.errors import GraphRecursionError
 from langgraph.graph import END, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 
-from mnemoai.client import hooks, usage_tracker
+from mnemoai.client import hooks
 from mnemoai.client.agent import (
     ask_user,
     cancellation,
@@ -70,12 +70,13 @@ from mnemoai.client.agent.reasoning_utils import (
     without_reasoning,
 )
 from mnemoai.client.agent.router import ROUTE_TOOLS, QueryRouter, is_trivial_query
-from mnemoai.client.file_ledger import FileLedger
+from mnemoai.client.context import usage_tracker
+from mnemoai.client.context.usage_tracker import UsageTracker
 from mnemoai.client.memory.playbook_context import (
     refresh_messages as refresh_playbook_messages,
 )
 from mnemoai.client.ui import review_view, turn_view
-from mnemoai.client.usage_tracker import UsageTracker
+from mnemoai.client.workspace.file_ledger import FileLedger
 from mnemoai.models import prompt_cache
 from mnemoai.utils import execution_context
 from mnemoai.utils.config import config
@@ -121,12 +122,12 @@ _DIAGNOSTIC_PROBE_SECONDS = 15.0
 
 
 if TYPE_CHECKING:
-    from mnemoai.client.durable_task import Task
-    from mnemoai.client.provenance import ProvenanceLog
-    from mnemoai.client.request_budget import RequestBudget
-    from mnemoai.client.review_evidence import Capture
-    from mnemoai.client.session_log import SessionLog
-    from mnemoai.client.work_review import WorkReview
+    from mnemoai.client.context.request_budget import RequestBudget
+    from mnemoai.client.reviews.review_evidence import Capture
+    from mnemoai.client.reviews.work_review import WorkReview
+    from mnemoai.client.sessions.session_log import SessionLog
+    from mnemoai.client.tasks.durable_task import Task
+    from mnemoai.client.workspace.provenance import ProvenanceLog
 
 
 class AgentState(TypedDict):

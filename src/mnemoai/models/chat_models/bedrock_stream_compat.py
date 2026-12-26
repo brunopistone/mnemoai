@@ -32,7 +32,7 @@ other family, and being on the common path means it can't rot unnoticed.
 
 from typing import Any
 
-from mnemoai.models.aws_connections import recycle_idle_connections
+from mnemoai.models.providers.aws_connections import recycle_idle_connections
 from mnemoai.utils.logger import logger
 
 # Both carry a single block payload that langchain-aws indexes with [0].

@@ -8,11 +8,11 @@ from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from PIL import Image
 
 from mnemoai.client.agent.agent import LangGraphAgent
-from mnemoai.models import nebius
 from mnemoai.models.chat_models.chat_nebius import ChatNebius
 from mnemoai.models.controllers.embeddings_controller import EmbeddingsController
 from mnemoai.models.controllers.llm_controller import LangChainLLMController
 from mnemoai.models.controllers.vision_model_controller import VisionModelController
+from mnemoai.models.providers import nebius
 from mnemoai.utils.config import config
 
 pytestmark = [

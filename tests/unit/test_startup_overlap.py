@@ -20,7 +20,7 @@ from mcp.types import Tool
 
 import mnemoai.client.client as client_mod
 from mnemoai.client.client import LangGraphClient
-from mnemoai.client.mcp_tool_wrapper import MCPToolWrapper, MultiMCPClient
+from mnemoai.client.mcp.mcp_tool_wrapper import MCPToolWrapper, MultiMCPClient
 from mnemoai.client.ui.streaming_callback import StreamingCallbackHandler
 
 _BARRIER_TIMEOUT = 5.0

@@ -47,7 +47,7 @@ import threading
 from pathlib import Path
 from typing import Any, Dict, List, NamedTuple, Optional, Tuple
 
-from mnemoai.server.tools.shell_state import bash_path
+from mnemoai.server.tools.shell.shell_state import bash_path
 from mnemoai.utils.console import print_error
 from mnemoai.utils.logger import logger
 from mnemoai.utils.paths import hooks_config_path

@@ -6,7 +6,7 @@ import pytest
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
 from langchain_core.tools import ToolException
 
-from mnemoai.client import learned
+from mnemoai.client.memory import learned
 from mnemoai.client.memory.playbook_records import PlaybookEntry
 from mnemoai.client.memory.playbook_store import PlaybookStore
 from mnemoai.client.memory.reflector import Reflector

@@ -7,20 +7,23 @@ from mnemoai.client.memory.similarity import (
     l2_normalize,
     squared_l2_to_unit,
 )
-from mnemoai.utils.bm25 import BM25
-from mnemoai.utils.chroma_client import PRECOMPUTED_EMBEDDINGS, persistent_client
 from mnemoai.utils.config import config
-from mnemoai.utils.embedding_integrity import (
+from mnemoai.utils.logger import logger
+from mnemoai.utils.retrieval.bm25 import BM25
+from mnemoai.utils.retrieval.chroma_client import (
+    PRECOMPUTED_EMBEDDINGS,
+    persistent_client,
+)
+from mnemoai.utils.retrieval.embedding_integrity import (
     mark_chroma_clean,
     prepare_chroma,
     require_clean_vectors,
 )
-from mnemoai.utils.hybrid_search import (
+from mnemoai.utils.retrieval.hybrid_search import (
     candidate_count,
     normalized_bm25_candidates,
     rank_with_similarity,
 )
-from mnemoai.utils.logger import logger
 
 
 class ChromaEpisodicStore:

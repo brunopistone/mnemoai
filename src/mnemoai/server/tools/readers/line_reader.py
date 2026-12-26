@@ -2,11 +2,11 @@
 
 import json
 
+from mnemoai.server.tools.files.file_encoding import bom_encoding
 from mnemoai.utils.config import config
 from mnemoai.utils.logger import logger
 
 from .. import binary_file_error, count_tokens, looks_like_binary, validate_file_path
-from ..file_encoding import bom_encoding
 from .bounded_lines import count_lines, selected_lines
 
 

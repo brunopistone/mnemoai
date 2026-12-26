@@ -12,7 +12,7 @@ from langchain_core.messages import AIMessage
 from mnemoai.client.agent import stream_policy
 from mnemoai.client.agent.agent import LangGraphAgent
 from mnemoai.client.agent.router import QueryRouter
-from mnemoai.client.usage_tracker import UsageTracker
+from mnemoai.client.context.usage_tracker import UsageTracker
 
 
 def test_cancelled_auxiliary_call_never_starts():

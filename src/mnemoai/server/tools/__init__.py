@@ -15,7 +15,7 @@ def looks_like_binary(path: str) -> bool:
     bytes / a high ratio of non-text bytes. Used by the text readers to fail
     fast with a helpful message rather than a raw UnicodeDecodeError.
     """
-    from .file_encoding import bom_encoding
+    from mnemoai.server.tools.files.file_encoding import bom_encoding
 
     if path.lower().endswith(IMAGE_EXTENSIONS):
         return True

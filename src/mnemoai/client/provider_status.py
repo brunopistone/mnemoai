@@ -45,10 +45,20 @@ class CatalogModel:
         if self.capabilities is None:
             capabilities = tone("capabilities unknown", "warning")
         else:
-            capabilities = ", ".join(
-                tone(cap, "capability" if cap in {"vision", "thinking", "embedding"} else "ready")
-                for cap in sorted(self.capabilities)
-            ) or "no advertised capabilities"
+            capabilities = (
+                ", ".join(
+                    tone(
+                        cap,
+                        (
+                            "capability"
+                            if cap in {"vision", "thinking", "embedding"}
+                            else "ready"
+                        ),
+                    )
+                    for cap in sorted(self.capabilities)
+                )
+                or "no advertised capabilities"
+            )
         limit = f" · advertised context {self.context:,}" if self.context else ""
         return f"{tone(self.name, 'identifier')} · {capabilities}{limit}"
 
@@ -72,6 +82,8 @@ def endpoint_label(settings):
     from urllib.parse import urlsplit
 
     kind = str(settings.get("TYPE") or "ollama").lower()
+    if kind == "gemini":
+        return "generativelanguage.googleapis.com"
     if kind in {"bedrock", "mantle", "sagemaker"}:
         return str(settings.get("REGION") or "AWS default region")
     url = settings.get("API_BASE") or settings.get("ENDPOINT_URL")
@@ -87,7 +99,43 @@ def _ollama_base(settings):
     return f"http://{settings.get('HOST', 'localhost')}:{settings.get('PORT', 11434)}"
 
 
+def _gemini_model(row):
+    name = row["name"].removeprefix("models/")
+    methods = row.get("supportedGenerationMethods") or []
+    capabilities = set()
+    if "embedContent" in methods:
+        capabilities.add("embedding")
+    if "generateContent" in methods:
+        # The Developer API lists specialised media generators alongside chat.
+        # Its general-purpose Gemini Flash and Pro models accept image input.
+        if name.startswith(("gemini-", "gemma-")) and not any(
+            part in name
+            for part in ("-image", "-tts", "-audio", "-robotics", "-computer-use")
+        ):
+            capabilities.add("completion")
+            if re.match(r"gemini-(?:[0-9.]+-)?(?:flash|pro)(?:-|$)", name):
+                capabilities.add("vision")
+        if row.get("thinking"):
+            capabilities.add("thinking")
+    limit = row.get("inputTokenLimit")
+    return CatalogModel(
+        name,
+        frozenset(capabilities),
+        limit if type(limit) is int and limit > 0 else None,
+    )
+
+
 def describe_model(settings, model):
+    if str(settings.get("TYPE", "")).lower() == "gemini":
+        from mnemoai.models.providers import gemini
+
+        response = httpx.get(
+            gemini.model_url(model.name),
+            headers={"x-goog-api-key": gemini.api_key(settings)},
+            timeout=5,
+        )
+        response.raise_for_status()
+        return _gemini_model(response.json())
     if str(settings.get("TYPE") or "ollama").lower() != "ollama":
         return model
     response = httpx.post(
@@ -112,6 +160,34 @@ def catalog(settings):
     """Explicit lookup. A provider that only lists IDs leaves capabilities unknown."""
     kind = str(settings.get("TYPE") or "ollama").lower()
     result = {}
+    if kind == "gemini":
+        from mnemoai.models.providers import gemini
+
+        headers = {"x-goog-api-key": gemini.api_key(settings)}
+        params = {"pageSize": "100"}
+        seen = set()
+        while True:
+            response = httpx.get(
+                gemini.MODELS_URL,
+                headers=headers,
+                params=params,
+                timeout=10,
+                follow_redirects=False,
+            )
+            response.raise_for_status()
+            doc = response.json()
+            for row in doc.get("models", []):
+                if isinstance(row.get("name"), str) and row["name"].isprintable():
+                    model = _gemini_model(row)
+                    result[model.name] = model
+            token = doc.get("nextPageToken")
+            if not token:
+                break
+            if token in seen or len(seen) >= 99:
+                raise ValueError("Invalid Gemini model catalog pagination")
+            seen.add(token)
+            params["pageToken"] = token
+        return sorted(result.values(), key=lambda item: item.name.casefold())
     if kind == "bedrock":
         import boto3
         from botocore.exceptions import ClientError
@@ -149,7 +225,7 @@ def catalog(settings):
         elif kind in {"openai", "mlx", "nebius"}:
             key = settings.get("API_KEY")
             if kind == "nebius":
-                from mnemoai.models import nebius
+                from mnemoai.models.providers import nebius
 
                 base, key = nebius.base_url(settings), nebius.api_key(settings)
             elif kind == "mlx":
@@ -254,7 +330,8 @@ def model_inspection(document, section="MODEL_ID", *, discover=True):
         )
         source += " · connection from " + (
             f"AREA_MODELS.{section}"
-            if explicit & {"TYPE", "HOST", "API_BASE", "ENDPOINT_URL", "REGION"}
+            if explicit
+            & {"TYPE", "HOST", "API_BASE", "ENDPOINT_URL", "REGION", "API_KEY_FILE"}
             else "MODEL_ID"
         )
     if discover and settings.get("NAME"):
@@ -269,7 +346,15 @@ def model_inspection(document, section="MODEL_ID", *, discover=True):
         f"Protocol: {settings.get('API_PROTOCOL', '(provider default)')}",
         f"Configured conversation context: {document.get('MAX_CONVERSATION_TOKENS', '(default)')} · output limit: {settings.get('MAX_TOKENS', '(provider default)')}",
     ]
-    if settings.get("API_KEY"):
+    if kind == "gemini":
+        from mnemoai.models.providers import gemini
+
+        try:
+            gemini.api_key(settings)
+            lines.append("Gemini API key: configured")
+        except ValueError as exc:
+            lines.append(str(exc))
+    elif settings.get("API_KEY"):
         lines.append("API key: configured")
     elif kind in {"nebius", "openai"}:
         key = "NEBIUS_API_KEY" if kind == "nebius" else "OPENAI_API_KEY"

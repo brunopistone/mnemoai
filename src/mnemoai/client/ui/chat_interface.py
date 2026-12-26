@@ -15,16 +15,10 @@ from prompt_toolkit.formatted_text import HTML
 from prompt_toolkit.history import InMemoryHistory
 
 from mnemoai import app_version
-from mnemoai.client import (
-    context_report,
-    file_ledger,
-    file_mentions,
-    learned,
-    restart_state,
-    review,
-)
 from mnemoai.client.agent import auto_approve, mid_turn
 from mnemoai.client.agent.reasoning_utils import extract_visible_text
+from mnemoai.client.context import context_report
+from mnemoai.client.memory import learned
 from mnemoai.client.memory.episodic_memory import (
     extract_tools_from_messages,
     is_task_successful,
@@ -32,6 +26,8 @@ from mnemoai.client.memory.episodic_memory import (
 from mnemoai.client.memory.memory_store import MemoryStore
 from mnemoai.client.memory.reflector import current_turn_messages
 from mnemoai.client.memory.skill_store import SkillStore
+from mnemoai.client.reviews import review
+from mnemoai.client.sessions import restart_state
 from mnemoai.client.ui import notify, review_view, screen, status_bar, turn_view
 from mnemoai.client.ui.command_feedback import (
     mcp_startup_hint,
@@ -50,6 +46,7 @@ from mnemoai.client.ui.tui import (
     select_from_list,
 )
 from mnemoai.client.user_commands import UserCommandStore
+from mnemoai.client.workspace import file_ledger, file_mentions
 from mnemoai.models.area_models import AREAS
 from mnemoai.utils.config import config
 from mnemoai.utils.configurator import (
@@ -1560,7 +1557,7 @@ class ChatInterface:
             or query == "/worktree"
             or query.startswith("/worktree ")
         ):
-            from mnemoai.client import workspace_ui
+            from mnemoai.client.workspace import workspace_ui
 
             try:
                 print(
@@ -1572,7 +1569,7 @@ class ChatInterface:
                 print_error(str(exc))
             return None
         if query == "/diff --side":
-            from mnemoai.client import workspace_ui
+            from mnemoai.client.workspace import workspace_ui
 
             recent = self.client.agent.messages[-24:]
             workspace_ui.diff_pane(
@@ -1585,7 +1582,7 @@ class ChatInterface:
             )
             return None
         if query == "/checkpoints" or query.startswith("/checkpoints "):
-            from mnemoai.client.file_checkpoints import Checkpoints
+            from mnemoai.client.workspace.file_checkpoints import Checkpoints
 
             store = Checkpoints(Path.cwd())
             op, _, ident = query[len("/checkpoints") :].strip().partition(" ")
@@ -1613,7 +1610,7 @@ class ChatInterface:
                 print_error(str(exc))
             return None
         if query == "/task" or query.startswith("/task "):
-            from mnemoai.client.durable_task import command
+            from mnemoai.client.tasks.durable_task import command
 
             try:
                 prompt = command(self.client, query[5:].strip())
@@ -1852,7 +1849,7 @@ class ChatInterface:
             query = f"/mcp prompt {fields[1]} {fields[2]} {arguments}".rstrip()
         if query.lower() == "/mcp" or query.lower().startswith("/mcp "):
             if len(query.split()) > 1 and query.split()[1].lower() in {"add", "inspect", "retry", "resources", "resource", "prompts", "prompt"}:
-                from mnemoai.client.mcp_browser import browse
+                from mnemoai.client.mcp.mcp_browser import browse
 
                 with contextlib.ExitStack() as files:
                     def select_attachment():
@@ -1877,7 +1874,7 @@ class ChatInterface:
                     print_error(f"MCP sign-in failed ({type(exc).__name__}).")
                 return None
             if query == "/mcp tasks":
-                from mnemoai.client.mcp_inventory import task_handles
+                from mnemoai.client.mcp.mcp_inventory import task_handles
 
                 for server, wrapper in self.client.mcp_client._members[1:]:
                     saved = task_handles(getattr(wrapper, "identity", None))

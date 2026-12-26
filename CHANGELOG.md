@@ -9,6 +9,17 @@ from 1.0.0 on, breaking changes to the public surface (config keys, the
 
 ## [Unreleased]
 
+## [2.1.0] — 2026-12-26
+
+### Added
+
+- Google Gemini Developer API support for chat, streaming tool calls, vision, embeddings and per-area models. Configure an AI Studio key in `/config` or `/models`. Context accounting uses the routed request's Google token count.
+- A repository `AGENTS.md` for Codex contributors, with shared file-placement guidance in `CLAUDE.md`.
+
+### Changed
+
+- Internal modules and their unit tests are grouped by responsibility. See the [package layout](ARCHITECTURE.md#package-layout) for the new import locations.
+
 ## [2.0.1] — 2026-12-25
 
 ### Fixed
@@ -5757,7 +5768,8 @@ all]`), the full command/plan echoes to scrollback above it just once, and the
   memory, ACE playbook, user-profile learning, RAG, web search/crawl, vision,
   and a `prompt_toolkit` chat UI with `/config` / `/model` configurators.
 
-[Unreleased]: https://github.com/brunopistone/mnemoai/compare/v2.0.1...HEAD
+[Unreleased]: https://github.com/brunopistone/mnemoai/compare/v2.1.0...HEAD
+[2.1.0]: https://github.com/brunopistone/mnemoai/compare/v2.0.1...v2.1.0
 [2.0.1]: https://github.com/brunopistone/mnemoai/compare/v2.0.0...v2.0.1
 [2.0.0]: https://github.com/brunopistone/mnemoai/compare/v1.37.0...v2.0.0
 [1.37.0]: https://github.com/brunopistone/mnemoai/compare/v1.36.3...v1.37.0

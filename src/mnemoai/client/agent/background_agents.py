@@ -23,7 +23,7 @@ from mnemoai.utils.logger import logger
 from mnemoai.utils.paths import tasks_dir
 
 if TYPE_CHECKING:
-    from mnemoai.client.durable_task import Task
+    from mnemoai.client.tasks.durable_task import Task
 
 
 @dataclass

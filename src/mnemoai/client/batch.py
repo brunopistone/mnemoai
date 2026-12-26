@@ -12,8 +12,8 @@ from pathlib import Path
 from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_core.tools import StructuredTool
 
-from mnemoai.client import review_evidence
 from mnemoai.client.agent.reasoning_utils import extract_visible_text
+from mnemoai.client.reviews import review_evidence
 from mnemoai.models.controllers.llm_controller import LangChainLLMController
 
 _MAX_INPUT = 256_000
@@ -84,7 +84,7 @@ def _workspace_tools(root, writable=False):
 
     functions = [fs_read, list_files, branch_diff]
     if writable:
-        from mnemoai.client.workspace_shell import run
+        from mnemoai.client.workspace.workspace_shell import run
 
         def execute_bash(command: str, timeout: int = 30) -> str:
             """Run a shell command inside the OS-enforced workspace and scratch directory."""
@@ -260,7 +260,7 @@ def run_readonly(
         return result
 
     from mnemoai.client.agent.agent import LangGraphAgent
-    from mnemoai.client.session_log import SessionLog
+    from mnemoai.client.sessions.session_log import SessionLog
     from mnemoai.utils.config import config
 
     agent = LangGraphAgent(model, list(tools.values()), instructions, verbose=False)

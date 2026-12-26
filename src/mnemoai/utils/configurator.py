@@ -29,8 +29,7 @@ from prompt_toolkit.widgets import (
     TextArea,
 )
 
-from mnemoai.client.review import SETTINGS as _REVIEW_SETTINGS
-from mnemoai.models import nebius
+from mnemoai.client.reviews.review import SETTINGS as _REVIEW_SETTINGS
 from mnemoai.models.area_models import AREAS
 from mnemoai.models.area_models import CONFIG_SECTION as AREA_SECTION
 from mnemoai.models.area_models import DESCRIPTIONS as AREA_DESCRIPTIONS
@@ -40,6 +39,7 @@ from mnemoai.models.provider_params import (
     supported_keys,
     tunable_params,
 )
+from mnemoai.models.providers import gemini, nebius
 from mnemoai.utils.atomic_write import atomic_write_text
 from mnemoai.utils.config import Config
 from mnemoai.utils.console import print_error, print_notice, tone
@@ -118,6 +118,7 @@ _PROVIDERS = {
         "Nebius Token Factory",
         nebius.DEFAULT_CHAT_MODEL,
     ),
+    "10": ("gemini", "config.yaml.gemini.example", "Google Gemini (AI Studio)", gemini.DEFAULT_CHAT_MODEL),
 }
 
 # Human-facing menu label per provider TYPE (stored value is the canonical key).
@@ -131,6 +132,7 @@ _PROVIDER_LABELS = {
     "litellm": "litellm",
     "mlx": "mlx",
     "nebius": "nebius",
+    "gemini": "Google Gemini (AI Studio)",
 }
 
 # Wording + defaults for the shared HOST/PORT prompts, per local-runner provider
@@ -224,6 +226,17 @@ def _body_indent(lines: list, idx: int) -> int:
 
 def _get_field(text: str, section: str, key: str) -> Optional[str]:
     """Read ``key`` from within ``section`` at any depth (comments stripped)."""
+    if key == "API_KEY_FILE":
+        # A YAML path may be quoted, folded across lines, or contain a literal '#'.
+        doc = yaml.safe_load(text) or {}
+        parent = doc
+        if section == "EMBED_MODEL_ID":
+            parent = doc.get("RAG") or {}
+        elif section in AREAS:
+            parent = doc.get("AREA_MODELS") or {}
+        block = parent.get(section)
+        value = block.get(key) if isinstance(block, dict) else None
+        return value if isinstance(value, str) else None
     lines = text.splitlines()
     idx = _find_section(lines, section)
     if idx < 0:
@@ -240,6 +253,13 @@ def _get_field(text: str, section: str, key: str) -> Optional[str]:
 
 def _set_field(text: str, section: str, key: str, value: str) -> str:
     """Set ``key`` within ``section`` at any depth, inserting it if absent."""
+    if key == "API_KEY_FILE":
+        import json
+
+        if _get_field(text, section, key) == value:
+            return text
+        text = _remove_field(text, section, key)
+        value = json.dumps(value, ensure_ascii=False)
     lines = text.splitlines()
     idx = _find_section(lines, section)
     if idx < 0:
@@ -1276,6 +1296,16 @@ def _connection_steps(section: str, provider: str) -> list:
                     "API key (optional; a local MLX server needs none)",
                 )
             )
+    if provider == "gemini":
+        def key_file(t, b):
+            default = _get_field(t, section, "API_KEY_FILE")
+            if not default and _effective_type(t, "MODEL_ID") == "gemini":
+                default = _get_field(t, "MODEL_ID", "API_KEY_FILE")
+            path = _ask("Gemini API key file (optional; blank uses an environment key)",
+                        default or "", allow_back=b)
+            return _set_field(t, section, "API_KEY_FILE", path) if path else t
+
+        steps.append(key_file)
     if provider == "nebius":
         steps.append(
             _optional_field_step(
@@ -1320,6 +1350,8 @@ def _print_credential_note(provider: str) -> None:
     elif provider == "openai":
         print("  Note: OpenAI reads the OPENAI_API_KEY environment variable")
         print("  (set it in your shell or the config ENV section).")
+    elif provider == "gemini":
+        print("  Google AI Studio credentials: API_KEY_FILE, GOOGLE_API_KEY or GEMINI_API_KEY.")
     elif provider == "nebius":
         print("  Note: Nebius Token Factory reads NEBIUS_API_KEY, or API_KEY")
         print("  in the model section. Set the key in your shell or config ENV.")
@@ -1399,6 +1431,11 @@ def _build_config(
             _ctx_step,
         ],
     )
+
+    if provider == "gemini":
+        key_path = _get_field(text, "MODEL_ID", "API_KEY_FILE")
+        if key_path and _effective_type(text, "EMBED_MODEL_ID") == "gemini":
+            text = _set_field(text, "EMBED_MODEL_ID", "API_KEY_FILE", key_path)
 
     # --- Vision model (optional) ---
     # Full section flow (provider choice + connection + Back), same as /models — so
@@ -2068,6 +2105,9 @@ def _copy_chat_to_vision(text: str) -> str:
 
     # Reset the vision section to the chat provider, then copy the fields the
     # vision section accepts for that provider (plus NAME/TYPE always).
+    if chat_type == "gemini" or _effective_type(text, "VISION_MODEL_ID") == "gemini":
+        for key in ("API_KEY", "API_KEY_FILE", "API_BASE", "ENDPOINT_URL"):
+            text = _remove_field(text, "VISION_MODEL_ID", key)
     text = _set_field(text, "VISION_MODEL_ID", "TYPE", chat_type)
     text = _prune_unsupported_params(text, "VISION_MODEL_ID", chat_type)
     text = _clear_inference_params(text, "VISION_MODEL_ID")
@@ -2131,9 +2171,9 @@ def _prompt_model_section(
     # may be rejected by another); MAX_TOKENS is prompted below. Done before the
     # prompts so the connection steps re-add exactly the right keys.
     if new_type != cur_type:
-        if "nebius" in (new_type, cur_type):
+        if {new_type, cur_type} & {"nebius", "gemini"}:
             # Shared key names must not transfer another service's credentials.
-            for key in ("API_KEY", "API_BASE", "ENDPOINT_URL"):
+            for key in ("API_KEY", "API_KEY_FILE", "API_BASE", "ENDPOINT_URL"):
                 text = _remove_field(text, section, key)
         text = _prune_unsupported_params(text, section, new_type)
     text = _clear_inference_params(text, section, keep={"MAX_TOKENS"})

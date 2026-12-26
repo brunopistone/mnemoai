@@ -6,10 +6,10 @@ from typing import Any, Optional
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import HumanMessage
 
-from mnemoai.models import nebius
 from mnemoai.models.chat_models.bedrock_stream_compat import harden_converse_stream
 from mnemoai.models.controllers.base_model_controller import BaseModelController
 from mnemoai.models.provider_params import build_kwargs, extra_params
+from mnemoai.models.providers import gemini, nebius
 from mnemoai.utils.config import config
 from mnemoai.utils.logger import logger
 
@@ -28,6 +28,7 @@ class VisionModelController(BaseModelController):
         "litellm",
         "mlx",
         "nebius",
+        "gemini",
     )
     PROVIDER_LABEL = "vision model"
 
@@ -158,6 +159,14 @@ class VisionModelController(BaseModelController):
 
         self.model = ChatOpenAI(**kwargs)
 
+    def _initialize_gemini_model(self) -> None:
+        params, _ = build_kwargs("VISION_MODEL_ID", "gemini", self)
+        self.model = gemini.build_model(
+            self.model_id,
+            params,
+            timeout=float((config.get("LLM", {}) or {}).get("REQUEST_TIMEOUT", 600)),
+        )
+
     def _initialize_nebius_model(self) -> None:
         """Initialize an OpenAI-compatible Nebius vision model."""
         params, body = build_kwargs("VISION_MODEL_ID", "nebius", self)
@@ -225,7 +234,7 @@ class VisionModelController(BaseModelController):
     def _initialize_mantle_model(self) -> None:
         """Initialize a Bedrock Mantle vision model via the shared factory (same
         protocols as the chat controller)."""
-        from mnemoai.models.mantle_factory import build_mantle_model
+        from mnemoai.models.providers.mantle_factory import build_mantle_model
 
         self.model = build_mantle_model(
             self.model_id,
