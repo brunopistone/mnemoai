@@ -22,7 +22,10 @@ from langchain_core.messages import (
     ToolMessage,
 )
 
-from mnemoai.client.agent.response_parsing import block_reasoning_text
+from mnemoai.client.agent.response_parsing import (
+    block_reasoning_text,
+    visible_block_text,
+)
 
 # Head of a tool result whose text is itself a serialized ``[{'text': …}]`` block
 # list — matched on the head so a megabyte payload isn't scanned in full.
@@ -289,8 +292,10 @@ def convert_langchain_messages_to_strands(
                                             ),
                                         }
                                     )
-                            elif "text" in block:
-                                content_blocks.append({"text": block["text"]})
+                            elif text := visible_block_text(block):
+                                content_blocks.append({"text": text})
+                        elif isinstance(block, str):
+                            content_blocks.append({"text": block})
                 else:
                     content_blocks.append({"text": str(msg.content)})
 

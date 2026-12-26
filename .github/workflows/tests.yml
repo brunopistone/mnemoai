@@ -52,10 +52,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
-      - name: Install ripgrep
-        # grep_search shells out to ripgrep; install it so its unit tests
-        # actually run (they skip gracefully where rg is absent).
-        run: sudo apt-get update && sudo apt-get install -y ripgrep
+      - name: Install tools for search and terminal tests
+        run: sudo apt-get update && sudo apt-get install -y ripgrep tmux
       - name: Install dependencies
         # requirements-dev.txt installs `-e .[dev,docs]`, which pulls the runtime
         # deps from pyproject too — one install, one source of truth.

@@ -18,6 +18,7 @@ from langchain_core.messages import (
 )
 from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResult
 
+from mnemoai.models.chat_models.tagged_stream import split_tagged_stream
 from mnemoai.utils.logger import logger
 
 if TYPE_CHECKING:
@@ -171,8 +172,6 @@ class ChatSageMaker(BaseChatModel):
                 "temperature": kwargs.get("temperature", self.temperature),
                 "max_tokens": kwargs.get("max_tokens", self.max_tokens),
             }
-            if stream:
-                payload["stream"] = True
             if self.top_p is not None:
                 payload["top_p"] = self.top_p
             if stop is not None:
@@ -193,6 +192,8 @@ class ChatSageMaker(BaseChatModel):
             if stop is not None:
                 payload["parameters"]["stop"] = stop
 
+        if stream:
+            payload["stream"] = True
         return payload
 
     def _parse_response(self, response_body: bytes) -> AIMessage:
@@ -236,7 +237,10 @@ class ChatSageMaker(BaseChatModel):
         """Split ``</think>``-tagged reasoning: ``(final_content, reasoning)``."""
         match = re.search(r"^(.*?)</think>\s*(.*)$", content, re.DOTALL)
         if match:
-            return match.group(2).strip(), match.group(1).strip()
+            return (
+                match.group(2).strip(),
+                match.group(1).removeprefix("<think>").strip(),
+            )
         return content, None
 
     def _generate(
@@ -292,31 +296,47 @@ class ChatSageMaker(BaseChatModel):
                 Body=json.dumps(payload),
             )
 
-            for data in _stream_payloads(response["Body"]):
-                if not isinstance(data, dict):
-                    continue
-                choices = data.get("choices", [])
-                if not choices:
-                    continue
-                delta = choices[0].get("delta", {})
-                content = delta.get("content") or ""
-                reasoning = delta.get("reasoning_content") or ""
-                if "</think>" in content:
-                    prefix, content = content.split("</think>", 1)
-                    reasoning += prefix.removeprefix("<think>")
-                if content or reasoning:
-                    yield ChatGenerationChunk(
-                        message=AIMessageChunk(
-                            content=content,
-                            additional_kwargs=(
-                                {"reasoning_content": reasoning} if reasoning else {}
-                            ),
-                        )
-                    )
+            messages_out = self._stream_messages(response["Body"])
+            for message in split_tagged_stream(messages_out, implicit_open=True):
+                yield ChatGenerationChunk(message=message)
 
         except Exception as e:
             logger.error(f"SageMaker streaming error: {e}")
             raise
+
+    def _stream_messages(self, events) -> Iterator[AIMessageChunk]:
+        saw_token = False
+        for data in _stream_payloads(events):
+            # Some text-generation containers return the completed result as a list.
+            if isinstance(data, list) and self.input_format == "text_generation":
+                data = data[0] if data else {}
+            if not isinstance(data, dict):
+                continue
+            if data.get("error"):
+                raise RuntimeError(f"SageMaker stream failed: {data['error']}")
+
+            choices = data.get("choices")
+            if choices:
+                delta = choices[0].get("delta", {})
+                text = delta.get("content") or ""
+                reasoning = delta.get("reasoning_content") or ""
+                if text or reasoning:
+                    yield AIMessageChunk(
+                        content=text,
+                        additional_kwargs=(
+                            {"reasoning_content": reasoning} if reasoning else {}
+                        ),
+                    )
+            elif self.input_format == "text_generation":
+                token = data.get("token") or {}
+                text = token.get("text") if not token.get("special") else ""
+                if text:
+                    saw_token = True
+                    yield AIMessageChunk(content=text)
+                elif not saw_token and data.get("generated_text"):
+                    # TGI's final event can repeat the entire generated answer.
+                    saw_token = True
+                    yield AIMessageChunk(content=data["generated_text"])
 
     def bind_tools(self, tools: Sequence[Any], **kwargs) -> "ChatSageMaker":
         """Accept a tool binding without applying it -- NOT supported here.

@@ -141,18 +141,19 @@ class TestExpand:
 
     def test_a_large_file_is_truncated_and_says_so(self, tree, monkeypatch):
         monkeypatch.setattr(fm, "_max_file_chars", lambda: 100)
-        (tree / "big.log").write_text("Q" * 5000)
-        text, mentions = fm.expand("@big.log", cwd=tree)
-        assert text.count("Q") == 100
+        (tree / "big-Q.log").write_text("Q" * 5000)
+        text, mentions = fm.expand("@big-Q.log", cwd=tree)
+        assert [line for line in text.splitlines() if line.startswith("Q")] == ["Q" * 100]
         assert "truncated" in text and "do not assume" in text
         assert mentions[0].chars == 100
         assert mentions[0].summary == "first 100 chars of 5000 bytes"
 
     def test_a_cap_of_zero_means_no_cap(self, tree, monkeypatch):
         monkeypatch.setattr(fm, "_max_file_chars", lambda: 0)
-        (tree / "big.log").write_text("Q" * 5000)
-        text, mentions = fm.expand("@big.log", cwd=tree)
-        assert text.count("Q") == 5000 and mentions[0].summary == "1 line"
+        (tree / "big-Q.log").write_text("Q" * 5000)
+        text, mentions = fm.expand("@big-Q.log", cwd=tree)
+        assert [line for line in text.splitlines() if line.startswith("Q")] == ["Q" * 5000]
+        assert mentions[0].summary == "1 line"
 
     def test_a_directory_contributes_a_listing_not_its_files(self, tree):
         text, mentions = fm.expand("what is in @src/pkg", cwd=tree)

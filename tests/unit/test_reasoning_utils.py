@@ -331,6 +331,10 @@ class TestExtractVisibleText:
         ]
         assert extract_visible_text(content) == "Visible answer"
 
+    def test_mixed_blocks_preserve_legacy_inline_thought_filtering(self):
+        content = ["<think>summary", {"type": "text", "text": "</think>answer"}]
+        assert extract_visible_text(content) == "answer"
+
     def test_bedrock_blocks_with_no_text(self):
         content = [{"type": "thinking", "thinking": "only reasoning"}]
         assert extract_visible_text(content) == ""

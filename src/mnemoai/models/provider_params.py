@@ -162,7 +162,7 @@ _LLM = {
         "params": [
             _p("TEMPERATURE", "temperature", "temperature"),
             _p("MAX_TOKENS", "max_tokens", "max_tokens"),
-            _p("TOP_P", "top_p", "top_p"),
+            _p("TOP_P", "top_p", "top_p", "model_kwargs"),
             _p("STOP", "stop", "stop", "model_kwargs"),
             _p(
                 "REPETITION_PENALTY",

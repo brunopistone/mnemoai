@@ -78,6 +78,7 @@ from mnemoai.client.memory.playbook_context import (
 from mnemoai.client.ui import review_view, turn_view
 from mnemoai.client.workspace.file_ledger import FileLedger
 from mnemoai.models import prompt_cache
+from mnemoai.models.chat_models.tagged_stream import split_tagged_stream
 from mnemoai.utils import execution_context
 from mnemoai.utils.config import config
 from mnemoai.utils.formatting.code_formatter import CodeFormatter
@@ -2802,7 +2803,7 @@ class LangGraphAgent:
             )
             if cancelled():
                 raise KeyboardInterrupt
-            yield from active_model.stream(messages, config=config)
+            yield from split_tagged_stream(active_model.stream(messages, config=config))
             return
         if idle <= 0:
             idle = float("inf")  # disabling timeouts must not disable cancellation
@@ -2827,7 +2828,7 @@ class LangGraphAgent:
                 if cancelled():
                     raise KeyboardInterrupt
                 logger.info("Model stream request starting", extra={"console": False})
-                for chunk in active_model.stream(fresh, config=config):
+                for chunk in split_tagged_stream(active_model.stream(fresh, config=config)):
                     if abandoned.is_set():
                         return
                     q.put((None, chunk))

@@ -24,6 +24,8 @@ python -m pytest tests/unit/retrieval/test_bm25.py
 
 When adding new code, keep import-time side effects independent of `config.yaml` so the module stays unit-testable.
 
+Install `tmux` to run the terminal scrollback regression locally. It starts a private terminal session and a loopback model fixture, resizes the window mid-reply, and checks the visible transcript. CI installs `tmux` for every Python version in the unit matrix.
+
 **CI.** The `.github/workflows/tests.yml` workflow runs the unit tier and a Ruff
 import-sort check on every push and pull request across Python 3.11–3.13.
 The integration tier is not run in CI because it needs configured live providers.

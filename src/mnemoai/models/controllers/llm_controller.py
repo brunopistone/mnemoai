@@ -211,8 +211,12 @@ class LangChainLLMController(BaseModelController):
         """Initialize LiteLLM model using langchain-litellm."""
         # Deferred: langchain_litellm pulls litellm→transformers→torch (~1.5s),
         # dead weight for every non-litellm provider (kept off the startup path).
-        from langchain_litellm import ChatLiteLLM
+        from mnemoai.models.chat_models.chat_litellm import (
+            ChatMnemoLiteLLM,
+            configure_litellm,
+        )
 
+        configure_litellm(self.model_name)
         logger.info("Initializing LiteLLM model...")
 
         passthrough, model_kwargs = build_kwargs("MODEL_ID", "litellm", self)
@@ -220,6 +224,11 @@ class LangChainLLMController(BaseModelController):
             "model": self.model_name,
             "callbacks": callbacks,
             "streaming": self.stream,
+            "disable_streaming": not self.stream,
+            "request_timeout": float(
+                (config.get("LLM", {}) or {}).get("REQUEST_TIMEOUT", 600)
+            ),
+            "max_retries": 0,
             **passthrough,
         }
 
@@ -230,7 +239,7 @@ class LangChainLLMController(BaseModelController):
 
         model_kwargs.update(extra_params(self.model_id))
 
-        self.model = ChatLiteLLM(model_kwargs=model_kwargs, **kwargs)
+        self.model = ChatMnemoLiteLLM(model_kwargs=model_kwargs, **kwargs)
 
     def _initialize_ollama_model(self, callbacks: list | None = None) -> None:
         """Initialize Ollama model using LangChain."""

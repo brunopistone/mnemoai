@@ -58,6 +58,8 @@ Document RAG lives in `server/tools/rag/`. Both document and episodic retrieval 
 
 ## Development and verification
 
+Every implemented feature and bug fix must have automated tests for its observable behavior. For each change, also exercise the existing functionality its callers rely on, including supported inputs, failure paths, and saved data where relevant. Check the existing suite first. When coverage is missing, add or extend tests in the same change. For a bug, reproduce the reported failure through the affected entry point and verify that the regression test passes with the fix. Keep provider regressions reproducible in CI with synthetic responses, and use integration or terminal tests for behavior that needs those boundaries.
+
 The checkout uses `uv.lock` to resolve the runtime and development dependencies declared in `pyproject.toml`.
 
 ```sh

@@ -328,6 +328,32 @@ def test_strategy_revisions_happen_before_any_write(setup):
     assert target.exists()
 
 
+class MissingArtifactReview(AssertionError):
+    """The file was written but the enabled reviewer received no checkpoint."""
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=MissingArtifactReview,
+    reason="An incorrect 'none' strategy classification currently skips review of an actual write.",
+)
+def test_file_write_still_reaches_review_when_strategy_misclassifies_it(setup):
+    client, root = setup
+    target = root / "label.txt"
+    judge = Judge()
+    client._area_model = lambda _: judge
+    feed(client, [write(target, "outage-ok"), AIMessage(content="Done.")], kind="none")
+
+    client.query(f"Create {target} using fs_write with exactly the text 'outage-ok'.")
+    assert target.read_text() == "outage-ok"
+    assert client.agent._confirm_tool.call_count == 1
+    if not judge.calls:
+        raise MissingArtifactReview(
+            "Expected strategy and completion review for the write."
+        )
+    assert judge.calls[0] == "strategy" and judge.calls[-1] == "completion"
+
+
 def test_outage_continues_work_warns_once_and_retries_on_later_task(setup, capsys):
     client, root = setup
 
@@ -411,7 +437,8 @@ def test_overhead_budget_does_not_count_normal_implementation_time(setup, monkey
     work.remaining = 10
     clock = [100.0]
     monkeypatch.setattr(
-        "mnemoai.client.reviews.work_review.time", SimpleNamespace(monotonic=lambda: clock[0])
+        "mnemoai.client.reviews.work_review.time",
+        SimpleNamespace(monotonic=lambda: clock[0]),
     )
     with work._charged():
         clock[0] += 2
