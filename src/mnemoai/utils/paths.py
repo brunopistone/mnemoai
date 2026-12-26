@@ -851,7 +851,7 @@ def provenance_path(cwd=None, profile: str | None = None) -> Path:
     file in THIS project — but a flat file rather than a directory, and
     deliberately **not swept**: it exists to outlive the transcripts it was
     derived from, so it bounds itself by size instead (see
-    :mod:`mnemoai.client.provenance`).
+    :mod:`mnemoai.client.workspace.provenance`).
     """
     base = cwd if cwd is not None else os.getcwd()
     d = profile_dir(profile) / "provenance"

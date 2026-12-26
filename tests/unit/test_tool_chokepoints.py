@@ -27,8 +27,8 @@ from langchain_core.messages import AIMessage, ToolMessage
 from mnemoai.client import hooks
 from mnemoai.client.agent import tool_loop
 from mnemoai.client.agent.agent import AgentState, LangGraphAgent
-from mnemoai.client.review_evidence import Capture
-from mnemoai.client.session_log import SessionLog
+from mnemoai.client.reviews.review_evidence import Capture
+from mnemoai.client.sessions.session_log import SessionLog
 from tests.assertions import require_instance
 
 
@@ -170,7 +170,7 @@ def test_real_graph_interrupted_tools_survive_in_live_history_and_transcript(tmp
     from langgraph.graph import END, StateGraph
 
     from mnemoai.client.agent.agent import AgentState
-    from mnemoai.client.session_log import SessionLog, read_session
+    from mnemoai.client.sessions.session_log import SessionLog, read_session
 
     monkeypatch.setenv("MNEMOAI_HOME", str(tmp_path))
 

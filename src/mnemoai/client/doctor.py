@@ -35,9 +35,11 @@ from pathlib import Path
 from typing import Any, List, NamedTuple, Optional, Tuple
 
 from mnemoai import app_version
-from mnemoai.client import context_injection, hooks, review
+from mnemoai.client import hooks
+from mnemoai.client.context import context_injection
 from mnemoai.client.memory.memory_store import MemoryStore
 from mnemoai.client.memory.steering_store import SteeringStore
+from mnemoai.client.reviews import review
 from mnemoai.client.user_commands import UserCommandStore
 from mnemoai.models import area_models, prompt_cache
 from mnemoai.utils.config import config
@@ -337,6 +339,15 @@ def _credentials_check(provider: str, section: dict) -> Check:
 
     if provider in ("bedrock", "mantle", "sagemaker"):
         return _aws_credentials_check(provider, section)
+
+    if provider == "gemini":
+        from mnemoai.models.providers import gemini
+
+        try:
+            gemini.api_key(section)
+        except ValueError as exc:
+            return Check("Provider", "credentials", WARN, str(exc))
+        return Check("Provider", "credentials", OK, "Google AI Studio key configured")
 
     env_keys = {
         "openai": "OPENAI_API_KEY",

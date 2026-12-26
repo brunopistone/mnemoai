@@ -132,7 +132,7 @@ def _serve_fixture():
 
 def _seed_job():
     """Executed in a short-lived process before the recovery fixture attaches."""
-    from mnemoai.client.durable_task import Task
+    from mnemoai.client.tasks.durable_task import Task
     from mnemoai.utils.atomic_write import atomic_write_json
 
     job = {"job_id": 23, "status": "COMPLETED_FIXTURE_23", "submissions": 1}
@@ -203,7 +203,7 @@ def _wire_metrics(model, submitted):
 
 def _case(case, root):
     from mnemoai.client.client import LangGraphClient
-    from mnemoai.client.durable_task import command, records
+    from mnemoai.client.tasks.durable_task import command, records
 
     client = LangGraphClient(verbose=False)
     calls = []
@@ -217,7 +217,7 @@ def _case(case, root):
             raise RuntimeError(
                 "Evaluation requires a started agent with routing enabled"
             )
-        from mnemoai.client.mcp_inventory import qualified
+        from mnemoai.client.mcp.mcp_inventory import qualified
 
         def permission(name, args):
             if case == "edit" and name in {"fs_read", "fs_write", "file_edit"}:

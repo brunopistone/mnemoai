@@ -18,7 +18,7 @@ This module is pure file logic — no MCP, no LLM — so it is shared by the
 server-side ``use_skill`` tool and the client-side metadata injection + ``/skills``
 command, and is unit-testable on its own. Scanning is tolerant: a malformed or
 incomplete skill is skipped (logged), never fatal — mirroring
-``client/mcp_config.py``'s external-server loading.
+``client/mcp/mcp_config.py``'s external-server loading.
 
 The **directory name is the canonical skill id** used by ``use_skill(name)``; the
 frontmatter ``name`` is display only.

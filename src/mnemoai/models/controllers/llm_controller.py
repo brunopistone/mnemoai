@@ -6,11 +6,11 @@ from typing import Optional
 from langchain_core.callbacks import BaseCallbackHandler
 from langchain_core.language_models.chat_models import BaseChatModel
 
-from mnemoai.models import nebius
 from mnemoai.models.area_models import merged_settings
 from mnemoai.models.chat_models.bedrock_stream_compat import harden_converse_stream
 from mnemoai.models.controllers.base_model_controller import BaseModelController
 from mnemoai.models.provider_params import build_kwargs, extra_params
+from mnemoai.models.providers import gemini, nebius
 from mnemoai.utils.config import config
 from mnemoai.utils.logger import logger
 
@@ -24,6 +24,8 @@ def _without_reasoning(params):
         "reasoning_effort",
         "thinking_budget",
         "thinking_budget_tokens",
+        "thinking_level",
+        "include_thoughts",
     ):
         cleaned.pop(key, None)
     for key in ("think", "enable_thinking"):
@@ -61,6 +63,7 @@ class LangChainLLMController(BaseModelController):
         "litellm",
         "mlx",
         "nebius",
+        "gemini",
     )
     PROVIDER_LABEL = "model"
 
@@ -150,7 +153,7 @@ class LangChainLLMController(BaseModelController):
         # on Converse; EXTRA_PARAMS (applied below) stays the escape hatch for a
         # deliberate provider-specific reasoning field.
         if self.reasoning_model or self.reasoning_effort:
-            from mnemoai.models.mantle_factory import (
+            from mnemoai.models.providers.mantle_factory import (
                 _EFFORT_TO_TOKENS,
                 _anthropic_thinking_kwargs,
                 is_anthropic_model,
@@ -188,7 +191,7 @@ class LangChainLLMController(BaseModelController):
     def _initialize_mantle_model(self, callbacks: list | None = None) -> None:
         """Initialize an AWS Bedrock Mantle model (see ``models.mantle_factory``;
         protocol chosen via ``API_PROTOCOL``)."""
-        from mnemoai.models.mantle_factory import build_mantle_model
+        from mnemoai.models.providers.mantle_factory import build_mantle_model
 
         self.model = build_mantle_model(
             self.model_id,
@@ -319,6 +322,16 @@ class LangChainLLMController(BaseModelController):
 
         self.model = ChatOpenAIReasoning(**kwargs)
 
+    def _initialize_gemini_model(self, callbacks: list | None = None) -> None:
+        params, _ = build_kwargs("MODEL_ID", "gemini", self)
+        self.model = gemini.build_model(
+            self.model_id,
+            params,
+            streaming=self.stream,
+            callbacks=callbacks,
+            timeout=float((config.get("LLM", {}) or {}).get("REQUEST_TIMEOUT", 600)),
+        )
+
     def _initialize_nebius_model(self, callbacks: list | None = None) -> None:
         """Initialize Nebius Token Factory with its own credentials and endpoint."""
         params, body = build_kwargs("MODEL_ID", "nebius", self)
@@ -430,7 +443,7 @@ class LangChainLLMController(BaseModelController):
         # a non-Claude id behind an OpenAI-shaped proxy isn't sent Anthropic fields
         # (EXTRA_PARAMS below stays the escape hatch).
         if self.reasoning_model or self.reasoning_effort:
-            from mnemoai.models.mantle_factory import (
+            from mnemoai.models.providers.mantle_factory import (
                 _EFFORT_TO_TOKENS,
                 _anthropic_thinking_kwargs,
                 is_anthropic_model,

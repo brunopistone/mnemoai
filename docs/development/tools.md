@@ -2,7 +2,7 @@
 
 ## Adding New Tools { #adding-new-tools }
 
-1. Create tool file in `server/tools/`:
+1. Extend the module that owns the operation, or add a module in the relevant tool package (for example, `server/tools/files/` for a file operation).
 
 ```python
 from mcp.server.fastmcp import FastMCP

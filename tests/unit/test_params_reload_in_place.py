@@ -347,7 +347,7 @@ class TestRestartDiscardsTurnlessSession:
             raising=False,
         )
         monkeypatch.setattr(
-            "mnemoai.client.restart_state.write",
+            "mnemoai.client.sessions.restart_state.write",
             lambda state: tmp_path / "restart.json",
         )
 

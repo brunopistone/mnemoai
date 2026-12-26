@@ -67,7 +67,9 @@ def extract_thinking(response) -> Optional[str]:
     #    {"type":"reasoning","summary":[…]}.
     if isinstance(response.content, list):
         text = "".join(
-            block_reasoning_text(block) or "" for block in response.content if isinstance(block, dict)
+            block_reasoning_text(block) or ""
+            for block in response.content
+            if isinstance(block, dict)
         )
         if text:
             return text
@@ -98,7 +100,7 @@ def was_truncated_by_tokens(response) -> bool:
     finish = (
         meta.get("finish_reason") or meta.get("stop_reason") or meta.get("done_reason")
     )
-    return finish in ("length", "max_tokens")
+    return isinstance(finish, str) and finish.lower() in ("length", "max_tokens")
 
 
 def extract_visible(content) -> str:

@@ -21,15 +21,18 @@ from typing import Dict, List, Tuple  # noqa: E402
 import faiss  # noqa: E402
 import numpy as np  # noqa: E402
 
-from mnemoai.utils.embedding_integrity import (  # noqa: E402
+from mnemoai.utils.logger import logger  # noqa: E402
+from mnemoai.utils.paths import profile_dir  # noqa: E402
+from mnemoai.utils.retrieval.embedding_integrity import (  # noqa: E402
     discard_faiss_repair_state,
     load_faiss_pair,
     mark_faiss_clean,
     require_clean_vectors,
 )
-from mnemoai.utils.faiss_persistence import JOURNAL_SUFFIX, save_pair  # noqa: E402
-from mnemoai.utils.logger import logger  # noqa: E402
-from mnemoai.utils.paths import profile_dir  # noqa: E402
+from mnemoai.utils.retrieval.faiss_persistence import (  # noqa: E402
+    JOURNAL_SUFFIX,
+    save_pair,
+)
 
 
 class FaissStore:

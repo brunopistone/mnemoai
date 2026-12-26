@@ -32,6 +32,10 @@ _WRAPPED_BLOCKS_RE = re.compile(r"^\[\s*\{\s*['\"]text['\"]\s*:")
 # tuning knob — it only stops a pathological payload from looping.
 _MAX_COLLAPSE_DEPTH = 64
 
+# The native Gemini adapter associates each opaque function-call signature
+# with the LangChain tool-call ID, including parallel calls.
+_GEMINI_CALL_SIGNATURES = "__gemini_function_call_thought_signatures__"
+
 
 def _collapse_wrapped_tool_result(text: str) -> str:
     """Unwrap a tool result an earlier round trip re-serialized into its own text.
@@ -150,10 +154,15 @@ def convert_strands_messages_to_langchain(
                             content=_tool_result_text(result.get("content", "")),
                             tool_call_id=result.get("toolUseId", ""),
                             name=result.get("name"),
-                            status="error" if result.get("status") == "error" else "success",
+                            status=(
+                                "error"
+                                if result.get("status") == "error"
+                                else "success"
+                            ),
                             additional_kwargs=(
                                 {"execution_outcome": result["executionOutcome"]}
-                                if result.get("executionOutcome") else {}
+                                if result.get("executionOutcome")
+                                else {}
                             ),
                         )
                     )
@@ -161,31 +170,56 @@ def convert_strands_messages_to_langchain(
                 langchain_messages.append(HumanMessage(content=text_content))
         elif role == "assistant":
             additional_kwargs = {}
-            if reasoning_text:
-                additional_kwargs["reasoning_content"] = reasoning_text
-            if tool_calls:
-                formatted_tool_calls = [
-                    {
-                        "id": tc.get("toolUseId", ""),
-                        "name": tc.get("name", ""),
-                        "args": tc.get("input", {}),
-                    }
+            restored_content = text_content
+            metadata = {}
+            if msg.get("modelProvider") == "google_genai" and isinstance(content, list):
+                metadata["model_provider"] = "google_genai"
+                blocks = []
+                for block in content:
+                    if not isinstance(block, dict):
+                        continue
+                    signature = block.get("geminiThoughtSignature")
+                    if "text" in block:
+                        part = {"type": "text", "text": block["text"]}
+                        if signature:
+                            part["extras"] = {"signature": signature}
+                        blocks.append(part)
+                    elif "reasoningContent" in block:
+                        part = {
+                            "type": "thinking",
+                            "thinking": block["reasoningContent"]["reasoningText"][
+                                "text"
+                            ],
+                        }
+                        if signature:
+                            part["signature"] = signature
+                        blocks.append(part)
+                restored_content = blocks
+                signatures = {
+                    tc["toolUseId"]: tc["geminiThoughtSignature"]
                     for tc in tool_calls
-                ]
-                langchain_messages.append(
-                    AIMessage(
-                        content=text_content,
-                        tool_calls=formatted_tool_calls,
-                        additional_kwargs=additional_kwargs,
-                    )
+                    if tc.get("geminiThoughtSignature") and tc.get("toolUseId")
+                }
+                if signatures:
+                    additional_kwargs[_GEMINI_CALL_SIGNATURES] = signatures
+            elif reasoning_text:
+                additional_kwargs["reasoning_content"] = reasoning_text
+            formatted_tool_calls = [
+                {
+                    "id": tc.get("toolUseId", ""),
+                    "name": tc.get("name", ""),
+                    "args": tc.get("input", {}),
+                }
+                for tc in tool_calls
+            ]
+            langchain_messages.append(
+                AIMessage(
+                    content=restored_content,
+                    tool_calls=formatted_tool_calls,
+                    response_metadata=metadata,
+                    additional_kwargs=additional_kwargs,
                 )
-            else:
-                langchain_messages.append(
-                    AIMessage(
-                        content=text_content,
-                        additional_kwargs=additional_kwargs,
-                    )
-                )
+            )
         elif role == "system":
             langchain_messages.append(SystemMessage(content=text_content))
 
@@ -206,6 +240,10 @@ def convert_langchain_messages_to_strands(
             strands_messages.append({"role": "user", "content": content_blocks})
 
         elif isinstance(msg, AIMessage):
+            google = msg.response_metadata.get("model_provider") == "google_genai"
+            signatures = (
+                msg.additional_kwargs.get(_GEMINI_CALL_SIGNATURES, {}) if google else {}
+            )
             # Extract reasoning content from additional_kwargs (Ollama, LiteLLM)
             reasoning_text = ""
             if hasattr(msg, "additional_kwargs") and msg.additional_kwargs:
@@ -219,18 +257,38 @@ def convert_langchain_messages_to_strands(
                             block_type = block.get("type", "")
                             thinking_text = block_reasoning_text(block)
                             if thinking_text is not None:
-                                if thinking_text:
+                                signature = block.get("signature") if google else None
+                                if thinking_text or signature:
                                     content_blocks.append(
                                         {
                                             "reasoningContent": {
                                                 "reasoningText": {"text": thinking_text}
-                                            }
+                                            },
+                                            **(
+                                                {"geminiThoughtSignature": signature}
+                                                if signature
+                                                else {}
+                                            ),
                                         }
                                     )
                             elif block_type == "text":
                                 text = block.get("text", "")
-                                if text:
-                                    content_blocks.append({"text": text})
+                                signature = (
+                                    (block.get("extras") or {}).get("signature")
+                                    if google
+                                    else None
+                                )
+                                if text or signature:
+                                    content_blocks.append(
+                                        {
+                                            "text": text,
+                                            **(
+                                                {"geminiThoughtSignature": signature}
+                                                if signature
+                                                else {}
+                                            ),
+                                        }
+                                    )
                             elif "text" in block:
                                 content_blocks.append({"text": block["text"]})
                 else:
@@ -253,10 +311,21 @@ def convert_langchain_messages_to_strands(
                                 "toolUseId": tc.get("id", ""),
                                 "name": tc.get("name", ""),
                                 "input": tc.get("args", {}),
+                                **(
+                                    {"geminiThoughtSignature": signatures[tc["id"]]}
+                                    if tc.get("id") in signatures
+                                    else {}
+                                ),
                             }
                         }
                     )
-            strands_messages.append({"role": "assistant", "content": content_blocks})
+            strands_messages.append(
+                {
+                    "role": "assistant",
+                    "content": content_blocks,
+                    **({"modelProvider": "google_genai"} if google else {}),
+                }
+            )
 
         elif isinstance(msg, ToolMessage):
             content_blocks.append(
@@ -266,8 +335,15 @@ def convert_langchain_messages_to_strands(
                         "content": _tool_result_blocks(msg.content),
                         **({"name": msg.name} if msg.name else {}),
                         **({"status": "error"} if msg.status == "error" else {}),
-                        **({"executionOutcome": msg.additional_kwargs["execution_outcome"]}
-                           if msg.additional_kwargs.get("execution_outcome") else {}),
+                        **(
+                            {
+                                "executionOutcome": msg.additional_kwargs[
+                                    "execution_outcome"
+                                ]
+                            }
+                            if msg.additional_kwargs.get("execution_outcome")
+                            else {}
+                        ),
                     }
                 }
             )

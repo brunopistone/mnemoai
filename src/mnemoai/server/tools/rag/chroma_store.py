@@ -11,14 +11,17 @@ from typing import TYPE_CHECKING, Dict, List, Sequence, Tuple
 
 import numpy as np
 
-from mnemoai.utils.chroma_client import PRECOMPUTED_EMBEDDINGS, persistent_client
-from mnemoai.utils.embedding_integrity import (
+from mnemoai.utils.logger import logger
+from mnemoai.utils.paths import profile_dir
+from mnemoai.utils.retrieval.chroma_client import (
+    PRECOMPUTED_EMBEDDINGS,
+    persistent_client,
+)
+from mnemoai.utils.retrieval.embedding_integrity import (
     mark_chroma_clean,
     prepare_chroma,
     require_clean_vectors,
 )
-from mnemoai.utils.logger import logger
-from mnemoai.utils.paths import profile_dir
 
 if TYPE_CHECKING:
     from chromadb.api.types import Metadata

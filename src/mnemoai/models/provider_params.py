@@ -37,6 +37,19 @@ def _p(config_key, attr, kwarg, dest="main"):
     return ParamSpec(config_key, attr, kwarg, dest)
 
 
+_GEMINI_GENERATION = {
+    "params": [
+        _p("TEMPERATURE", "temperature", "temperature"),
+        _p("TOP_P", "top_p", "top_p"),
+        _p("TOP_K", "top_k", "top_k"),
+        _p("MAX_TOKENS", "max_tokens", "max_tokens"),
+        _p("STOP", "stop", "stop"),
+        _p("REASONING_EFFORT", "reasoning_effort", "reasoning_effort"),
+    ],
+    "connection": {"API_KEY", "API_KEY_FILE"},
+    "special": {"REASONING"},
+}
+
 # --- MODEL_ID: mirrors llm_controller._initialize_*_model -------------------
 _LLM = {
     "ollama": {
@@ -225,24 +238,11 @@ _LLM = {
         "connection": {"API_BASE", "ENDPOINT_URL", "API_KEY"},
         "special": {"STREAM"},
     },
+    "gemini": {**_GEMINI_GENERATION, "special": {"REASONING", "STREAM"}},
 }
 
 # --- VISION_MODEL_ID: mirrors vision_model_controller._initialize_*_model ----
 _VISION = {
-    "bedrock": {
-        # Top-level, like the chat entry: vision goes through Converse, which
-        # takes these as client fields it maps to `inferenceConfig`. They used to
-        # be nested in `model_kwargs` for the legacy InvokeModel client, where
-        # they landed in the raw request body — and a body field is per-family, so
-        # `max_tokens` there is rejected outright by a GPT model on Bedrock.
-        "params": [
-            _p("TEMPERATURE", "temperature", "temperature"),
-            _p("TOP_P", "top_p", "top_p"),
-            _p("MAX_TOKENS", "max_tokens", "max_tokens"),
-        ],
-        "connection": {"REGION", "ENDPOINT_URL"},
-        "special": set(),
-    },
     "ollama": {
         "params": [
             _p("TEMPERATURE", "temperature", "temperature"),
@@ -329,6 +329,21 @@ _VISION = {
         "connection": {"API_BASE", "ENDPOINT_URL", "API_KEY"},
         "special": set(),
     },
+    "gemini": _GEMINI_GENERATION,
+    "bedrock": {
+        # Top-level, like the chat entry: vision goes through Converse, which
+        # takes these as client fields it maps to `inferenceConfig`. They used to
+        # be nested in `model_kwargs` for the legacy InvokeModel client, where
+        # they landed in the raw request body — and a body field is per-family, so
+        # `max_tokens` there is rejected outright by a GPT model on Bedrock.
+        "params": [
+            _p("TEMPERATURE", "temperature", "temperature"),
+            _p("TOP_P", "top_p", "top_p"),
+            _p("MAX_TOKENS", "max_tokens", "max_tokens"),
+        ],
+        "connection": {"REGION", "ENDPOINT_URL"},
+        "special": set(),
+    },
 }
 
 # --- RAG.EMBED_MODEL_ID: mirrors embeddings_controller -----------------------
@@ -365,6 +380,11 @@ _EMBED = {
     "nebius": {
         "params": [],
         "connection": {"API_BASE", "ENDPOINT_URL", "API_KEY"},
+        "special": {"DIMENSION", "MAX_INPUT_TOKENS", "MAX_INPUT_CHARS"},
+    },
+    "gemini": {
+        "params": [],
+        "connection": {"API_KEY", "API_KEY_FILE"},
         "special": {"DIMENSION", "MAX_INPUT_TOKENS", "MAX_INPUT_CHARS"},
     },
 }

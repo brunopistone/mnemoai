@@ -32,10 +32,13 @@ from typing import TYPE_CHECKING, Any, List, Optional
 
 from mnemoai.client.memory.episode_tools import compact_tools
 from mnemoai.utils.atomic_write import atomic_write_json
-from mnemoai.utils.chroma_client import PRECOMPUTED_EMBEDDINGS, persistent_client
 from mnemoai.utils.console import print_notice
 from mnemoai.utils.logger import log_file_hint, logger
 from mnemoai.utils.paths import normalize_model_key, profile_dir
+from mnemoai.utils.retrieval.chroma_client import (
+    PRECOMPUTED_EMBEDDINGS,
+    persistent_client,
+)
 
 if TYPE_CHECKING:
     from chromadb.api.types import Metadata, PyEmbedding

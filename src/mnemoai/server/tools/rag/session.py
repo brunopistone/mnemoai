@@ -8,16 +8,16 @@ import numpy as np
 
 from mnemoai.models.controllers.embeddings_controller import EmbeddingsController
 from mnemoai.server import tool_state
-from mnemoai.utils.bm25 import BM25
 from mnemoai.utils.config import config
-from mnemoai.utils.embedding_integrity import require_clean_vectors
-from mnemoai.utils.hybrid_search import (
+from mnemoai.utils.logger import logger
+from mnemoai.utils.paths import profile_dir, rag_session_pointer_path
+from mnemoai.utils.retrieval.bm25 import BM25
+from mnemoai.utils.retrieval.embedding_integrity import require_clean_vectors
+from mnemoai.utils.retrieval.hybrid_search import (
     candidate_count,
     merge_and_rank,
     normalized_bm25_candidates,
 )
-from mnemoai.utils.logger import logger
-from mnemoai.utils.paths import profile_dir, rag_session_pointer_path
 
 from ..readers.chunking_helper import __split_into_chunks as split_into_chunks
 from .vector_store_controller import VectorStoreController

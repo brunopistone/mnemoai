@@ -13,17 +13,17 @@ from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, HumanMessage
 from langchain_core.tools import BaseTool
 
-from mnemoai.client import review
 from mnemoai.client.agent.agent import LangGraphAgent
 from mnemoai.client.agent.supervised_turn import budget_for, budget_scope
 from mnemoai.client.client import LangGraphClient
 from mnemoai.client.managers.agent_conversation_manager import AgentConversationManager
-from mnemoai.client.mcp_tool_wrapper import MultiMCPClient
+from mnemoai.client.mcp.mcp_tool_wrapper import MultiMCPClient
 from mnemoai.client.memory.reflector import current_turn_messages
-from mnemoai.client.provenance import ProvenanceLog
-from mnemoai.client.session_log import SessionLog, read_session, turn_summaries
+from mnemoai.client.reviews import review
+from mnemoai.client.reviews.work_review import WorkReview
+from mnemoai.client.sessions.session_log import SessionLog, read_session, turn_summaries
 from mnemoai.client.ui.turn_view import user_prompt_text
-from mnemoai.client.work_review import WorkReview
+from mnemoai.client.workspace.provenance import ProvenanceLog
 from mnemoai.models.controllers.llm_controller import LangChainLLMController
 from mnemoai.utils.review_protocol import (
     DATA_MARKER,

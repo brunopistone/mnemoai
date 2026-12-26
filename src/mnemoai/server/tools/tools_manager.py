@@ -6,7 +6,7 @@ from typing import Any, Optional
 
 import tiktoken
 
-from mnemoai.server.tools.shell_state import resolve_path as normalize_path
+from mnemoai.server.tools.shell.shell_state import resolve_path as normalize_path
 from mnemoai.utils.config import config
 from mnemoai.utils.logger import logger
 from mnemoai.utils.tokenization import count_tokens
@@ -140,13 +140,16 @@ class ToolManager:
         Args:
             mcp: MCP server instance
         """
+        from mnemoai.server.tools.files.file_edit import register_edit_tools
+        from mnemoai.server.tools.files.file_search import register_search_tools
+        from mnemoai.server.tools.files.fs_read import register_fs_read_tools
+        from mnemoai.server.tools.files.fs_write import register_fs_write_tools
+        from mnemoai.server.tools.shell.background_tasks import (
+            register_background_tasks_tools,
+        )
+        from mnemoai.server.tools.shell.execute_bash import register_execute_bash_tools
+
         from .ask_user_question import register_ask_user_tools
-        from .background_tasks import register_background_tasks_tools
-        from .execute_bash import register_execute_bash_tools
-        from .file_edit import register_edit_tools
-        from .file_search import register_search_tools
-        from .fs_read import register_fs_read_tools
-        from .fs_write import register_fs_write_tools
         from .git_safety import register_git_safety_tools
         from .memory_tool import register_memory_tools
         from .plan_mode_exit import register_plan_mode_exit_tools

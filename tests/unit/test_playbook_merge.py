@@ -90,7 +90,7 @@ class TestTheInjectedBlockClaimsOnlyWhatItCanSupport:
     def test_the_marker_is_the_one_context_report_segments_on(self):
         # /context splits the LIVE prompt by marker, so a drifted header silently
         # stops attributing this block.
-        from mnemoai.client import context_report
+        from mnemoai.client.context import context_report
         from mnemoai.client.memory.playbook_store import PLAYBOOK_BLOCK_MARKER
 
         block = _store().format_for_prompt(self._entries())

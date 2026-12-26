@@ -7,12 +7,13 @@ from unittest.mock import AsyncMock
 import pytest
 from mcp import StdioServerParameters
 
-from mnemoai.client import file_checkpoints, remote_mcp
-from mnemoai.client.mcp_config import load_external_servers
-from mnemoai.client.mcp_tool_wrapper import MCPClientWrapper
-from mnemoai.client.remote_mcp import RemoteServer
+from mnemoai.client.mcp import remote_mcp
+from mnemoai.client.mcp.mcp_config import load_external_servers
+from mnemoai.client.mcp.mcp_tool_wrapper import MCPClientWrapper
+from mnemoai.client.mcp.remote_mcp import RemoteServer
+from mnemoai.client.workspace import file_checkpoints
 from mnemoai.server import tool_state
-from mnemoai.server.tools.file_transaction import write_bytes
+from mnemoai.server.tools.files.file_transaction import write_bytes
 
 
 @pytest.fixture
@@ -162,7 +163,7 @@ def test_checkpoint_capture_preview_refuse_conflict_and_restore(tmp_path, monkey
 def test_task_handle_survives_fresh_wrapper_and_configuration_change(
     tmp_path, monkeypatch
 ):
-    from mnemoai.client import mcp_inventory
+    from mnemoai.client.mcp import mcp_inventory
 
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("MNEMOAI_HOME", str(tmp_path / "state"))
@@ -183,7 +184,7 @@ def test_workspace_shell_writes_project_and_protects_sibling(tmp_path):
     import shlex
     import shutil
 
-    from mnemoai.client.workspace_shell import run
+    from mnemoai.client.workspace.workspace_shell import run
 
     root = tmp_path / "project"
     root.mkdir()
@@ -218,8 +219,9 @@ def test_remote_recovery_after_client_dies_at_acceptance(
     from pathlib import Path
 
     import mnemoai
-    from mnemoai.client import durable_task, mcp_inventory
-    from mnemoai.client.mcp_tool_wrapper import MultiMCPClient
+    from mnemoai.client.mcp import mcp_inventory
+    from mnemoai.client.mcp.mcp_tool_wrapper import MultiMCPClient
+    from mnemoai.client.tasks import durable_task
 
     server, calls = task_service
     monkeypatch.chdir(tmp_path)
@@ -239,9 +241,9 @@ def test_remote_recovery_after_client_dies_at_acceptance(
     child = """
 import os
 from pathlib import Path
-from mnemoai.client import durable_task
-from mnemoai.client.mcp_config import load_external_servers
-from mnemoai.client.mcp_tool_wrapper import MultiMCPClient
+from mnemoai.client.tasks import durable_task
+from mnemoai.client.mcp.mcp_config import load_external_servers
+from mnemoai.client.mcp.mcp_tool_wrapper import MultiMCPClient
 m = MultiMCPClient(external_servers=load_external_servers(Path("mcp.json")))
 m.start_background()
 tool, = m.catalog_tools(server="tracker",wait=True)

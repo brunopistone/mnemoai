@@ -6,8 +6,8 @@ from types import SimpleNamespace
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage
 
-from mnemoai.client import context_report, usage_tracker
-from mnemoai.client.session_log import SessionLog, read_session
+from mnemoai.client.context import context_report, usage_tracker
+from mnemoai.client.sessions.session_log import SessionLog, read_session
 
 pytestmark = pytest.mark.integration
 
@@ -172,7 +172,7 @@ def test_routed_compaction_uses_the_provider_count(live_client, monkeypatch):
 
     from langchain_core.messages import SystemMessage
 
-    from mnemoai.client.request_budget import RequestBudget
+    from mnemoai.client.context.request_budget import RequestBudget
     from mnemoai.utils.config import config
 
     agent = live_client.agent

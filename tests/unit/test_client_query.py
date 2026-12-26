@@ -8,9 +8,9 @@ import pytest
 from langchain_core.messages import AIMessage
 
 from mnemoai.client import client as client_mod
-from mnemoai.client import review
 from mnemoai.client.client import LangGraphClient
 from mnemoai.client.managers.agent_conversation_manager import CompactionError
+from mnemoai.client.reviews import review
 
 
 def _client():

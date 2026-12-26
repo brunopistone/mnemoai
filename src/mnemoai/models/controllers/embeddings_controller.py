@@ -5,9 +5,9 @@ from typing import TYPE_CHECKING, Any, List, Optional, cast
 
 import numpy as np
 
-from mnemoai.models import nebius
 from mnemoai.models.controllers.base_model_controller import BaseModelController
 from mnemoai.models.provider_params import DEFAULT_OLLAMA_NUM_BATCH, extra_params
+from mnemoai.models.providers import gemini, nebius
 from mnemoai.utils.config import config
 from mnemoai.utils.logger import logger
 from mnemoai.utils.tokenization import count_tokens
@@ -64,7 +64,16 @@ class EmbeddingsController(BaseModelController):
     controllers require them), so the shared reads don't apply.
     """
 
-    PROVIDERS = ("ollama", "bedrock", "openai", "sagemaker", "litellm", "mlx", "nebius")
+    PROVIDERS = (
+        "ollama",
+        "bedrock",
+        "openai",
+        "sagemaker",
+        "litellm",
+        "mlx",
+        "nebius",
+        "gemini",
+    )
     PROVIDER_METHOD_TEMPLATE = "_embed_{provider}"
     PROVIDER_LABEL = "embedding model"
 
@@ -74,6 +83,10 @@ class EmbeddingsController(BaseModelController):
         )
         self.embed_model_type = self.embed_model_config.get("TYPE", "ollama")
         self.embed_model_name = self.embed_model_config.get("NAME", "mxbai-embed-large")
+        if self.embed_model_type == "gemini":
+            self.embed_model_name = self.embed_model_config.get(
+                "NAME", gemini.DEFAULT_EMBED_MODEL
+            ).removeprefix("models/")
         self.num_batch = self.embed_model_config.get("NUM_BATCH")
         if self.embed_model_type == "ollama":
             if self.num_batch is None:
@@ -105,6 +118,10 @@ class EmbeddingsController(BaseModelController):
             "qwen3-embedding": 1024,
             "qwen3-embedding:0.6b": 1024,
         }
+        if self.embed_model_type == "gemini":
+            model_dims.update(
+                {"gemini-embedding-001": 3072, "gemini-embedding-2": 3072}
+            )
         cfg_dim = self.embed_model_config.get("DIMENSION")
         self._configured_dim = int(cfg_dim) if cfg_dim is not None else None
         if self._configured_dim is not None:
@@ -528,6 +545,15 @@ class EmbeddingsController(BaseModelController):
             modelId=self.embed_model_name, body=json.dumps(body)
         )
         return json.loads(response["body"].read())
+
+    def _embed_gemini(self, texts: List[str]) -> np.ndarray:
+        values = gemini.embeddings(
+            self.embed_model_config,
+            texts,
+            self._configured_dim,
+            float((config.get("LLM", {}) or {}).get("REQUEST_TIMEOUT", 600)),
+        )
+        return np.asarray(values, dtype=np.float32)
 
     def _embed_nebius(self, texts: List[str]) -> np.ndarray:
         """Create real Nebius embeddings; generic retry/outage handling stays above."""

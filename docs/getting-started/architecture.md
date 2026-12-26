@@ -63,9 +63,14 @@ The client manages the conversation flow and user interaction.
   - `message_sanitizer.py`: repairs orphaned tool-call/result pairs so strict providers don't reject the request
   - `plan_policy.py`: plan-mode block decision + read-only-bash heuristic + data tables
   - `tool_formatting.py`: tool-call marker rendering, arg normalization, tool-error translation
-- **`mcp_tool_wrapper.py`**: MCP to LangChain adapter
+- **`mcp/mcp_tool_wrapper.py`**: MCP to LangChain adapter
   - Wraps MCP tools as LangChain BaseTool
   - Handles async/sync conversion
+- **`sessions/`** holds transcript storage, resume, rewind, restart handoffs and export.
+- **`context/`** assembles prompt context and tracks request budgets and session usage.
+- **`reviews/`** collects evidence and runs artifact review and evaluation.
+- **`workspace/`** handles file mentions, change tracking, checkpoints and workspace commands.
+- **`tasks/`** records durable tasks and verifies their Git outcomes.
 - **`ui/`**: User interface components
   - `chat_interface.py`: Interactive chat loop with command handling
   - `tui.py`: pinned-input prompt_toolkit UI — `>` stays at the bottom while output streams above it (via `patch_stdout`); slash completion, history, input queue, Esc/Ctrl+C cancel, in-app confirmations, full-screen dialogs; degrades to a plain `input()` loop off-TTY
@@ -84,11 +89,11 @@ MCP server that provides tools to the LLM.
 - **`error_handler.py`**: `@tool_error_handler` decorator (shared by all tools)
 - **`tools/`**: Tool implementations
   - `tools_manager.py`: Centralized tool registration and utilities
-  - `fs_read.py`: File reading (text, CSV, JSON, PDF, DOCX)
-  - `fs_write.py`: File writing; writes are gated client-side by `REQUIRE_WRITE_CONFIRMATION` and blocked from system dirs by the server-side `safety/` floor
-  - `file_edit.py`: Precise string replacement with validation and uniqueness checking; same server-side write-path floor as `fs_write`
-  - `execute_bash.py`: Shell command execution with intelligent error handling; catastrophic commands (`rm -rf /`, `mkfs`, `dd` to a device, `shutdown`, fork bomb) are hard-blocked by the server-side `safety/` floor
-  - `file_search.py`: Fast file/content search (glob patterns + ripgrep)
+  - `files/fs_read.py`: File reading (text, CSV, JSON, PDF, DOCX)
+  - `files/fs_write.py`: File writing; writes are gated client-side by `REQUIRE_WRITE_CONFIRMATION` and blocked from system dirs by the server-side `safety/` floor
+  - `files/file_edit.py`: Precise string replacement with validation and uniqueness checking; same server-side write-path floor as `fs_write`
+  - `shell/execute_bash.py`: Shell command execution with intelligent error handling; catastrophic commands (`rm -rf /`, `mkfs`, `dd` to a device, `shutdown`, fork bomb) are hard-blocked by the server-side `safety/` floor
+  - `files/file_search.py`: Fast file/content search (glob patterns + ripgrep)
   - **`safety/`**: Server-side safety policies enforced below the client confirmation gate
     - `bash_policy.py`: `classify_shell_command` — blocks catastrophic shell commands (shared by `execute_bash` + `start_background_task`)
     - `path_policy.py`: `classify_write_path` — blocks writes into system directories (shared by `fs_write` + `file_edit`)
@@ -113,7 +118,7 @@ MCP server that provides tools to the LLM.
 Model controllers and custom implementations.
 
 - `provider_params.py`: Single source of truth for the config keys each provider consumes (per modality); controllers build their client kwargs from it via `build_kwargs`, and `/models` prunes unsupported keys from it
-- `mantle_factory.py`: Bedrock Mantle factory (chat_completions / responses / anthropic protocols), shared by the LLM and vision controllers
+- `providers/mantle_factory.py`: Bedrock Mantle factory (chat_completions / responses / anthropic protocols), shared by the LLM and vision controllers
 - **`controllers/`** (provider-dispatching model initialization):
   - `base_model_controller.py`: Minimal shared base type for the controllers
   - `llm_controller.py`: LLM model initialization (Bedrock, Mantle, Ollama, MLX, OpenAI, Anthropic, SageMaker AI, LiteLLM)
@@ -130,8 +135,8 @@ Shared utilities and configuration.
 - `config.py`: Configuration loader
 - `configurator.py`: First-run interactive setup (when no config resolves) and the `/config` (full reconfigure), `/models` (override one model section), `/params` (tune inference params), and `/features` (toggle `ENABLE_*` subsystems) chat commands
 - `paths.py`: Central path helper — single source of truth for the app home (`~/.mnemoai`, override with `$MNEMOAI_HOME`) and all runtime subdirectories (config, plans, tasks, per-profile, per-model)
-- `config.yaml.example`: Configuration template (copy to `config.yaml` and add your settings; `.bedrock`, `.bedrock.mantle` and `.mlx` variants also provided)
-- `bm25.py`: Lightweight BM25 implementation for hybrid (semantic + keyword) search
+- `config.yaml.example`: Configuration template (copy to `config.yaml` and add your settings; `.bedrock`, `.bedrock.mantle`, `.mlx`, `.nebius` and `.gemini` variants also provided)
+- `retrieval/bm25.py`: Lightweight BM25 implementation for hybrid (semantic + keyword) search
 - `logger.py`: Logging utilities — one line per record on stderr, the full record (tracebacks included) in `~/.mnemoai/logs/mnemoai.log`
 - **`formatting/`**: Text formatting
   - `code_formatter.py`: Code syntax highlighting

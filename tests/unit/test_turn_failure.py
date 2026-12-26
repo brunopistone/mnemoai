@@ -30,7 +30,7 @@ from mnemoai.client.agent.agent import (
     _EmptyStream,
     _StreamIdleTimeout,
 )
-from mnemoai.client.session_log import SessionLog
+from mnemoai.client.sessions.session_log import SessionLog
 
 
 class _Log:

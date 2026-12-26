@@ -11,9 +11,9 @@ from types import SimpleNamespace
 from mcp.client.stdio import StdioServerParameters
 
 import mnemoai
-from mnemoai.client.mcp_tool_wrapper import MultiMCPClient
-from mnemoai.server.tools import shell_state
-from mnemoai.server.tools.fs_write import _resolve_path
+from mnemoai.client.mcp.mcp_tool_wrapper import MultiMCPClient
+from mnemoai.server.tools.files.fs_write import _resolve_path
+from mnemoai.server.tools.shell import shell_state
 from mnemoai.utils import execution_context
 
 

@@ -15,7 +15,7 @@ import subprocess
 
 from mcp.server.fastmcp import FastMCP
 
-from mnemoai.server.tools.shell_state import current_cwd
+from mnemoai.server.tools.shell.shell_state import current_cwd
 
 # Protected branches that should never receive force pushes
 PROTECTED_BRANCHES = ["main", "master", "develop", "production", "release"]

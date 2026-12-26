@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 from mcp.server.fastmcp import FastMCP
 
-from mnemoai.client.local_mcp import LocalMCPClient
+from mnemoai.client.mcp.local_mcp import LocalMCPClient
 from mnemoai.models.controllers import llm_controller
 from mnemoai.server import factory
 from mnemoai.server.tools.readers import chunking_helper as chunks

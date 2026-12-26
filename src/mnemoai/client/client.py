@@ -15,22 +15,7 @@ from langchain_core.callbacks import BaseCallbackHandler
 from langchain_core.messages import HumanMessage, SystemMessage
 from mcp import StdioServerParameters
 
-from mnemoai.client import (
-    context_injection,
-    context_report,
-    diff_report,
-    doctor,
-    file_ledger,
-    hooks,
-    provenance,
-    restart_state,
-    review,
-    rewind,
-    session_artifacts,
-    transcript_export,
-    usage_tracker,
-    work_review,
-)
+from mnemoai.client import doctor, hooks
 from mnemoai.client.agent import auto_approve, mid_turn, supervised_turn, turn_failure
 from mnemoai.client.agent.agent import LangGraphAgent
 from mnemoai.client.agent.message_codec import (
@@ -42,14 +27,15 @@ from mnemoai.client.agent.reasoning_utils import (
     without_reasoning,
 )
 from mnemoai.client.agent.router import ROUTE_TOOLS, QueryRouter
+from mnemoai.client.context import context_injection, context_report, usage_tracker
 from mnemoai.client.managers.agent_conversation_manager import (
     AgentConversationManager,
     CompactionError,
     messages_to_dict_list,
 )
 from mnemoai.client.managers.user_profile_manager import UserProfileManager
-from mnemoai.client.mcp_config import load_external_servers
-from mnemoai.client.mcp_tool_wrapper import MultiMCPClient
+from mnemoai.client.mcp.mcp_config import load_external_servers
+from mnemoai.client.mcp.mcp_tool_wrapper import MultiMCPClient
 from mnemoai.client.memory.episodic_compaction import compact_stores
 from mnemoai.client.memory.episodic_memory import EpisodicMemoryManager
 from mnemoai.client.memory.model_dir_merge import unfork_model_dirs
@@ -57,7 +43,14 @@ from mnemoai.client.memory.playbook_context import split_prompt
 from mnemoai.client.memory.playbook_store import PlaybookStore
 from mnemoai.client.memory.reflector import Reflector, current_turn_messages
 from mnemoai.client.memory.steering_store import SteeringState, state_for
-from mnemoai.client.session_log import (
+from mnemoai.client.reviews import review, work_review
+from mnemoai.client.sessions import (
+    restart_state,
+    rewind,
+    session_artifacts,
+    transcript_export,
+)
+from mnemoai.client.sessions.session_log import (
     SessionLog,
     branch_session,
     first_user_prompt,
@@ -69,6 +62,7 @@ from mnemoai.client.ui import clipboard, review_view, turn_view
 from mnemoai.client.ui.command_feedback import render_steering_notices
 from mnemoai.client.ui.spinner import WRAP_UP_LABEL, Spinner
 from mnemoai.client.ui.streaming_callback import StreamingCallbackHandler
+from mnemoai.client.workspace import diff_report, file_ledger, provenance
 from mnemoai.models import area_models
 from mnemoai.models.controllers.llm_controller import LangChainLLMController
 from mnemoai.utils.atomic_write import atomic_write_text
@@ -452,7 +446,7 @@ class LangGraphClient:
                         wrapper.on_task_progress = lambda ident, status: self.spinner.set_label(
                             f"MCP task {ident[:32]}: {status}")
                     if len(members) > 1 and config.get("MCP_TOOL_DISCOVERY", True):
-                        from mnemoai.client.tool_catalog import ExternalToolCatalog
+                        from mnemoai.client.mcp.tool_catalog import ExternalToolCatalog
 
                         self._external_catalog = ExternalToolCatalog(
                             self, self.tools, [name for name, _ in members[1:]]
@@ -475,7 +469,7 @@ class LangGraphClient:
                     # model call when history exceeds its high-water mark, reusing the
                     # same manager as the post-turn /compact path.
                     self.agent._compact_provider = self._compact_now
-                    from mnemoai.client.request_budget import RequestBudget
+                    from mnemoai.client.context.request_budget import RequestBudget
                     self.agent._request_budget = RequestBudget()
                     self._worker_compaction_slot = threading.BoundedSemaphore(1)
                     self.agent._worker_compact_provider = self._compact_worker_context
@@ -2331,7 +2325,7 @@ class LangGraphClient:
 
         The conversation only — files on disk are never touched, the same
         boundary ``/branch`` draws. Refuses (with a reason) rather than
-        half-succeed; see :mod:`mnemoai.client.rewind`.
+        half-succeed; see :mod:`mnemoai.client.sessions.rewind`.
         """
         return rewind.withdraw(self)
 

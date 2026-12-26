@@ -11,7 +11,7 @@ from typing import Any, Optional
 # instead of the terminal sitting frozen. configurator/console/paths/
 # startup_loader are all dependency-free — and `client.ui.screen` is too (stdlib
 # only; `client/__init__` resolves LangGraphClient lazily, so this costs nothing).
-from mnemoai.client import restart_state
+from mnemoai.client.sessions import restart_state
 from mnemoai.client.ui import screen
 from mnemoai.utils.configurator import config_exists, run_first_run_setup
 from mnemoai.utils.console import print_error
@@ -196,7 +196,7 @@ def _pick_session(
 ) -> Optional[dict]:
     from prompt_toolkit.shortcuts import input_dialog
 
-    from mnemoai.client.session_log import (
+    from mnemoai.client.sessions.session_log import (
         archive_session,
         delete_session,
         list_sessions,
@@ -319,7 +319,7 @@ def _resume_session(
     leaves a new chat ready. An in-chat picker leaves the current chat in place
     until the selected transcript has been read and decoded.
     """
-    from mnemoai.client.session_log import list_sessions, session_lease
+    from mnemoai.client.sessions.session_log import list_sessions, session_lease
     from mnemoai.client.ui import turn_view
 
     sessions = (
@@ -334,7 +334,7 @@ def _resume_session(
     if not sessions:
         print_error("No previous sessions found for this directory.")
         if resume == "pick" and not in_chat:
-            from mnemoai.client.durable_task import offer_recovery
+            from mnemoai.client.tasks.durable_task import offer_recovery
 
             offer_recovery(client)
         return "fresh" if resume in ("pick", "latest") else "exit"
@@ -388,7 +388,7 @@ def _resume_session(
         # Full id, not a prefix: `--resume <id>` matches by suffix, so this line is
         # also how you copy the id of the session you're now in.
         print(turn_view.render_session_notice(f"resumed  {target['session_id']}"))
-        from mnemoai.client.durable_task import offer_recovery
+        from mnemoai.client.tasks.durable_task import offer_recovery
 
         offer_recovery(client, target["session_id"])
         return "resumed"

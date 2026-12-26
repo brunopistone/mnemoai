@@ -14,8 +14,8 @@ from mnemoai.client.memory.faiss_store import FAISSEpisodicStore
 from mnemoai.models.controllers.embeddings_controller import EmbeddingsController
 from mnemoai.server.tools.rag.session import SessionRAG
 from mnemoai.utils.config import config
-from mnemoai.utils.embedding_integrity import is_legacy_synthetic
-from tests.unit.test_embedding_integrity import forget_integrity_stamp
+from mnemoai.utils.retrieval.embedding_integrity import is_legacy_synthetic
+from tests.unit.retrieval.test_embedding_integrity import forget_integrity_stamp
 
 pytestmark = pytest.mark.integration
 

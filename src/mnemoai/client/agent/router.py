@@ -8,13 +8,13 @@ from typing import Dict, List, Optional
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
 
-from mnemoai.client import usage_tracker
 from mnemoai.client.agent import stream_policy
 from mnemoai.client.agent.reasoning_utils import (
     disable_reasoning,
     restore_reasoning,
     without_reasoning,
 )
+from mnemoai.client.context import usage_tracker
 from mnemoai.utils.config import config
 from mnemoai.utils.logger import logger
 

@@ -14,7 +14,7 @@ from langchain_core.tools import BaseTool
 from mnemoai.client.agent.agent import INTERRUPTED_MARKER, LangGraphAgent
 from mnemoai.client.agent.task_continuation import IncompleteResult
 from mnemoai.client.agent.tool_progress import ToolProgressGuard
-from mnemoai.client.session_log import SessionLog, read_session
+from mnemoai.client.sessions.session_log import SessionLog, read_session
 
 
 @pytest.fixture(autouse=True)

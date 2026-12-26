@@ -9,7 +9,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![Ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json)](https://github.com/astral-sh/ruff)
 
-A local agentic AI assistant with MCP (Model Context Protocol) integration, RAG capabilities, and intelligent conversation management. Built on LangGraph with LangChain for multi-provider LLM support (Ollama, MLX, Amazon Bedrock, Bedrock Mantle, OpenAI, Anthropic, Nebius Token Factory, Amazon SageMaker AI, LiteLLM).
+A local agentic AI assistant with MCP (Model Context Protocol) integration, RAG capabilities, and intelligent conversation management. Built on LangGraph with LangChain for multi-provider LLM support (Ollama, MLX, Amazon Bedrock, Bedrock Mantle, OpenAI, Anthropic, Google Gemini, Nebius Token Factory, Amazon SageMaker AI, LiteLLM).
 
 <p align="center">
   <a href="https://brunopistone.github.io/mnemoai/#walkthrough"><img src="https://raw.githubusercontent.com/brunopistone/mnemoai/main/images/demo-poster.png" alt="Watch the MnemoAI terminal walkthrough" width="720"></a>
@@ -78,7 +78,7 @@ with the package manager/environment that installed them.
 
 ## ✨ Key Features
 
-- **🤖 Multi-Model Support**: Ollama (local), MLX (local, Apple Silicon), Amazon Bedrock, Bedrock Mantle, OpenAI, Anthropic (Claude), [Nebius Token Factory](https://brunopistone.github.io/mnemoai/configuration/models/#nebius-token-factory), Amazon SageMaker AI (chat only — no tool calling), LiteLLM (100+ providers)
+- **🤖 Multi-Model Support**: Ollama (local), MLX (local, Apple Silicon), Amazon Bedrock, Bedrock Mantle, OpenAI, Anthropic (Claude), Google Gemini, [Nebius Token Factory](https://brunopistone.github.io/mnemoai/configuration/models/#nebius-token-factory), Amazon SageMaker AI, LiteLLM (100+ providers)
 - **🔧 MCP Tool System**: Extensible tool architecture via Model Context Protocol
 - **📚 RAG**: Automatic document indexing and semantic (hybrid) search
 - **🧠 User Profile Learning**: Personalized responses learned from interactions

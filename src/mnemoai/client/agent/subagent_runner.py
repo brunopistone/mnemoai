@@ -238,7 +238,7 @@ def launch_background_subagent(agent, subagent, prompt: str, label: str) -> str:
     )
 
     def _run() -> None:
-        from mnemoai.client.durable_task import worker_task
+        from mnemoai.client.tasks.durable_task import worker_task
 
         worker_task.set(rec.journal)
         _background_cancel.set(rec.cancel)
@@ -344,7 +344,7 @@ def handle_resume_agent(
                 return "The saved worker type is unavailable."
             # Keep the original assignment for receipt matching. The parent can
             # supply updated instructions without losing the predecessor ID.
-            from mnemoai.client.durable_task import resuming_worker
+            from mnemoai.client.tasks.durable_task import resuming_worker
 
             token = resuming_worker.set(agent_id)
             try:

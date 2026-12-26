@@ -400,11 +400,11 @@ def test_provider_params_registry_shape():
 
     assert set(providers("MODEL_ID")) == {
         "ollama", "bedrock", "mantle", "openai", "anthropic", "sagemaker",
-        "litellm", "mlx", "nebius",
+        "litellm", "mlx", "nebius", "gemini",
     }
     assert set(providers("VISION_MODEL_ID")) == {
         "ollama", "bedrock", "mantle", "openai", "anthropic", "sagemaker",
-        "litellm", "mlx", "nebius",
+        "litellm", "mlx", "nebius", "gemini",
     }
     # Anthropic (direct Claude API): STOP-capable, with extended-thinking
     # specials. EXTRA_PARAMS (the generic passthrough) is supported everywhere.
@@ -430,7 +430,7 @@ def test_provider_params_registry_shape():
         "API_BASE", "API_KEY", "TEMPERATURE", "MAX_TOKENS", "TOP_P", "EXTRA_PARAMS"
     }
     assert set(providers("EMBED_MODEL_ID")) == {
-        "ollama", "bedrock", "openai", "sagemaker", "litellm", "mlx", "nebius"
+        "ollama", "bedrock", "openai", "sagemaker", "litellm", "mlx", "nebius", "gemini"
     }
     # Ollama embeddings also expose the prompt-processing batch size.
     assert supported_keys("EMBED_MODEL_ID", "ollama") == {
@@ -1163,7 +1163,7 @@ def test_config_providers_menu_covers_every_llm_provider():
     types = {v[0] for v in _PROVIDERS.values()}
     assert types == {
         "ollama", "bedrock", "mantle", "openai", "anthropic", "sagemaker",
-        "litellm", "mlx", "nebius",
+        "litellm", "mlx", "nebius", "gemini",
     }
     assert types == set(providers("MODEL_ID"))
     # Every menu entry also needs a /models label (else it shows its raw key).

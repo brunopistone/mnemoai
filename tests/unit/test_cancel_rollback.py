@@ -15,7 +15,7 @@ from langgraph.graph.state import CompiledStateGraph
 
 from mnemoai.client.agent.agent import INTERRUPTED_MARKER, LangGraphAgent
 from mnemoai.client.agent.turn_failure import STEP_LIMIT_MARKER
-from mnemoai.client.session_log import SessionLog
+from mnemoai.client.sessions.session_log import SessionLog
 
 
 class _OkGraph:
@@ -342,7 +342,7 @@ def test_drained_background_inputs_are_logged_in_the_same_turn(
     tmp_path, monkeypatch, prompt
 ):
     from mnemoai.client.agent.message_codec import convert_strands_messages_to_langchain
-    from mnemoai.client.session_log import SessionLog, read_session
+    from mnemoai.client.sessions.session_log import SessionLog, read_session
 
     monkeypatch.setenv("MNEMOAI_HOME", str(tmp_path))
     agent = _agent(_OkGraph())

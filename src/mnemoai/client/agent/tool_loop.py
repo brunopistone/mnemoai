@@ -222,7 +222,7 @@ def run_tool_calls(
             reply(agent._plan_mode_block_message(name))
             continue
 
-        from mnemoai.client.remote_mcp import permission
+        from mnemoai.client.mcp.remote_mcp import permission
 
         rule = permission(tool, args)
         if rule == "deny" or (
@@ -271,7 +271,7 @@ def run_tool_calls(
             if budget is not None:
                 budget.check()  # approval/hook waits do not extend the shared deadline
             logger.debug(f"{log_label}: {name} with args: {args}")
-            from mnemoai.client.durable_task import effect, worker_task
+            from mnemoai.client.tasks.durable_task import effect, worker_task
 
             journal = worker_task.get() or vars(agent).get("_durable_task")
             with execution_context.use(workspace):
