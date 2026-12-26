@@ -86,9 +86,9 @@ def test_patched_litellm_owns_loaded_modules_and_serves_chat(
             .decode()
             .rstrip("=")
         )
-        assert (
-            digest == record.hash.value
-        ), f"{name} was overwritten by another distribution"
+        assert digest == record.hash.value, (
+            f"{name} was overwritten by another distribution"
+        )
 
 
 def test_assistant_history_from_reasoning_stream_is_valid_wire_content(monkeypatch):
@@ -117,6 +117,9 @@ def test_assistant_history_from_reasoning_stream_is_valid_wire_content(monkeypat
                 {"type": "text", "text": "excerpt", "annotations": ["id"]},
             ]
         ),
+        AIMessage(
+            content=["attachment", {"type": "file", "file": {"file_id": "fixture"}}]
+        ),
     ]
     from mnemoai.models.chat_models.chat_litellm import ChatMnemoLiteLLM
 
@@ -126,9 +129,14 @@ def test_assistant_history_from_reasoning_stream_is_valid_wire_content(monkeypat
     assert messages[0]["reasoning_content"] == "summary"
     assert messages[0]["tool_calls"][0]["id"] == "call-1"
     assert messages[1]["content"] == "first\nlast"
-    assert messages[2]["content"] == [
-        {"type": "text", "text": "caption"},
-        history[2].content[1],
+    assert messages[2]["content"] == "captionexcerpt"
+    assert history[2].content == [
+        "caption",
+        {"type": "text", "text": "excerpt", "annotations": ["id"]},
+    ]
+    assert messages[3]["content"] == [
+        {"type": "text", "text": "attachment"},
+        {"type": "file", "file": {"file_id": "fixture"}},
     ]
     assert history[0].content == [{"type": "thinking", "thinking": "summary"}, ""]
     assert params["top_p"] == 0.8
@@ -394,3 +402,81 @@ def test_stream_options_callbacks_and_inline_usage_survive_provider_conversion(
         chunks = list(model._stream(prompt, run_manager=manager))
         calls = manager.on_llm_new_token.call_args_list
     assert calls == [call("first", chunk=chunks[0]), call(" last", chunk=chunks[1])]
+
+
+def test_buffered_result_forwards_sdk_generation_parameters(monkeypatch):
+    from langchain_litellm import ChatLiteLLM
+
+    from mnemoai.models.chat_models.chat_litellm import ChatMnemoLiteLLM
+
+    upstream = ChatLiteLLM._create_chat_result
+    received = {}
+
+    def convert(self, response, **params):
+        received.update(params)
+        return upstream(self, response)
+
+    monkeypatch.setattr(ChatLiteLLM, "_create_chat_result", convert)
+    model = ChatMnemoLiteLLM(model="openai/test", api_key="fixture")
+    response = {
+        "choices": [
+            {
+                "message": {
+                    "role": "assistant",
+                    "content": None,
+                    "refusal": "Unavailable",
+                }
+            }
+        ]
+    }
+    result = model._create_chat_result(response, model="openai/test", n=1)
+    assert received == {"model": "openai/test", "n": 1}
+    assert result.generations[0].message.content == "Unavailable"
+
+
+def test_nlp_cloud_delegates_to_working_reader_and_does_not_replay_partial_output(
+    monkeypatch,
+):
+    from unittest.mock import Mock
+
+    from litellm.llms.nlp_cloud.chat import handler
+
+    from mnemoai.models.chat_models.chat_litellm import configure_litellm
+
+    def partial():
+        yield "first"
+        raise AttributeError("unrelated SDK error")
+
+    reader = Mock(side_effect=[iter([]), iter(["ready"]), partial()])
+    monkeypatch.setattr(handler, "clean_and_iterate_chunks", reader)
+    configure_litellm("nlp_cloud/fixture")
+    installed = handler.clean_and_iterate_chunks
+    configure_litellm("nlp_cloud/fixture")
+    assert installed is handler.clean_and_iterate_chunks
+    response = Mock()
+    assert list(installed(response)) == []
+    assert list(installed(response)) == ["ready"]
+    records = iter(installed(response))
+    assert next(records) == "first"
+    with pytest.raises(AttributeError, match="unrelated SDK error"):
+        next(records)
+    response.iter_bytes.assert_not_called()
+
+
+def test_nlp_cloud_propagates_a_reader_error_before_any_output(monkeypatch):
+    from unittest.mock import Mock
+
+    from litellm.llms.nlp_cloud.chat import handler
+
+    from mnemoai.models.chat_models.chat_litellm import configure_litellm
+
+    response = Mock()
+    monkeypatch.setattr(
+        handler,
+        "clean_and_iterate_chunks",
+        Mock(side_effect=AttributeError("bad response")),
+    )
+    configure_litellm("nlp_cloud/fixture")
+    with pytest.raises(AttributeError, match="bad response"):
+        list(handler.clean_and_iterate_chunks(response))
+    response.iter_bytes.assert_not_called()

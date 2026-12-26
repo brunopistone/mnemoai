@@ -1,7 +1,5 @@
 """LiteLLM chat with wire-compatible assistant history and streamed stop reasons."""
 
-from importlib.metadata import version
-
 import litellm
 from langchain_core.messages import AIMessageChunk
 from langchain_core.outputs import ChatGenerationChunk
@@ -10,7 +8,6 @@ from langchain_litellm.chat_models.litellm import (
     _convert_delta_to_message_chunk,
     _create_usage_metadata,
 )
-from packaging.version import Version
 
 
 def _nlp_cloud_records(response):
@@ -28,26 +25,58 @@ def _nlp_cloud_records(response):
         response.close()
 
 
+class _NLPCloudReader:
+    """Use the installed SDK reader, with a fallback for its requests-only implementation."""
+
+    def __init__(self, reader):
+        self.reader = reader
+
+    def __call__(self, response):
+        try:
+            records = iter(self.reader(response))
+            first = next(records)
+        except StopIteration:
+            return
+        except AttributeError as error:
+            if (
+                error.name != "iter_content"
+                or error.obj is not response
+                or not callable(getattr(response, "iter_bytes", None))
+            ):
+                raise
+            # The SDK tried requests.iter_content on an httpx response before
+            # reading any bytes. Decode the same response without another call.
+            yield from _nlp_cloud_records(response)
+            return
+        yield first
+        yield from records
+
+
 def configure_litellm(model_name: str) -> None:
     # The SDK otherwise prints its provider directory to stdout even during
     # successful Responses API streams. Exceptions still reach the caller.
     litellm.suppress_debug_info = True
-    if model_name.startswith("nlp_cloud/") and (
-        Version("1.109.0") <= Version(version("litellm")) <= Version("1.115.0")
-    ):
+    if model_name.startswith("nlp_cloud/"):
         from litellm.llms.nlp_cloud.chat import handler
 
-        # These releases' NLP Cloud decoder calls requests.iter_content on an
-        # httpx.Response. The driver has no injectable reader. Replace only its
-        # byte-framing function; model selection, authentication and retries
-        # continue to run through LiteLLM.
-        handler.clean_and_iterate_chunks = _nlp_cloud_records
+        reader = getattr(handler, "clean_and_iterate_chunks", None)
+        if callable(reader) and not isinstance(reader, _NLPCloudReader):
+            handler.clean_and_iterate_chunks = _NLPCloudReader(reader)
 
 
 def _assistant_content(parts: list):
     # LangChain can merge reasoning and text deltas into a list of bare strings.
     # LiteLLM's wire format accepts a string or typed blocks, never bare strings
-    # inside a multipart array. Preserve annotations and multimodal parts.
+    # inside a multipart array. Citations belong to the original reply. Newer
+    # SDKs already omit them when constructing the next request.
+    parts = [
+        {key: value for key, value in part.items() if key != "annotations"}
+        if isinstance(part, dict)
+        and part.get("type") == "text"
+        and "annotations" in part
+        else part
+        for part in parts
+    ]
     if all(
         isinstance(p, str)
         or (
@@ -141,8 +170,8 @@ class _LiteLLMStream:
 class ChatMnemoLiteLLM(ChatLiteLLM):
     """Keep the upstream bindings and converters for LiteLLM's provider catalog."""
 
-    def _create_chat_result(self, response):
-        result = super()._create_chat_result(response)
+    def _create_chat_result(self, response, **params):
+        result = super()._create_chat_result(response, **params)
         for choice, generation in zip(response["choices"], result.generations):
             refusal = choice["message"].get("refusal")
             if isinstance(refusal, str) and not generation.message.content:
