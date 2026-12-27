@@ -218,27 +218,24 @@ class TestAutoExtractGating:
         c.auto_extract_memory("q", "")
         assert started["n"] == 0
 
-    def test_spawns_worker_when_enabled(self, monkeypatch):
-        monkeypatch.setattr(client_mod.config, "get", lambda k, d=None: True)
-        c = _bare_client()
-        seen = {}
-        monkeypatch.setattr(
-            c,
-            "_auto_extract_memory_worker",
-            lambda q, r: seen.update(q=q, r=r),
+    def test_spawns_worker_when_enabled(self, monkeypatch, tmp_path):
+        monkeypatch.setenv("MNEMOAI_HOME", str(tmp_path))
+        monkeypatch.setitem(client_mod.config._config_data, "ENABLE_MEMORY", True)
+        monkeypatch.setitem(
+            client_mod.config._config_data, "ENABLE_MEMORY_AUTO_EXTRACTION", True
         )
-        # Run the thread body synchronously by making Thread.start call target.
-        import threading
-
-        real_thread = threading.Thread
-
-        class _SyncThread(real_thread):
-            def start(self):  # run inline for determinism
-                self.run()
-
-        monkeypatch.setattr(client_mod.threading, "Thread", _SyncThread)
-        c.auto_extract_memory("my query", "my response")
-        assert seen == {"q": "my query", "r": "my response"}
+        monkeypatch.setitem(
+            client_mod.config._config_data,
+            "MODEL_ID",
+            {"TYPE": "ollama", "NAME": "fixture"},
+        )
+        client = LangGraphClient()
+        client.model = Mock()
+        worker = Mock()
+        monkeypatch.setattr(client, "_auto_extract_memory_worker", worker)
+        client.auto_extract_memory("my query", "my response")
+        client.finish_memory_learning()
+        assert worker.call_args.args[:2] == ("my query", "my response")
 
 
 class TestAutoExtractWorker:

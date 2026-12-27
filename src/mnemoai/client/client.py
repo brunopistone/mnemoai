@@ -38,7 +38,9 @@ from mnemoai.client.mcp.mcp_config import load_external_servers
 from mnemoai.client.mcp.mcp_tool_wrapper import MultiMCPClient
 from mnemoai.client.memory.episodic_compaction import compact_stores
 from mnemoai.client.memory.episodic_memory import EpisodicMemoryManager
-from mnemoai.client.memory.model_dir_merge import unfork_model_dirs
+from mnemoai.client.memory.learning import LearningQueue, exchange_context
+from mnemoai.client.memory.memory_store import MemoryStore
+from mnemoai.client.memory.model_dir_merge import learning_directory, model_learning_key
 from mnemoai.client.memory.playbook_context import split_prompt
 from mnemoai.client.memory.playbook_store import PlaybookStore
 from mnemoai.client.memory.reflector import Reflector, current_turn_messages
@@ -74,7 +76,6 @@ from mnemoai.utils.paths import (
     SESSION_MAX_AGE_DAYS,
     conversations_dir,
     instance_id,
-    model_dir,
     plans_dir,
     sanitize_model_name,
     sweep_old_logs,
@@ -124,7 +125,13 @@ class LangGraphClient:
         # the rest of the session (see client/hooks.py).
         hooks.active()
 
-        self.profile_manager = UserProfileManager()
+        self._learning_model = dict(config.get("MODEL_ID", {}) or {})
+        self._learning_profile = config.get("PROFILE", {}).get("NAME", "default")
+        self._learned_blocks: tuple[str, str] = ("", "")
+        self._learning_dir: Path | None = None
+        self._memory_queue = LearningQueue()
+        self._profile_memory = MemoryStore()
+        self.profile_manager = UserProfileManager(model_scope=model_learning_key(self._learning_model))
         self.system_prompt = self._build_system_prompt()
 
         self.session_id = self._new_session_id()
@@ -171,16 +178,6 @@ class LangGraphClient:
             spinner=self.spinner,
             spinner_lock=self.spinner_lock,
         )
-
-        # Both stores below are model-scoped, and the directory key used to be the
-        # model id verbatim — so a Bedrock cross-region routing prefix forked the
-        # memory of one model in two (see utils.paths.normalize_model_key). Fold
-        # any existing fork back together BEFORE either store opens: a merge into
-        # a live store wouldn't be visible until the next restart.
-        if config.get("ENABLE_EPISODIC_MEMORY", False) or config.get(
-            "ENABLE_PLAYBOOK", True
-        ):
-            unfork_model_dirs(config.get("MODEL_ID", {}).get("NAME", "default"))
 
         self.episodic_memory = None
         if config.get("ENABLE_EPISODIC_MEMORY", False):
@@ -236,8 +233,13 @@ class LangGraphClient:
     def _model_scoped_dir(self) -> str:
         """``<app_home>/{profile}/models/{model}/`` (created) — episodic memory
         and the playbook are model-scoped so switching models doesn't mix them."""
-        model_name = config.get("MODEL_ID", {}).get("NAME", "default")
-        return str(model_dir(model_name))
+        if self._learning_dir is None:
+            self._learning_dir = learning_directory(self._learning_model, self._learning_profile)
+        return str(self._learning_dir)
+
+    def model_memory_store(self) -> MemoryStore:
+        """Curated behavioral lessons for this client’s original model and profile."""
+        return MemoryStore(path=Path(self._model_scoped_dir()) / "MEMORY.md")
 
     def _initialize_episodic_memory(self) -> None:
         """Initialize episodic memory (model-scoped)."""
@@ -539,6 +541,7 @@ class LangGraphClient:
     def query(self, prompt: str) -> str:
         """Send a query to the agent and return its response."""
         user_request = prompt
+        self._learning_context = ""
         if not self.agent:
             raise RuntimeError("Client not started. Call start() first.")
         budget = getattr(getattr(self.agent, "usage", None), "token_budget", 0)
@@ -640,6 +643,7 @@ class LangGraphClient:
                 if review_capture is not None
                 else None
             )
+            self.refresh_learned_context()
             self._reflection_messages = []
             if getattr(self, "playbook", None):
                 self.refresh_playbook_context()
@@ -716,6 +720,11 @@ class LangGraphClient:
                             if isinstance(turn, list)
                             else current_turn_messages(self.agent.messages)
                         )
+                if (not delivery_only and config.get("ENABLE_MEMORY", True)
+                        and config.get("ENABLE_MEMORY_AUTO_EXTRACTION", False)):
+                    turn = getattr(self.agent, "_last_turn_messages", None)
+                    current = turn if isinstance(turn, list) else current_turn_messages(self.agent.messages)
+                    self._learning_context = exchange_context(before, current)
                 if review_capture is not None:
                     if review_work is not None:
                         review_work.finalize()
@@ -1440,8 +1449,8 @@ class LangGraphClient:
         Opt-in via ``ENABLE_MEMORY_AUTO_EXTRACTION`` (default off): unlike the
         ``memory`` tool, this writes WITHOUT a confirmation prompt, so it's gated
         behind its own toggle and confined to ``MEMORY.md`` (it can only add /
-        consolidate curated facts, never touch anything else). Runs on a daemon
-        thread so the turn-end path doesn't block the UI on an extra model call.
+        consolidate scoped memory). Runs on an ordered background
+        queue so the turn-end path doesn't block the UI on an extra model call.
         No-op when memory or the toggle is disabled, or the model isn't ready.
         """
         if not config.get("ENABLE_MEMORY", True):
@@ -1451,49 +1460,67 @@ class LangGraphClient:
         if not self.model or not query or not response:
             return
 
-        t = threading.Thread(
-            target=self._auto_extract_memory_worker,
-            args=(query, response),
-            daemon=True,
+        if response == "Operation was cancelled." or getattr(self.agent, "_last_turn_stopped", False) is True:
+            return
+        context = getattr(self, "_learning_context", "")
+        stores = {"profile": self._profile_memory, "model": self.model_memory_store()}
+        self._memory_queue.submit(
+            self._profile_memory.path.parent,
+            lambda: self._auto_extract_memory_worker(query, response, context, stores),
         )
-        t.start()
 
-    def _auto_extract_memory_worker(self, query: str, response: str) -> None:
-        """Background worker for :meth:`auto_extract_memory` (see its docstring)."""
-        from mnemoai.client.memory.memory_store import MemoryError, MemoryStore
+    def finish_memory_learning(self) -> None:
+        """Finish accepted turns before a normal quit or process replacement."""
+        queue = getattr(self, "_memory_queue", None)
+        if queue is not None:
+            queue.finish()
+            # A failed exec leaves this client running and able to learn again.
+            self._memory_queue = LearningQueue()
 
+    def _auto_extract_memory_worker(
+        self, query: str, response: str, context: str = "",
+        stores: dict[str, MemoryStore] | None = None,
+    ) -> None:
+        """Distill a completed exchange against the latest committed lessons."""
         try:
-            prompt_template = config.prompt("MEMORY_EXTRACTION_PROMPT")
-            if not prompt_template:
-                return  # prompt unavailable → silently skip
-
-            store = MemoryStore()
-            existing = store.read().strip() or "(empty)"
-            exchange = f"User: {query}\n\nAssistant: {response}"
-            prompt = prompt_template.format(existing_memory=existing, exchange=exchange)
-
-            raw = self._invoke_model_once(prompt)
-            ops = self._parse_memory_ops(raw)
-            if not ops:
+            template = config.prompt("MEMORY_EXTRACTION_PROMPT")
+            if not template:
                 return
+            if stores is None:
+                stores = {"profile": MemoryStore()}
+            snapshots = {scope: store.read(strict=True) for scope, store in stores.items()}
+            existing = "\n\n".join(
+                f"{scope} memory:\n{snapshot.strip() or '(empty)'}"
+                for scope, snapshot in snapshots.items()
+            )
+            exchange = f"User: {query}\n\nAssistant: {response}"
+            if context:
+                exchange = f"Context for interpreting the latest exchange:\n{context}\n\nLatest exchange:\n{exchange}"
+            raw = self._invoke_model_once(template.format(existing_memory=existing, exchange=exchange))
+            operations = self._parse_memory_ops(raw)
+            for scope, store in stores.items():
+                scoped = [op for op in operations if op.get("scope", "profile") == scope]
+                if scoped:
+                    store.apply_extracted(snapshots[scope], scoped)
+        except Exception:
+            logger.exception("Auto memory extraction failed", extra={"console": False})
 
-            applied = 0
-            for op in ops:
-                action = str(op.get("action", "")).strip().lower()
-                try:
-                    if action == "add" and op.get("text"):
-                        store.add(str(op["text"]).strip())
-                        applied += 1
-                    elif action == "replace" and op.get("old_text") and op.get("text"):
-                        store.replace(str(op["old_text"]), str(op["text"]).strip())
-                        applied += 1
-                except MemoryError as e:
-                    # Cap reached or ambiguous match — skip this op, keep the rest.
-                    logger.debug(f"Auto-memory op skipped: {e}")
-            if applied:
-                logger.debug(f"Auto-memory: applied {applied} operation(s)")
-        except Exception as e:
-            logger.error(f"Auto memory extraction failed: {e}")
+    def refresh_learned_context(self) -> None:
+        """Publish committed learning at the next user turn, retaining the active summary."""
+        if self.agent is None or not hasattr(self, "_learned_blocks"):
+            return
+        try:
+            if context_injection.learned_blocks(self) == self._learned_blocks:
+                return
+            base = self._build_system_prompt()
+            _, summary = split_prompt(self.agent.system_prompt)
+            self.system_prompt = "\n\n".join(filter(None, (base, summary)))
+            self.agent.system_prompt = self.system_prompt
+            for i, message in enumerate(self.agent.messages):
+                if isinstance(message, SystemMessage):
+                    self.agent.messages[i] = self.agent._system_message()
+        except Exception:
+            logger.warning("Could not refresh learned context", exc_info=True, extra={"console": False})
 
     def _subagent_model_factory(self, model_name: str):
         """Build a callback-free chat model for a custom sub-agent's ``model``

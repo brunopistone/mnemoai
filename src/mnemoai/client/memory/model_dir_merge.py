@@ -23,6 +23,7 @@ Best-effort throughout: this runs at startup before either store is opened, and 
 failure here must leave the session working with the memory it already had.
 """
 
+import hashlib
 import json
 import shutil
 from dataclasses import dataclass, field
@@ -33,8 +34,14 @@ from typing import TYPE_CHECKING, Any, List, Optional
 from mnemoai.client.memory.episode_tools import compact_tools
 from mnemoai.utils.atomic_write import atomic_write_json
 from mnemoai.utils.console import print_notice
+from mnemoai.utils.file_lock import file_lock
 from mnemoai.utils.logger import log_file_hint, logger
-from mnemoai.utils.paths import normalize_model_key, profile_dir
+from mnemoai.utils.paths import (
+    _MODEL_ROUTING_PREFIXES,
+    normalize_model_key,
+    profile_dir,
+    sanitize_model_name,
+)
 from mnemoai.utils.retrieval.chroma_client import (
     PRECOMPUTED_EMBEDDINGS,
     persistent_client,
@@ -73,6 +80,52 @@ class Unfork:
     def carried(self) -> bool:
         """True if anything actually moved — a no-op is not worth reporting."""
         return bool(self.moved or self.episodes or self.strategies)
+
+
+def model_learning_key(model: dict) -> str:
+    """Stable provider/model identity; Bedrock routing regions share one model."""
+    provider = str(model.get("TYPE") or "default").lower()
+    name = str(model.get("NAME") or "default")
+    if provider == "bedrock":
+        for prefix in _MODEL_ROUTING_PREFIXES:
+            if name.startswith(prefix) and "." in name[len(prefix) :]:
+                name = name[len(prefix) :]
+                break
+    identity = hashlib.sha256(json.dumps([provider, name]).encode()).hexdigest()
+    # '!' cannot occur in a sanitized legacy name. Bound long endpoint ARNs.
+    return f"{sanitize_model_name(provider)[:24]}!{sanitize_model_name(name)[:85]}!{identity[:24]}"
+
+
+def learning_directory(model: dict, profile: str | None = None) -> Path:
+    """Keep a matching pre-provider directory with its first owning identity."""
+    root = profile_dir(profile) / "models"
+    identity = model_learning_key(model)
+    target = root / identity
+    if target.is_dir():
+        return target
+    with file_lock(root / ".learning-scopes.lock"):
+        if target.is_dir():
+            return target
+        key = normalize_model_key(model.get("NAME"))
+        if key not in {".", ".."} and len(key.encode()) <= 240:
+            legacy = root / key
+            owner = legacy / ".learning-owner.json"
+            if owner.is_file():
+                try:
+                    if json.loads(owner.read_text()) == identity:
+                        return legacy
+                except (OSError, ValueError):
+                    logger.warning(
+                        "Unreadable legacy model memory identity; keeping its data in place"
+                    )
+            else:
+                if model.get("TYPE") == "bedrock":
+                    unfork_model_dirs(str(model["NAME"]), profile)
+                if legacy.is_dir():
+                    atomic_write_json(str(owner), identity)
+                    return legacy
+        target.mkdir(exist_ok=True)
+        return target
 
 
 def unfork_model_dirs(model_name: str, profile: str | None = None) -> List[Unfork]:
@@ -140,7 +193,13 @@ def forked_dirs(models_root, key: str) -> List[Path]:
         entries = sorted(p for p in Path(models_root).iterdir() if p.is_dir())
     except OSError:
         return []
-    return [p for p in entries if p.name != key and normalize_model_key(p.name) == key]
+    return [
+        p
+        for p in entries
+        if p.name != key
+        and normalize_model_key(p.name) == key
+        and not (p / ".learning-owner.json").exists()
+    ]
 
 
 def merge_playbook_entries(donor: Any, target: Any) -> List[dict]:

@@ -10,6 +10,7 @@ from typing import Any, Dict, List
 from mnemoai.client.ui import turn_view
 from mnemoai.utils.atomic_write import atomic_write_json
 from mnemoai.utils.config import config
+from mnemoai.utils.file_lock import file_lock
 from mnemoai.utils.logger import logger
 from mnemoai.utils.paths import profile_dir
 
@@ -99,7 +100,9 @@ class UserProfileManager:
         "websocket",
     ]
 
-    def __init__(self, profile_path: str | None = None) -> None:
+    def __init__(
+        self, profile_path: str | None = None, *, model_scope: str | None = None
+    ) -> None:
         """Initialize user profile manager.
 
         Args:
@@ -110,6 +113,12 @@ class UserProfileManager:
             profile_path = os.path.join(str(profile_dir()), f"{profile_name}.json")
 
         self.profile_path = profile_path
+        self.model_scope = model_scope
+        with file_lock(self.profile_path + ".lock"):
+            self._initialize_profile()
+            self._profile_stamp = self._disk_stamp()
+
+    def _initialize_profile(self):
         self.profile = self._load_profile()
 
         # Migrate legacy profile if needed
@@ -337,6 +346,20 @@ class UserProfileManager:
         self.profile["_outcomes_repaired"] = True
         self._save_profile()
 
+    def _disk_stamp(self) -> tuple[int, int] | None:
+        try:
+            stat = os.stat(self.profile_path)
+        except FileNotFoundError:
+            return None
+        return stat.st_ino, stat.st_mtime_ns
+
+    def _tool_patterns(self) -> dict:
+        if getattr(self, "model_scope", None) is None:
+            return self.profile.setdefault("tool_patterns", {})
+        return self.profile.setdefault("model_tool_patterns", {}).setdefault(
+            self.model_scope, {}
+        )
+
     def _save_profile(self) -> None:
         """Save profile to disk."""
         os.makedirs(os.path.dirname(self.profile_path), exist_ok=True)
@@ -344,7 +367,7 @@ class UserProfileManager:
 
         # Prune tool_patterns to prevent unbounded growth
         MAX_TOOLS_PER_INTENT = 10
-        for intent, tools in self.profile.get("tool_patterns", {}).items():
+        for intent, tools in self._tool_patterns().items():
             if len(tools) > MAX_TOOLS_PER_INTENT:
                 # Keep top tools by success rate
                 sorted_tools = sorted(
@@ -352,10 +375,11 @@ class UserProfileManager:
                     key=lambda x: x[1]["success"] / max(x[1]["total"], 1),
                     reverse=True,
                 )[:MAX_TOOLS_PER_INTENT]
-                self.profile["tool_patterns"][intent] = dict(sorted_tools)
+                self._tool_patterns()[intent] = dict(sorted_tools)
 
         try:
             atomic_write_json(self.profile_path, self.profile)
+            self._profile_stamp = self._disk_stamp()
         except Exception as e:
             logger.error(f"Failed to save profile: {e}")
 
@@ -418,32 +442,18 @@ class UserProfileManager:
         if not tools_used:
             return
 
-        if "tool_patterns" not in self.profile:
-            self.profile["tool_patterns"] = {}
-
-        if intent not in self.profile["tool_patterns"]:
-            self.profile["tool_patterns"][intent] = {}
-
-        for tool in tools_used:
-            tool_name = tool.get("name", "unknown")
-            if tool_name == "unknown":
-                continue
-
-            if tool_name not in self.profile["tool_patterns"][intent]:
-                self.profile["tool_patterns"][intent][tool_name] = {
-                    "success": 0,
-                    "total": 0,
-                }
-
-            stats = self.profile["tool_patterns"][intent][tool_name]
-            stats["total"] += 1
-            if success:
-                stats["success"] += 1
-
-        self._save_profile()
-        logger.debug(
-            f"Recorded tool outcome: intent={intent}, success={success}, tools={[t.get('name') for t in tools_used]}"
-        )
+        with file_lock(self.profile_path + ".lock"):
+            self.profile = self._load_profile()
+            counts = self._tool_patterns().setdefault(intent, {})
+            for tool in tools_used:
+                tool_name = tool.get("name", "unknown")
+                if tool_name == "unknown":
+                    continue
+                stats = counts.setdefault(tool_name, {"success": 0, "total": 0})
+                stats["total"] += 1
+                if success:
+                    stats["success"] += 1
+            self._save_profile()
 
     def analyze_conversation(self, messages: List[Dict]) -> None:
         """Analyze conversation and update profile with EMA.
@@ -463,23 +473,25 @@ class UserProfileManager:
         if not user_messages:
             return
 
-        # Update interaction count. `.get` with a default, not `+=` on a bare key:
-        # a legacy profile predating this field would otherwise raise KeyError
-        # inside `client.query`'s try block, replacing an answer the user had
-        # ALREADY seen streamed with "Something went wrong".
-        try:
-            current = int(self.profile.get("interaction_count") or 0)
-        except (TypeError, ValueError):
-            current = 0
-        self.profile["interaction_count"] = current + len(user_messages)
+        with file_lock(self.profile_path + ".lock"):
+            self.profile = self._load_profile()
+            # Update interaction count. `.get` with a default, not `+=` on a bare key:
+            # a legacy profile predating this field would otherwise raise KeyError
+            # inside `client.query`'s try block, replacing an answer the user had
+            # ALREADY seen streamed with "Something went wrong".
+            try:
+                current = int(self.profile.get("interaction_count") or 0)
+            except (TypeError, ValueError):
+                current = 0
+            self.profile["interaction_count"] = current + len(user_messages)
 
-        # Analyze each user message
-        for msg in user_messages:
-            content = self._extract_text_content(msg)
-            if content:
-                self._analyze_message(content)
+            # Analyze each user message
+            for msg in user_messages:
+                content = self._extract_text_content(msg)
+                if content:
+                    self._analyze_message(content)
 
-        self._save_profile()
+            self._save_profile()
 
     def _extract_text_content(self, message: Dict) -> str:
         """The text the USER typed in ``message`` ("" if none).
@@ -679,6 +691,11 @@ class UserProfileManager:
         Returns:
             Formatted profile summary (~100 tokens)
         """
+        # Preserve this manager's view unless another terminal published an update.
+        if self._disk_stamp() != self._profile_stamp:
+            with file_lock(self.profile_path + ".lock"):
+                self.profile = self._load_profile()
+                self._profile_stamp = self._disk_stamp()
         if self.profile.get("interaction_count", 0) < 5:
             return ""  # Not enough data
 
@@ -717,7 +734,7 @@ class UserProfileManager:
 
         # Best tools per intent (top 3 intents with best tools)
         tool_hints = []
-        tool_patterns = self.profile.get("tool_patterns", {})
+        tool_patterns = self._tool_patterns()
 
         # Sort intents by total usage
         sorted_intents = sorted(

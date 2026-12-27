@@ -62,7 +62,6 @@ from mnemoai.utils.console import print_error, tone
 from mnemoai.utils.logger import logger, one_line
 from mnemoai.utils.paths import (
     mcp_config_path,
-    memory_file_path,
     skills_dir,
 )
 
@@ -108,10 +107,15 @@ class ChatInterface:
         built-ins from completing.
         """
         try:
-            shortcuts = getattr(getattr(self, "client", None), "_mcp_prompt_shortcuts", {})
+            shortcuts = getattr(
+                getattr(self, "client", None), "_mcp_prompt_shortcuts", {}
+            )
             custom = self.user_commands.completions()
             if isinstance(shortcuts, dict):
-                custom = [*custom, *(row for group in shortcuts.values() for row in group)]
+                custom = [
+                    *custom,
+                    *(row for group in shortcuts.values() for row in group),
+                ]
             names = {name.lower() for name, _ in custom}
             return [
                 (name, label)
@@ -211,7 +215,7 @@ class ChatInterface:
         (
             "Assistant",
             [
-                ("/memory [clear]", "View (or clear) persistent memory"),
+                ("/memory [args]", "View or clear profile or model memory"),
                 ("/learned [action]", "Inspect, edit or retract tool-use notes"),
                 ("/skills [name]", "List installed skills (or preview one)"),
                 ("/mcp [verbose]", "MCP status (verbose for tools & setup)"),
@@ -261,7 +265,7 @@ class ChatInterface:
         ("/clear", "Clear conversation context"),
         ("/compact", "Summarize & shrink context (optional focus)"),
         ("/rewind", "Take back your last prompt and the turn it ran"),
-        ("/memory", "View persistent memory (/memory clear to wipe)"),
+        ("/memory", "View profile preferences or /memory model for model lessons"),
         ("/learned", "Inspect, edit or retract learned tool-use notes"),
         ("/plan", "Toggle read-only plan mode (blocks edits & shell)"),
         ("/auto", "Skip confirmations (/auto off|edits|writes|all)"),
@@ -881,14 +885,21 @@ class ChatInterface:
 
     def _handle_memory_command(self, arg: str) -> None:
         """Handle ``/memory`` (view) and ``/memory clear`` over ``MemoryStore``."""
-        store = MemoryStore()
-        sub = arg.strip().lower()
+        words = arg.lower().split()
+        model_scope = words[:1] == ["model"]
+        store = self.client.model_memory_store() if model_scope else MemoryStore()
+        sub = " ".join(words[1:] if model_scope else words)
 
         if sub == "clear":
+            self.client.finish_memory_learning()
             if not store.read().strip():
                 print("Memory is already empty.")
                 return
-            if confirm_inline("Clear ALL persistent memory?"):
+            if confirm_inline(
+                "Clear this model's curated notes?"
+                if model_scope
+                else "Clear ALL profile memory?"
+            ):
                 store.clear()
                 print("Persistent memory cleared.")
             else:
@@ -896,11 +907,11 @@ class ChatInterface:
             return
 
         if sub:
-            print(f"Unknown /memory subcommand '{sub}'. Use /memory or /memory clear.")
+            print(f"Unknown /memory subcommand '{sub}'. Use /memory [model] [clear].")
             return
 
         contents = store.read().strip()
-        print(f"\nPersistent memory ({memory_file_path()}):")
+        print(f"\nPersistent memory ({store.path}):")
         if contents:
             for line in contents.splitlines():
                 print(f"  {line}")
@@ -974,6 +985,9 @@ class ChatInterface:
                     logger.debug(
                         "Empty-session cleanup before restart failed", exc_info=True
                     )
+        finish = getattr(self.client, "finish_memory_learning", None)
+        if callable(finish):
+            finish()
         try:
             self.client.mcp_client.shutdown()
         except Exception as e:
@@ -1254,7 +1268,9 @@ class ChatInterface:
                 tokens=tokens,
                 window=int(getattr(manager, "max_tokens", 0) or 0),
                 estimated=estimated,
-                last_request=not estimated and getattr(getattr(self.client, "agent", None), "_task_turn_log", None) is not None,
+                last_request=not estimated
+                and getattr(getattr(self.client, "agent", None), "_task_turn_log", None)
+                is not None,
                 width=width,
             )
 
@@ -1471,8 +1487,16 @@ class ChatInterface:
         ledger = getattr(getattr(self.client, "agent", None), "files", None)
         for mention in mentions:
             if "#" in mention.ref:
-                role = "ready" if mention.attached and "truncated" not in mention.summary else "warning"
-                print(tone("@" + mention.ref, "identifier") + " · " + tone(mention.summary, role))
+                role = (
+                    "ready"
+                    if mention.attached and "truncated" not in mention.summary
+                    else "warning"
+                )
+                print(
+                    tone("@" + mention.ref, "identifier")
+                    + " · "
+                    + tone(mention.summary, role)
+                )
             else:
                 print(turn_view.render_mention_notice(mention.label))
             # An attached FILE is a touch like any other, so /files can answer
@@ -1519,8 +1543,15 @@ class ChatInterface:
 
             parts = query.split()
             section = parts[2].upper() if len(parts) == 3 else "MODEL_ID"
-            if len(parts) > 3 or section not in {"MODEL_ID", "VISION_MODEL_ID", "EMBED_MODEL_ID", *AREAS}:
-                print_error("Usage: /models inspect [MODEL_ID | VISION_MODEL_ID | EMBED_MODEL_ID | area]")
+            if len(parts) > 3 or section not in {
+                "MODEL_ID",
+                "VISION_MODEL_ID",
+                "EMBED_MODEL_ID",
+                *AREAS,
+            }:
+                print_error(
+                    "Usage: /models inspect [MODEL_ID | VISION_MODEL_ID | EMBED_MODEL_ID | area]"
+                )
                 return None
             try:
                 print(model_inspection(config._config_data, section))
@@ -1756,7 +1787,11 @@ class ChatInterface:
         # there is no live holder to re-point.
         # Reviewer is always wired, even when off, so enabling it applies in place.
         if query.lower() in ("/models", "/models browse"):
-            written = run_model_override(browse=True) if query.lower().endswith(" browse") else run_model_override()
+            written = (
+                run_model_override(browse=True)
+                if query.lower().endswith(" browse")
+                else run_model_override()
+            )
             if written is None:
                 return None
             in_place = written.section in AREAS and (
@@ -1823,17 +1858,32 @@ class ChatInterface:
             fields = query.split()
             try:
                 if not 2 <= len(fields) <= 5:
-                    raise ValueError("Usage: /output ID [stdout|stderr] [byte-offset] [limit]")
+                    raise ValueError(
+                        "Usage: /output ID [stdout|stderr] [byte-offset] [limit]"
+                    )
                 wrapper = self.client.mcp_client._members[0][1]
-                args = {"output_id": fields[1], "stream": fields[2] if len(fields) > 2 else "stdout",
-                        "offset": int(fields[3]) if len(fields) > 3 else 0, "limit": int(fields[4]) if len(fields) > 4 else 8192}
+                args = {
+                    "output_id": fields[1],
+                    "stream": fields[2] if len(fields) > 2 else "stdout",
+                    "offset": int(fields[3]) if len(fields) > 3 else 0,
+                    "limit": int(fields[4]) if len(fields) > 4 else 8192,
+                }
                 import json
 
                 result = json.loads(wrapper.call_tool_sync("read_shell_output", args))
                 if "text" in result:
-                    print("".join(c for c in result["text"] if c in "\n\t" or c.isprintable()))
+                    print(
+                        "".join(
+                            c for c in result["text"] if c in "\n\t" or c.isprintable()
+                        )
+                    )
                     if result.get("next_offset") is not None:
-                        print(tone(f"Next byte offset: {result['next_offset']}", "identifier"))
+                        print(
+                            tone(
+                                f"Next byte offset: {result['next_offset']}",
+                                "identifier",
+                            )
+                        )
                 else:
                     print_error(result.get("message", "Output unavailable"))
             except (ValueError, RuntimeError) as exc:
@@ -1848,22 +1898,38 @@ class ChatInterface:
                 return None
             query = f"/mcp prompt {fields[1]} {fields[2]} {arguments}".rstrip()
         if query.lower() == "/mcp" or query.lower().startswith("/mcp "):
-            if len(query.split()) > 1 and query.split()[1].lower() in {"add", "inspect", "retry", "resources", "resource", "prompts", "prompt"}:
+            if len(query.split()) > 1 and query.split()[1].lower() in {
+                "add",
+                "inspect",
+                "retry",
+                "resources",
+                "resource",
+                "prompts",
+                "prompt",
+            }:
                 from mnemoai.client.mcp.mcp_browser import browse
 
                 with contextlib.ExitStack() as files:
+
                     def select_attachment():
                         return browse(self.client, query, files=files)
+
                     reader = getattr(self, "_pinned_reader", None)
                     try:
-                        content = reader.run_dialog(select_attachment) if reader else select_attachment()
+                        content = (
+                            reader.run_dialog(select_attachment)
+                            if reader
+                            else select_attachment()
+                        )
                     except (KeyboardInterrupt, EOFError):
                         return None
                     except (ValueError, KeyError) as exc:
                         print_error(str(exc))
                         return None
                     except Exception as exc:
-                        print_error(f"MCP operation failed ({type(exc).__name__}). Use /mcp inspect SERVER for connection details.")
+                        print_error(
+                            f"MCP operation failed ({type(exc).__name__}). Use /mcp inspect SERVER for connection details."
+                        )
                         return None
                     return self._send_query(content) if content else None
             if query.startswith("/mcp login "):

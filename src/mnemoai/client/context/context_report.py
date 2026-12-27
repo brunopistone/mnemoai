@@ -59,6 +59,7 @@ class Part(NamedTuple):
 _SYSTEM_SEGMENTS = (
     ("<profile>", "Learned profile"),
     ("[Persistent Memory]", "Persistent memory (MEMORY.md)"),
+    ("[Learned for this model]", "Model-specific memory"),
     ("<available_skills>", "Skills listing"),
     ("<available_subagents>", "Sub-agent types"),
     (PLAYBOOK_BLOCK_MARKER, "Tool-use notes"),

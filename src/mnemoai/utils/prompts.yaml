@@ -352,8 +352,10 @@ SUMMARY_TASK_PROMPT: |
 
 MEMORY_EXTRACTION_PROMPT: |
   You are maintaining a durable, cross-session memory for an AI coding assistant.
-  Review the latest exchange (the user's message, the assistant's reply, and any
-  tool activity) and decide whether it revealed anything worth remembering for
+  Use the preceding exchange and observed tool names to interpret the user's
+  feedback in the latest exchange. A prior reply supplies context, not evidence
+  that the user accepted it. Resolve references such as "use the second format"
+  only when the conversation identifies it. Decide what is worth remembering for
   FUTURE sessions. Then emit the memory operations to apply — nothing else.
 
   Save only durable, high-signal facts, tagged with one of four kinds:
@@ -382,10 +384,15 @@ MEMORY_EXTRACTION_PROMPT: |
   LATEST EXCHANGE:
   {exchange}
 
+  Use scope "profile" for user preferences, shared facts and project constraints.
+  Use scope "model" for a recurring mistake, workaround or correction specific
+  to the current model. Save explicit scope as requested by the user. Replace
+  superseded guidance in its existing scope. Never infer approval from silence.
+
   Respond with ONLY a JSON array of operations (no prose, no code fences). Each
   operation is one of:
-    {{"action": "add", "text": "[kind] the fact"}}
-    {{"action": "replace", "old_text": "unique substring of the entry to update", "text": "[kind] the updated fact"}}
+    {{"action": "add", "scope": "profile", "text": "[kind] the fact"}}
+    {{"action": "replace", "scope": "model", "old_text": "unique substring of the entry to update", "text": "[kind] the updated fact"}}
   Return [] if nothing is worth saving. Keep each entry a single dense line.
 
 # --- Sub-agent system prompts (spawn_agent) ---

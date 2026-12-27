@@ -9,6 +9,18 @@ from 1.0.0 on, breaking changes to the public surface (config keys, the
 
 ## [Unreleased]
 
+## [2.2.0] — 2026-12-27
+
+### Added
+
+- Use `/memory model` to inspect lessons specific to the active provider and model. Use `/memory model clear` to clear those notes. `/memory` continues to show preferences shared within the current profile.
+
+### Fixed
+
+- Interpret conversational corrections such as “use the second format” with the preceding exchange. Completed memory updates reach the next turn of an open chat and survive compaction and restart.
+- Apply background corrections in submission order across terminals, preserve newer manual edits, and finish pending learning when quitting or restarting normally.
+- Keep model-specific lessons, tool hints, playbooks and episodes separate when providers use the same model name. The first matching provider to open an older model directory keeps its history. Returning to that model restores its learning.
+
 ## [2.1.1] — 2026-12-26
 
 ### Fixed
@@ -5780,7 +5792,9 @@ all]`), the full command/plan echoes to scrollback above it just once, and the
   memory, ACE playbook, user-profile learning, RAG, web search/crawl, vision,
   and a `prompt_toolkit` chat UI with `/config` / `/model` configurators.
 
-[Unreleased]: https://github.com/brunopistone/mnemoai/compare/v2.1.0...HEAD
+[Unreleased]: https://github.com/brunopistone/mnemoai/compare/v2.2.0...HEAD
+[2.2.0]: https://github.com/brunopistone/mnemoai/compare/v2.1.1...v2.2.0
+[2.1.1]: https://github.com/brunopistone/mnemoai/compare/v2.1.0...v2.1.1
 [2.1.0]: https://github.com/brunopistone/mnemoai/compare/v2.0.1...v2.1.0
 [2.0.1]: https://github.com/brunopistone/mnemoai/compare/v2.0.0...v2.0.1
 [2.0.0]: https://github.com/brunopistone/mnemoai/compare/v1.37.0...v2.0.0
