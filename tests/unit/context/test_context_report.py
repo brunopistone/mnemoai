@@ -32,6 +32,7 @@ class TestSplitSystemPrompt:
                 "BASE PROMPT",
                 "<profile>\nStyle: concise\n</profile>",
                 "[Persistent Memory]\nUser prefers uv.",
+                "[Learned for this model]\nUse compact tables.",
                 "<available_skills>\nskills here\n</available_skills>",
                 "<available_subagents>\nagents here\n</available_subagents>",
                 f"{PLAYBOOK_BLOCK_MARKER}\nstrategy",
@@ -43,6 +44,7 @@ class TestSplitSystemPrompt:
             "System prompt",
             "Learned profile",
             "Persistent memory (MEMORY.md)",
+            "Model-specific memory",
             "Skills listing",
             "Sub-agent types",
             "Tool-use notes",
@@ -134,7 +136,12 @@ class TestRender:
     def _parts(self):
         return [
             Part("System prompt", 4000, group="prompt"),
-            Part("Steering: 1 file", 12000, detail=(("~/CLAUDE.md", 11900),), group="steering"),
+            Part(
+                "Steering: 1 file",
+                12000,
+                detail=(("~/CLAUDE.md", 11900),),
+                group="steering",
+            ),
             Part("Tool schemas: 30 tools", 4000, group="tools"),
         ]
 
@@ -170,7 +177,9 @@ class TestRender:
         assert len(rows) > 3
 
     def test_free_and_compaction_threshold(self):
-        text = context_report.render(self._parts(), 20000, limit=100000, high_water=80000)
+        text = context_report.render(
+            self._parts(), 20000, limit=100000, high_water=80000
+        )
         assert "Free: 80,000 tokens" in text
         assert "compaction starts at 80,000" in text
 
@@ -248,7 +257,9 @@ class TestCollect:
     @pytest.fixture(autouse=True)
     def _no_real_steering(self, monkeypatch):
         # collect() would otherwise read the developer's own STEERING.md/CLAUDE.md.
-        monkeypatch.setattr(context_injection, "steering_snapshot", lambda client: SteeringSnapshot())
+        monkeypatch.setattr(
+            context_injection, "steering_snapshot", lambda client: SteeringSnapshot()
+        )
 
     def _client(self, **kwargs):
         base = dict(
@@ -305,12 +316,19 @@ class TestCollect:
             ToolMessage(content="x" * 8000, tool_call_id="1"),
         ]
         row = next(
-            p for p in context_report.collect(client) if p.label.startswith("Conversation")
+            p
+            for p in context_report.collect(client)
+            if p.label.startswith("Conversation")
         )
         assert row.label == "Conversation: 3 messages"
         detail = dict(row.detail)
         assert detail["tool results"] > detail["assistant replies"]
-        assert set(detail) <= {"tool results", "assistant replies", "your prompts", "other"}
+        assert set(detail) <= {
+            "tool results",
+            "assistant replies",
+            "your prompts",
+            "other",
+        }
 
     def test_a_streamed_reply_counts_as_the_assistant(self):
         # AIMessageChunk is an AIMessage subclass; a class-name check would file
@@ -318,7 +336,9 @@ class TestCollect:
         client = self._client()
         client.agent.messages = [AIMessageChunk(content="streamed " * 500)]
         row = next(
-            p for p in context_report.collect(client) if p.label.startswith("Conversation")
+            p
+            for p in context_report.collect(client)
+            if p.label.startswith("Conversation")
         )
         assert dict(row.detail).get("assistant replies", 0) > 0
 
@@ -330,11 +350,15 @@ class TestCollect:
         )
         client.agent.messages = [plain]
         small = next(
-            p for p in context_report.collect(client) if p.label.startswith("Conversation")
+            p
+            for p in context_report.collect(client)
+            if p.label.startswith("Conversation")
         ).tokens
         client.agent.messages = [thinking]
         big = next(
-            p for p in context_report.collect(client) if p.label.startswith("Conversation")
+            p
+            for p in context_report.collect(client)
+            if p.label.startswith("Conversation")
         ).tokens
         assert big > small
 
@@ -345,15 +369,26 @@ class TestCollect:
         global_file.write_text("global rules " * 50)
         project_file.write_text("project rules " * 200)
         rows = tuple(
-            SteeringFile(path, len(path.read_text()), path.read_text(), len(path.read_text()))
+            SteeringFile(
+                path, len(path.read_text()), path.read_text(), len(path.read_text())
+            )
             for path in (global_file, project_file)
         )
-        monkeypatch.setattr(context_injection, "steering_snapshot", lambda client: SteeringSnapshot("x", rows))
+        monkeypatch.setattr(
+            context_injection,
+            "steering_snapshot",
+            lambda client: SteeringSnapshot("x", rows),
+        )
         row = next(
-            p for p in context_report.collect(self._client()) if p.label.startswith("Steering")
+            p
+            for p in context_report.collect(self._client())
+            if p.label.startswith("Steering")
         )
         assert row.label == "Steering: 2 files"
-        assert [label for label, _ in row.detail] == [str(global_file), str(project_file)]
+        assert [label for label, _ in row.detail] == [
+            str(global_file),
+            str(project_file),
+        ]
         # The project file is the bigger of the two, and both are counted.
         assert row.detail[1][1] > row.detail[0][1]
 
@@ -375,7 +410,9 @@ class TestReport:
 
     @pytest.fixture(autouse=True)
     def _no_real_steering(self, monkeypatch):
-        monkeypatch.setattr(context_injection, "steering_snapshot", lambda client: SteeringSnapshot())
+        monkeypatch.setattr(
+            context_injection, "steering_snapshot", lambda client: SteeringSnapshot()
+        )
 
     def _client(self, last_input=None, max_tokens=100000):
         prompt = "BASE PROMPT " * 200

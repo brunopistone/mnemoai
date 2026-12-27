@@ -1,6 +1,6 @@
 """Curated, bounded markdown memory the agent maintains itself.
 
-A small ``MEMORY.md`` (Hermes-style) holding durable facts the agent chose to
+A bounded profile or model ``MEMORY.md`` holding durable facts the agent chose to
 keep — environment details, conventions, lessons, project context. Unlike
 episodic memory (vector retrieval) it is injected *whole* into the system prompt
 at session start, so it must stay small: a hard character cap forces the agent
@@ -128,10 +128,15 @@ class MemoryStore:
     @_transaction
     def add(self, text: str) -> str:
         """Append a new entry. Rejects blanks, exact duplicates, and overflow."""
+        entries = self._entries()
+        self._append(entries, text)
+        self._write_entries(entries)
+        return f"Added memory entry ({self._projected_len(entries)}/{self.max_chars} chars used)."
+
+    def _append(self, entries: list[str], text: str) -> None:
         text = (text or "").strip()
         if not text:
             raise MemoryError("Refusing to add empty memory text.")
-        entries = self._entries()
         if text in entries:
             raise MemoryError("That entry already exists; not adding a duplicate.")
         projected = self._projected_len(entries + [text])
@@ -142,17 +147,20 @@ class MemoryStore:
                 f"existing entries first (use replace/remove), then add again."
             )
         entries.append(text)
-        self._write_entries(entries)
-        return f"Added memory entry ({self._projected_len(entries)}/{self.max_chars} chars used)."
 
     @_transaction
     def replace(self, old_text: str, new_text: str) -> str:
         """Replace the entry uniquely matching ``old_text`` with ``new_text``."""
+        entries = self._entries()
+        self._replace(entries, old_text, new_text)
+        self._write_entries(entries)
+        return f"Replaced memory entry ({self._projected_len(entries)}/{self.max_chars} chars used)."
+
+    def _replace(self, entries: list[str], old_text: str, new_text: str) -> None:
         old_text = (old_text or "").strip()
         new_text = (new_text or "").strip()
         if not old_text or not new_text:
             raise MemoryError("replace requires both old_text and new_text.")
-        entries = self._entries()
         matches = [i for i, e in enumerate(entries) if old_text in e]
         if not matches:
             raise MemoryError(f"No memory entry contains: {old_text!r}")
@@ -169,8 +177,33 @@ class MemoryStore:
                 f"({projected} > {self.max_chars} chars). Make it shorter or "
                 f"remove another entry first."
             )
-        self._write_entries(candidate)
-        return f"Replaced memory entry ({projected}/{self.max_chars} chars used)."
+        entries[matches[0]] = new_text
+
+    @_transaction
+    def apply_extracted(self, snapshot: str, operations: list[dict]) -> None:
+        """Apply one extraction atomically, preserving intervening manual edits."""
+        if self.read(strict=True) != snapshot:
+            logger.debug("Skipped stale extraction after a concurrent memory edit")
+            return
+        entries = [part.strip() for part in _SPLIT_RE.split(snapshot) if part.strip()]
+        changed = False
+        for op in operations:
+            text, old = op.get("text"), op.get("old_text")
+            if not isinstance(text, str):
+                continue
+            try:
+                action = str(op.get("action", "")).strip().lower()
+                if action == "add":
+                    self._append(entries, text)
+                elif action == "replace" and isinstance(old, str):
+                    self._replace(entries, old, text)
+                else:
+                    continue
+                changed = True
+            except MemoryError as error:
+                logger.debug("Auto-memory operation skipped: %s", error)
+        if changed:
+            self._write_entries(entries)
 
     @_transaction
     def remove(self, old_text: str) -> str:

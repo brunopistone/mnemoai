@@ -2,7 +2,7 @@
 
 Exposes a single ``memory`` tool the model calls during a turn to maintain a
 small, durable set of facts about the user, environment, and project. The file
-is injected whole into the system prompt at the start of each session, so it
+is injected whole into the system prompt on subsequent turns, so it
 must stay compact — a hard character cap forces consolidation rather than
 unbounded growth.
 
@@ -26,11 +26,13 @@ def register_memory_tools(mcp: FastMCP) -> None:
 
     @mcp.tool()
     @tool_error_handler
-    def memory(action: str, text: str = "", old_text: str = "") -> str:
+    def memory(
+        action: str, text: str = "", old_text: str = "", scope: str = "profile"
+    ) -> str:
         """Maintain durable, cross-session memory about the user and environment.
 
         This is your long-term notebook. Its full contents are injected into your
-        system prompt at the start of every session, so keep it small, dense, and
+        system prompt on subsequent turns, so keep it small, dense, and
         high-signal. Save PROACTIVELY — the moment you learn something durable,
         call this tool; the user does not have to ask you to remember.
 
@@ -78,6 +80,7 @@ def register_memory_tools(mcp: FastMCP) -> None:
         substring identifying exactly one entry (an ambiguous match errors).
 
         Args:
+            scope: "profile" for shared preferences or "model" for a model-specific lesson.
             action: One of "add", "replace", "remove".
             text: The entry text (for add) or the replacement text (for replace).
             old_text: The unique substring identifying the entry (replace/remove).
@@ -85,7 +88,18 @@ def register_memory_tools(mcp: FastMCP) -> None:
         Returns:
             A short status string, or an error explaining what to fix.
         """
-        store = MemoryStore()
+        if scope == "model":
+            from mnemoai.client.memory.model_dir_merge import learning_directory
+            from mnemoai.utils.config import config
+
+            store = MemoryStore(
+                path=learning_directory(config.get("MODEL_ID", {})) / "MEMORY.md"
+            )
+        elif scope == "profile":
+            store = MemoryStore()
+        else:
+            return "Unknown memory scope. Use 'profile' or 'model'."
+
         act = (action or "").strip().lower()
         try:
             if act == "add":
@@ -94,9 +108,7 @@ def register_memory_tools(mcp: FastMCP) -> None:
                 return store.replace(old_text, text)
             if act == "remove":
                 return store.remove(old_text)
-            return (
-                f"Unknown action {action!r}. Use 'add', 'replace', or 'remove'."
-            )
+            return f"Unknown action {action!r}. Use 'add', 'replace', or 'remove'."
         except MemoryError as e:
             # Surface the guidance to the model so it can self-correct.
             return f"Memory not updated: {e}"

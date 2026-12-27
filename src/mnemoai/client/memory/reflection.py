@@ -22,11 +22,11 @@ def redact(value):
     if isinstance(value, list):
         return [redact(v) for v in value]
     if isinstance(value, str):
-        return _redact_text(value)
+        return redact_text(value)
     return value
 
 
-def _redact_text(value: str) -> str:
+def redact_text(value: str) -> str:
     value = _TOKEN.sub("[redacted]", value)
     return re.sub(
         r"""(?i)(["']?(?:password|secret|api[_-]?key|authorization|access_token)"""
@@ -41,7 +41,7 @@ def evidence_item(name, args, result, call_id, outcome, source):
     try:
         preview = json.dumps(redact(json.loads(text)), ensure_ascii=True)
     except (ValueError, TypeError):
-        preview = _redact_text(text)
+        preview = redact_text(text)
     local_args = {
         key: value
         for key, value in args.items()

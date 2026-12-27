@@ -133,6 +133,9 @@ def main(
 
 def _shutdown_client(client: Any) -> None:
     """Close pending and connected servers on exit, including the resume picker."""
+    finish = getattr(client, "finish_memory_learning", None)
+    if callable(finish):
+        finish()
     agent = getattr(client, "agent", None)
     journal = getattr(agent, "__dict__", {}).get("_durable_task")
     if journal is not None and not journal.owner.closed:

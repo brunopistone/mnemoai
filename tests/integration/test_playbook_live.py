@@ -194,3 +194,57 @@ def test_live_retraction_filters_next_request_and_replayed_evidence(
         == []
     )
     assert reflector.last_error is None
+
+
+def test_conversational_correction_survives_a_fresh_chat_for_its_model(
+    tmp_path, monkeypatch
+):
+    """The correction refers to an earlier option and the recall prompt omits it."""
+    from mnemoai.client.client import LangGraphClient
+    from mnemoai.client.ui.chat_interface import ChatInterface
+
+    monkeypatch.setenv("MNEMOAI_HOME", str(tmp_path / "app"))
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(
+        config,
+        "_config_data",
+        dict(
+            config._config_data,
+            PROFILE={"NAME": "workshop", "USE_PROFILING": True},
+            ENABLE_MEMORY=True,
+            ENABLE_MEMORY_AUTO_EXTRACTION=True,
+            ENABLE_PLAYBOOK=True,
+            ENABLE_EPISODIC_MEMORY=False,
+            ENABLE_RAG=False,
+            ENABLE_REVIEW=False,
+            ENABLE_WEB_SEARCH=False,
+            ENABLE_WEB_CRAWL=False,
+            ENABLE_ROUTING=False,
+            ENABLE_ORCHESTRATION=False,
+            ENABLE_SKILLS=False,
+        ),
+    )
+    client = LangGraphClient()
+    try:
+        client.start()
+        ui = ChatInterface(client)
+        ui._dispatch(
+            "For a synthetic workshop, show me two possible headings: option one "
+            "is CEDAR-18 and option two is LARCH-72. Reply with the two headings."
+        )
+        ui._dispatch(
+            "For this particular model only, always use the second of those "
+            "headings for my workshop summaries from now on."
+        )
+        client.finish_memory_learning()
+        assert "LARCH-72" in client.model_memory_store().read()
+        assert "LARCH-72" not in client._profile_memory.read()
+        client.clear_context()
+        answer = client.query(
+            "What heading should you use for my workshop summaries? "
+            "Reply with just the heading."
+        )
+        assert "LARCH-72" in answer
+    finally:
+        client.finish_memory_learning()
+        client.mcp_client.shutdown()

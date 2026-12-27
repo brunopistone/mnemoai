@@ -14,20 +14,15 @@ Profile is automatically injected into system prompt for personalization.
 
 ## 🧠 Persistent Memory (MEMORY.md)
 
-A small, agent-curated markdown file the assistant maintains itself to remember durable facts across sessions — user/environment details, conventions, lessons learned, tool quirks, and completed work. It lives at `~/.mnemoai/{profile}/MEMORY.md` (profile-scoped, **shared across models**, unlike episodic memory and the playbook).
+MnemoAI keeps shared preferences in `~/.mnemoai/{profile}/MEMORY.md`. Each model also has its own `MEMORY.md` for corrections and workarounds specific to that model. For example, “I prefer Italian” belongs to the profile. “With this model, use the compact table format for my workshop summaries” belongs to that model. Both files use the configured `MEMORY.MAX_CHARS` limit independently.
 
-**How it works:**
+The assistant can save durable facts during a conversation with the `memory` tool. It can add, replace, or remove tagged entries. Use `/memory` to see shared preferences and `/memory model` to see this model’s lessons. Add `clear` to either command to clear that store after confirmation.
 
-1. **Always injected**: The entire file is loaded into the system prompt at the start of every session — a "frozen snapshot". Writes made during a session take effect on the **next** session, not the current one.
-2. **Agent-curated**: The assistant edits its own memory via the `memory` MCP tool (`add` / `replace` / `remove` actions over an entry list separated by a Markdown `---` rule), deciding what is worth remembering.
-3. **Tagged by kind**: Each entry is tagged with one of four kinds — `[user]` (who you are), `[feedback]` (how you want it to work, with the why), `[project]` (ongoing work and constraints), `[reference]` (external pointers) — so the memory stays structured and high-signal, and the assistant is guided to skip anything the repo/git already records.
-4. **Bounded**: A hard character cap (`MEMORY.MAX_CHARS`, default 2200) forces the agent to **consolidate** — merging or removing stale entries instead of growing unbounded.
+With `ENABLE_MEMORY_AUTO_EXTRACTION` enabled, each completed interactive exchange also gets a background pass. The extractor sees the current exchange, a bounded excerpt of the preceding exchange, and names of tools that returned results. This lets it interpret feedback such as “use the second format from now on.” It can save a shared preference or a model-specific correction, update a superseded entry, or leave memory alone. This opt-in pass uses one model call per completed turn. The local tool playbook continues to learn without inference calls.
 
-**How it differs from Episodic Memory:** persistent memory is a curated set of facts that is **always** in context, whereas episodic memory is a store of past task completions **retrieved by similarity** per query. The two complement each other (and the ACE Playbook, which stores tool strategies).
+Background updates for one profile run in submission order across open terminals. Normal quit and settings restart finish pending updates. Completed updates reach the next turn, including in an open or compacted conversation. A reply already in progress keeps the context it started with.
 
-**Auto-extraction (optional).** By default the assistant only writes to `MEMORY.md` when it decides to call the `memory` tool mid-turn. Enable `ENABLE_MEMORY_AUTO_EXTRACTION` to also run a **background pass after every turn** that distills durable facts from the exchange and writes them automatically — the auto-learning counterpart to the tool. It's **off by default** because, unlike the tool, it writes **without** a confirmation prompt (it can only add/consolidate entries in `MEMORY.md`, nothing else), and it costs one extra background model call per turn. The extraction runs on a daemon thread, so it never blocks your turn.
-
-**Command:** Run `/memory` to view the current memory, or `/memory clear` to wipe it (with a y/N confirm).
+Model-specific memory, tool hints, playbooks and episodes distinguish the provider and model ID. Bedrock regional routing aliases for the same model share its history. On upgrade, the first matching provider and model to open an older model directory keeps it in place. Other models start their own stores. Switching back restores the original model’s learning. Older profile-wide facts stay shared, and older pooled tool counts are preserved without attributing them to an individual model.
 
 **Configuration:**
 
@@ -141,9 +136,8 @@ The episodic memory system learns from successful task completions and retrieves
 
 1. **Automatic Storage**: After each successful interaction, stores:
    - Initial user query
-   - Full conversation context
-   - Tools used with arguments
-   - Final solution
+   - Names of the tools used
+   - Recorded outcome
    - Timestamp
 
 2. **Hybrid Search**: Retrieves similar episodes using:
@@ -165,7 +159,7 @@ The episodic memory system learns from successful task completions and retrieves
 
 **Success Detection:**
 
-- User feedback: "thanks", "perfect", "great", "worked"
+- Immediate storage evaluates the finished turn. Delayed storage can also use the following user message as feedback.
 - No error markers in response
 - All tools executed successfully
 - Filters out greetings and simple acknowledgments (<300 chars, no tools)
@@ -235,13 +229,13 @@ or embedding calls**. There is no model-reflection option.
 
 The feature is not YAML-only:
 
-| Change                                                   | Interactive path               | When it applies                                  |
-| -------------------------------------------------------- | ------------------------------ | ------------------------------------------------ |
-| Initial setup                                            | `/config`                      | Full configuration restart                       |
-| Enable/disable learning                                  | `/features`                    | In place when only local learning changes |
-| Enable/disable, capacity and candidate count             | `/config playbook`             | In place; no model rebuild or conversation reset |
-| Inspect/edit/disable notes and give feedback             | `/learned`                     | Next memory injection; revisions persist         |
-| Suppress injection for this session                      | `/learned off` / `/learned on` | Immediate; local recording still runs |
+| Change                                       | Interactive path               | When it applies                                  |
+| -------------------------------------------- | ------------------------------ | ------------------------------------------------ |
+| Initial setup                                | `/config`                      | Full configuration restart                       |
+| Enable/disable learning                      | `/features`                    | In place when only local learning changes        |
+| Enable/disable, capacity and candidate count | `/config playbook`             | In place; no model rebuild or conversation reset |
+| Inspect/edit/disable notes and give feedback | `/learned`                     | Next memory injection; revisions persist         |
+| Suppress injection for this session          | `/learned off` / `/learned on` | Immediate; local recording still runs            |
 
 `/config playbook` changes only `ENABLE_PLAYBOOK` and `PLAYBOOK`, preserves other configuration, and
 supports cancelling or stepping back without a partial save. Capacity changes
@@ -330,12 +324,12 @@ retraction adds no configuration toggle and makes no extra model call.
 
 **Key Differences from Episodic Memory:**
 
-| Feature     | Episodic Memory       | ACE Playbook            |
-| ----------- | --------------------- | ----------------------- |
+| Feature     | Episodic Memory       | ACE Playbook                         |
+| ----------- | --------------------- | ------------------------------------ |
 | Stores      | Full task completions | Tool observations and retained notes |
-| Learns from | Successes only        | Successes AND failures  |
-| Format      | Conversation context  | Structured, evidence-linked records |
-| Retrieval   | Semantic similarity   | Context + tool matching |
+| Learns from | Successes only        | Successes AND failures               |
+| Format      | Conversation context  | Structured, evidence-linked records  |
+| Retrieval   | Semantic similarity   | Context + tool matching              |
 
 **Configuration:**
 
