@@ -3106,6 +3106,7 @@ class LangGraphAgent:
                 response is None
                 and not isinstance(e, _StreamIdleTimeout)
                 and not self._is_transient_network_error(e)
+                and not stream_policy.is_tool_result_identity_error(e)
             ):
                 raise _EmptyStream(e) from e
             # Any other stream error (idle timeout, transient network drop, or a

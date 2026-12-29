@@ -6,6 +6,7 @@ import re
 from typing import TYPE_CHECKING, Any, Dict, Iterator, List, Optional, Sequence
 
 import boto3
+from botocore.config import Config
 from langchain_core.callbacks import CallbackManagerForLLMRun
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import (
@@ -94,7 +95,11 @@ class ChatSageMaker(BaseChatModel):
         if self.credentials_profile_name:
             session_kwargs["profile_name"] = self.credentials_profile_name
         session = boto3.Session(**session_kwargs)
-        object.__setattr__(self, "_client", session.client("sagemaker-runtime"))
+        # The agent owns model retries and can interrupt their backoff.
+        client = session.client(
+            "sagemaker-runtime", config=Config(retries={"total_max_attempts": 1})
+        )
+        object.__setattr__(self, "_client", client)
 
     @property
     def _llm_type(self) -> str:
@@ -153,6 +158,16 @@ class ChatSageMaker(BaseChatModel):
                 parts.append(f"User: {msg.content}")
             elif isinstance(msg, AIMessage):
                 parts.append(f"Assistant: {msg.content}")
+                if msg.tool_calls:
+                    parts.append(
+                        "Assistant tool calls: "
+                        + json.dumps(msg.tool_calls, ensure_ascii=False)
+                    )
+            elif isinstance(msg, ToolMessage):
+                # A resumed chat can carry tool history from a tool-capable model.
+                parts.append(
+                    f"Tool result ({msg.name or 'tool'}, {msg.tool_call_id}, {msg.status}): {msg.content}"
+                )
         parts.append("Assistant:")
         return "\n\n".join(parts)
 

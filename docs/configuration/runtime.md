@@ -163,3 +163,12 @@ own recovery:
    can't resume mid-generation), but the conversation continues; if reconnection
    keeps failing it ends with a "lost the connection — send your message again"
    message rather than hanging.
+
+### Model retries after a tool call
+
+If a tool returns an error such as HTTP 429, MnemoAI gives the result to the model.
+The model can use the other results, explain the failure, or request another tool
+call. If the **model API** temporarily fails while processing those results,
+MnemoAI retries that model request with the same history, subject to
+`LLM.MAX_RETRIES` and the configured backoff. Completed tool calls run once.
+A partial tool call from an interrupted model response is discarded.

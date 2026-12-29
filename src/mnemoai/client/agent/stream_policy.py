@@ -1,6 +1,6 @@
 """Provider retry/error classification policy (pure logic).
 
-Decides — from an exception's text alone, read THROUGH any task-group wrapper
+Decides — from the SDK's HTTP status and exception text, read through task-group wrappers
 (``utils.exceptions``) — whether a model call failed because
 the prompt overflowed the context window (the caller must compact, never retry)
 or because of a transient connection/5xx failure (retry on a fresh connection
@@ -30,7 +30,7 @@ import threading
 import time
 from contextvars import copy_context
 
-from mnemoai.utils.exceptions import exception_text
+from mnemoai.utils.exceptions import exception_leaves, exception_text
 
 # Provider phrasings for "the prompt exceeded the model's context window".
 CONTEXT_OVERFLOW_MARKERS = (
@@ -172,20 +172,57 @@ def is_deterministic_error(exc: BaseException) -> bool:
     return any(m in text for m in DETERMINISTIC_ERROR_MARKERS)
 
 
+def is_tool_result_identity_error(exc: BaseException) -> bool:
+    """A malformed tool result cannot be repaired by resending identical bytes."""
+    return "tool message has no name or call id" in exception_text(exc).lower()
+
+
+def _provider_http_status(exc: BaseException) -> int | None:
+    """HTTP status as exposed by Ollama, OpenAI, Google, httpx and botocore."""
+    response = getattr(exc, "response", None)
+    original_status = None
+    if isinstance(response, dict):
+        # SageMaker wraps faults from the model container in an HTTP 424.
+        original_status = response.get("OriginalStatusCode")
+        metadata = response.get("ResponseMetadata")
+        response_status = (
+            metadata.get("HTTPStatusCode") if isinstance(metadata, dict) else None
+        )
+    else:
+        response_status = getattr(response, "status_code", None)
+    for status in (
+        original_status,
+        getattr(exc, "status_code", None),
+        response_status,
+        getattr(exc, "code", None),
+    ):
+        if isinstance(status, int) and 100 <= status <= 599:
+            return status
+    return None
+
+
 def is_transient_network_error(exc: BaseException) -> bool:
     """True if ``exc`` looks like a transient connection/network failure worth
     retrying on a fresh connection (dead socket, reset, timeout, 5xx/overload).
 
-    Kept provider-agnostic (matches the exception text) so it works for every
-    LangChain provider — a dead socket surfaces differently per httpx/requests/
-    boto3 stack but the phrasings above cover them.
+    Consult the status even when the provider supplies no recognizable wording.
+    Socket and overload errors can also arrive with only a provider message.
 
     Reads THROUGH an exception group: a wrapper's own text ("unhandled errors in
     a TaskGroup") matches no phrasing, so a dropped socket that arrived inside one
     was classified deterministic and retried zero times — the same silent gap as a
     provider that words a failure differently, in its most extreme form."""
-    if is_deterministic_error(exc):
+    if (
+        is_deterministic_error(exc)
+        or is_tool_result_identity_error(exc)
+        or is_context_overflow_error(exc)
+    ):
         return False
+    if any(
+        _provider_http_status(leaf) in (408, 429, 500, 502, 503, 504, 529)
+        for leaf in exception_leaves(exc)
+    ):
+        return True
     text = exception_text(exc).lower()
     return any(m in text for m in TRANSIENT_NETWORK_MARKERS)
 

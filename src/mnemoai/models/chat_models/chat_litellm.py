@@ -70,11 +70,13 @@ def _assistant_content(parts: list):
     # inside a multipart array. Citations belong to the original reply. Newer
     # SDKs already omit them when constructing the next request.
     parts = [
-        {key: value for key, value in part.items() if key != "annotations"}
-        if isinstance(part, dict)
-        and part.get("type") == "text"
-        and "annotations" in part
-        else part
+        (
+            {key: value for key, value in part.items() if key != "annotations"}
+            if isinstance(part, dict)
+            and part.get("type") == "text"
+            and "annotations" in part
+            else part
+        )
         for part in parts
     ]
     if all(
@@ -180,6 +182,9 @@ class ChatMnemoLiteLLM(ChatLiteLLM):
 
     def _create_message_dicts(self, messages, stop):
         encoded, params = super()._create_message_dicts(messages, stop)
+        # ChatLiteLLM's retry setting controls its wrapper. The underlying SDK
+        # also needs the option on the request or it can silently retry first.
+        params.setdefault("max_retries", 0)
         for message in encoded:
             if message["role"] == "assistant" and isinstance(message["content"], list):
                 message["content"] = _assistant_content(message["content"])

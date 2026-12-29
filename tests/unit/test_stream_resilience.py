@@ -13,9 +13,10 @@ import time
 from typing import cast
 from unittest.mock import Mock
 
+import httpx
 import pytest
 from langchain_core.language_models.chat_models import BaseChatModel
-from langchain_core.messages import AIMessageChunk
+from langchain_core.messages import AIMessageChunk, ToolMessage
 
 from mnemoai.client.agent import stream_policy
 from mnemoai.client.agent.agent import (
@@ -52,6 +53,35 @@ def _agent(idle=0.2, first_token=None):
 
 
 class TestTransientNetworkClassifier:
+    def test_http_status_from_sdks_is_used_even_without_transient_wording(self):
+        from botocore.exceptions import ClientError
+        from ollama import ResponseError
+
+        errors = [
+            ResponseError("unexpected upstream failure", 500),
+            httpx.HTTPStatusError(
+                "busy",
+                request=httpx.Request("POST", "https://example.test"),
+                response=httpx.Response(429),
+            ),
+            ClientError(
+                {
+                    "Error": {"Code": "Unknown", "Message": "busy"},
+                    "ResponseMetadata": {"HTTPStatusCode": 503},
+                },
+                "ConverseStream",
+            ),
+        ]
+        for error in errors:
+            assert stream_policy.is_transient_network_error(
+                ExceptionGroup("provider", [error])
+            )
+        assert not stream_policy.is_transient_network_error(
+            ResponseError("bad credential", 401)
+        )
+        malformed = ResponseError("glimmer: tool message has no name or call ID", 500)
+        assert not stream_policy.is_transient_network_error(malformed)
+
     def test_incomplete_bedrock_response_is_transient_including_wrapped_errors(self):
         error = ValueError("Incomplete Bedrock response stream: missing messageStop event.")
         assert stream_policy.is_transient_network_error(error)
@@ -638,6 +668,30 @@ class TestNoBlockingNonStreamingFallback:
         assert resp.content == "recovered"
         assert calls["n"] == 2  # 500 retried, then succeeded
 
+    def test_post_tool_model_failure_retries_with_the_original_result(self):
+        from ollama import ResponseError
+
+        received = []
+        history = [
+            ToolMessage(
+                content="saved tool outcome", name="web_search", tool_call_id="abc"
+            )
+        ]
+
+        class Model:
+            def stream(self, messages, config=None):
+                received.append(list(messages))
+                if len(received) == 1:
+                    raise ResponseError("backend worker restarted", 500)
+                yield AIMessageChunk(content="continued")
+
+        agent = self._agent()
+        agent._empty_response_retries = 1
+        agent._sleep_or_cancel = lambda delay: False
+        reply, _ = agent._stream_response(history, {}, model=Model())
+        assert reply.content == "continued"
+        assert received == [history, history]
+
     @pytest.mark.parametrize("partial", [False, True])
     def test_incomplete_bedrock_response_retries_the_stream_not_invoke(self, partial):
         class Model:
@@ -988,3 +1042,106 @@ class TestAuxiliaryCallsRetryOverload:
         out = asyncio.run(mgr._with_transient_retry(_call, "Summary batch 1/2"))
         assert out == "summary"
         assert calls["n"] == 2
+
+
+@pytest.mark.parametrize("model_repeats_search", [False, True])
+def test_model_retry_preserves_tool_results_and_only_new_calls_execute(
+    tmp_path, monkeypatch, model_repeats_search
+):
+    from langchain_core.messages import HumanMessage
+    from langchain_core.tools import tool
+
+    monkeypatch.setenv("MNEMOAI_HOME", str(tmp_path))
+    searches = []
+    attempts = []
+
+    @tool
+    def search(query: str) -> str:
+        """Search a fixture service."""
+        searches.append(query)
+        if query == "second" and searches.count(query) == 1:
+            return '{"error": true, "status": 429}'
+        return "result for " + query
+
+    class Model:
+        def bind_tools(self, tools, **kwargs):
+            return self
+
+        def stream(self, messages, config=None):
+            if isinstance(messages[-1], HumanMessage):
+                if searches:
+                    yield AIMessageChunk(content="Follow-up answered.")
+                else:
+                    yield AIMessageChunk(
+                        content="",
+                        tool_call_chunks=[
+                            {
+                                "name": "search",
+                                "id": "a",
+                                "args": '{"query":"first"}',
+                                "index": 0,
+                            },
+                            {
+                                "name": "search",
+                                "id": "b",
+                                "args": '{"query":"second"}',
+                                "index": 1,
+                            },
+                        ],
+                    )
+                return
+            outcomes = [
+                (m.tool_call_id, m.status, m.content)
+                for m in messages
+                if isinstance(m, ToolMessage)
+            ]
+            attempts.append(outcomes)
+            if len(attempts) == 1:
+                yield AIMessageChunk(
+                    content="",
+                    tool_call_chunks=[
+                        {
+                            "name": "search",
+                            "id": "partial",
+                            "args": '{"query":"never-run"}',
+                            "index": 0,
+                        },
+                    ],
+                )
+                raise httpx.HTTPStatusError(
+                    "backend restarting",
+                    request=httpx.Request("POST", "https://example.test"),
+                    response=httpx.Response(500),
+                )
+            if len(attempts) == 2 and model_repeats_search:
+                yield AIMessageChunk(
+                    content="",
+                    tool_call_chunks=[
+                        {
+                            "name": "search",
+                            "id": "c",
+                            "args": '{"query":"second"}',
+                            "index": 0,
+                        },
+                    ],
+                )
+            else:
+                yield AIMessageChunk(content="Answer after tool failure.")
+
+    agent = LangGraphAgent(cast(BaseChatModel, Model()), [search])
+    agent._empty_response_retries = 1
+    agent._transient_retry_delay = Mock(return_value=0)
+    assert agent.invoke("Search for first and second.") == "Answer after tool failure."
+    agent._transient_retry_delay.assert_called_once()
+    assert (
+        attempts[0]
+        == attempts[1]
+        == [
+            ("a", "success", "result for first"),
+            ("b", "error", '{"error": true, "status": 429}'),
+        ]
+    )
+    assert searches == (
+        ["first", "second", "second"] if model_repeats_search else ["first", "second"]
+    )
+    assert agent.invoke("Any further details?") == "Follow-up answered."
