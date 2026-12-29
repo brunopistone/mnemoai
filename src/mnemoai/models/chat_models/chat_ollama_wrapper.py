@@ -1,3 +1,4 @@
+from langchain_core.messages import AIMessage, ToolMessage
 from langchain_ollama import ChatOllama
 from pydantic import Field, PrivateAttr
 
@@ -24,6 +25,24 @@ class ChatOllamaWrapper(ChatOllama):
 
     def _chat_params(self, messages, stop=None, **kwargs):
         params = super()._chat_params(messages, stop, **kwargs)
+        # The native SDK drops LangChain's tool_call_id on serialization.
+        # Glimmer uses tool_name to render each result, including failed calls.
+        names_by_id: dict[str, str] = {}
+        for message, native in zip(messages, params["messages"], strict=True):
+            if isinstance(message, ToolMessage):
+                name = message.name or names_by_id.get(message.tool_call_id)
+                if name:
+                    native["tool_name"] = name
+            else:
+                names_by_id.clear()
+                if isinstance(message, AIMessage):
+                    # Older transcripts can contain only the ID on the result.
+                    names_by_id = {
+                        call["id"]: call["name"]
+                        for call in message.tool_calls
+                        if call["id"]
+                    }
+
         # Caller-supplied options may be reused for other requests.
         params["options"] = dict(params["options"])
         params["options"].setdefault("num_batch", self.num_batch)

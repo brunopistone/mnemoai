@@ -95,7 +95,7 @@ def classify(exc: BaseException) -> str:
     # rejection that arrived inside one classified as UNKNOWN and the user was
     # advised to "try again" for a request that fails identically every time.
     text = exception_signature(exc).lower()
-    if any(m in text for m in _REJECTED_MARKERS):
+    if any(m in text for m in _REJECTED_MARKERS) or stream_policy.is_tool_result_identity_error(exc):
         return REJECTED
     # The provider couldn't serve this MODEL at all (it arrives as a 5xx, so this
     # has to be tested before the connection reading it otherwise falls into).

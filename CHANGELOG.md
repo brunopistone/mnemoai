@@ -9,6 +9,14 @@ from 1.0.0 on, breaking changes to the public surface (config keys, the
 
 ## [Unreleased]
 
+## [2.2.1] — 2026-12-29
+
+### Fixed
+
+- Preserve tool names when sending Ollama requests, including failed tool results and results restored from older sessions. Glimmer can continue a conversation after a search returns HTTP 429.
+- Retry temporary model API failures with the same conversation and tool results. MnemoAI respects the configured retry budget, and the model decides whether to request a failed tool again.
+- Prevent extra SDK retries in LiteLLM and SageMaker. Preserve prior tool calls and results when a conversation resumes on a SageMaker text-generation endpoint.
+
 ## [2.2.0] — 2026-12-27
 
 ### Added
@@ -5792,7 +5800,8 @@ all]`), the full command/plan echoes to scrollback above it just once, and the
   memory, ACE playbook, user-profile learning, RAG, web search/crawl, vision,
   and a `prompt_toolkit` chat UI with `/config` / `/model` configurators.
 
-[Unreleased]: https://github.com/brunopistone/mnemoai/compare/v2.2.0...HEAD
+[Unreleased]: https://github.com/brunopistone/mnemoai/compare/v2.2.1...HEAD
+[2.2.1]: https://github.com/brunopistone/mnemoai/compare/v2.2.0...v2.2.1
 [2.2.0]: https://github.com/brunopistone/mnemoai/compare/v2.1.1...v2.2.0
 [2.1.1]: https://github.com/brunopistone/mnemoai/compare/v2.1.0...v2.1.1
 [2.1.0]: https://github.com/brunopistone/mnemoai/compare/v2.0.1...v2.1.0

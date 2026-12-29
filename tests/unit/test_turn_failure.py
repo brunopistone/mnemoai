@@ -115,6 +115,10 @@ class TestClassification:
     @pytest.mark.parametrize(
         "text,expected",
         [
+            (
+                "glimmer: tool message has no name or call ID (status code: 500)",
+                turn_failure.REJECTED,
+            ),
             ("prompt is too long: 1200000 tokens", turn_failure.OVERSIZED),
             ("input is too long", turn_failure.OVERSIZED),
             ("ValidationException: messages.216 unsupported", turn_failure.REJECTED),

@@ -3,8 +3,12 @@
 import json
 
 import pytest
-from langchain_core.messages import HumanMessage
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
 
+from mnemoai.client.agent.message_codec import (
+    convert_langchain_messages_to_strands,
+    convert_strands_messages_to_langchain,
+)
 from mnemoai.models.chat_models.chat_ollama_wrapper import ChatOllamaWrapper
 from mnemoai.models.controllers.embeddings_controller import EmbeddingsController
 from mnemoai.models.controllers.llm_controller import LangChainLLMController
@@ -159,3 +163,58 @@ def test_auxiliary_variant_uses_its_own_batch(monkeypatch, ollama_requests):
     assert [
         (body["model"], body["options"]["num_batch"]) for _, body in ollama_requests
     ] == [("small-model", 128), ("test-model", 512)]
+
+
+@pytest.mark.parametrize("restored", [False, True], ids=["live", "resumed"])
+def test_failed_parallel_tool_round_and_followup_keep_native_tool_names(
+    ollama_requests, restored
+):
+    model = ChatOllamaWrapper(model="fixture")
+    history: list[BaseMessage] = [
+        HumanMessage(content="Search twice and check the clock."),
+        AIMessage(
+            content="",
+            tool_calls=[
+                {"name": "web_search", "args": {"q": "AI"}, "id": "a"},
+                {"name": "web_search", "args": {"q": "tech"}, "id": "b"},
+                {"name": "clock", "args": {}, "id": "c"},
+            ],
+        ),
+        ToolMessage(
+            content='{"error":"429 Too Many Requests"}',
+            name="web_search",
+            tool_call_id="b",
+            status="error",
+        ),
+        ToolMessage(content="noon", tool_call_id="c"),
+        ToolMessage(content="search results", tool_call_id="a"),
+    ]
+    snapshot = convert_langchain_messages_to_strands(history)
+    if restored:
+        # Older saved results can identify a call by ID alone.
+        history = convert_strands_messages_to_langchain(snapshot)
+    assert "".join(str(chunk.content) for chunk in model.stream(history)) == "OK"
+    assert (
+        model.invoke(
+            [*history, AIMessage(content="OK"), HumanMessage(content="Hello again")]
+        ).content
+        == "OK"
+    )
+
+    for _, body in ollama_requests:
+        tools = [message for message in body["messages"] if message["role"] == "tool"]
+        assert [(m.get("tool_name"), m["content"]) for m in tools] == [
+            ("web_search", '{"error":"429 Too Many Requests"}'),
+            ("clock", "noon"),
+            ("web_search", "search results"),
+        ]
+    assert convert_langchain_messages_to_strands(history) == snapshot
+
+
+def test_named_ollama_result_needs_no_surviving_call_to_resolve_it(ollama_requests):
+    model = ChatOllamaWrapper(model="fixture")
+    model.invoke(
+        [ToolMessage(content="saved result", name="clock", tool_call_id="prior-call")]
+    )
+    _, body = ollama_requests[0]
+    assert body["messages"][0].get("tool_name") == "clock"
