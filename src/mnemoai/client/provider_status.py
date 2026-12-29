@@ -30,6 +30,8 @@ class CatalogModel:
     name: str
     capabilities: frozenset[str] | None = None
     context: int | None = None
+    thinking_values: tuple[str | bool, ...] = ()
+    thinking_default: str | bool | None = None
 
     def supports(self, section):
         capability = {"EMBED_MODEL_ID": "embedding", "VISION_MODEL_ID": "vision"}.get(
@@ -151,8 +153,25 @@ def describe_model(settings, model):
     )
     info = doc.get("model_info") or {}
     limit = info.get(str(info.get("general.architecture")) + ".context_length")
+    thinking = doc.get("thinking")
+    values = thinking.get("values") if isinstance(thinking, dict) else None
+    levels = (
+        tuple(
+            value
+            for value in values
+            if isinstance(value, bool)
+            or (isinstance(value, str) and value and value.isprintable())
+        )
+        if isinstance(values, list)
+        else ()
+    )
+    default = thinking.get("default") if isinstance(thinking, dict) else None
     return CatalogModel(
-        model.name, caps, limit if type(limit) is int and limit > 0 else None
+        model.name,
+        caps,
+        limit if type(limit) is int and limit > 0 else None,
+        levels,
+        default if default in levels else None,
     )
 
 
@@ -346,6 +365,14 @@ def model_inspection(document, section="MODEL_ID", *, discover=True):
         f"Protocol: {settings.get('API_PROTOCOL', '(provider default)')}",
         f"Configured conversation context: {document.get('MAX_CONVERSATION_TOKENS', '(default)')} · output limit: {settings.get('MAX_TOKENS', '(provider default)')}",
     ]
+    if model.thinking_values:
+        levels = ", ".join(str(value) for value in model.thinking_values)
+        default = (
+            f" (default {model.thinking_default})"
+            if model.thinking_default is not None
+            else ""
+        )
+        lines.append(f"Reasoning effort: {levels}{default}")
     if kind == "gemini":
         from mnemoai.models.providers import gemini
 

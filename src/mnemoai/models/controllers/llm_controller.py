@@ -260,9 +260,9 @@ class LangChainLLMController(BaseModelController):
         }
         kwargs["num_ctx"] = self.max_conversation_tokens
 
-        # Surface reasoning output for thinking models when verbose.
+        # Explicit effort takes priority over the verbose-mode default.
         if self.verbose_mode:
-            kwargs["reasoning"] = True
+            kwargs.setdefault("reasoning", True)
 
         kwargs.update(extra_params(self.model_id))
 

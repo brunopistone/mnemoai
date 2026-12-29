@@ -218,3 +218,202 @@ def test_named_ollama_result_needs_no_surviving_call_to_resolve_it(ollama_reques
     )
     _, body = ollama_requests[0]
     assert body["messages"][0].get("tool_name") == "clock"
+
+
+@pytest.mark.parametrize("section", ["MODEL_ID", "VISION_MODEL_ID"])
+@pytest.mark.parametrize("effort", ["low", "medium", "high", "xhigh"])
+def test_configured_effort_reaches_native_think(
+    monkeypatch, ollama_requests, section, effort
+):
+    monkeypatch.setattr(
+        config,
+        "_config_data",
+        {
+            section: {
+                "TYPE": "ollama",
+                "NAME": "muse-fixture",
+                "REASONING_EFFORT": effort,
+            },
+        },
+    )
+    controller = (
+        LangChainLLMController(verbose=True)
+        if section == "MODEL_ID"
+        else VisionModelController()
+    )
+    model = controller.get_model()
+    list(model.stream("Hello"))
+    body = ollama_requests[-1][1]
+    assert body.get("think") == effort
+    assert "think" not in body["options"] and "reasoning_effort" not in body
+
+
+def test_area_and_non_reasoning_variants_do_not_change_main_effort(
+    ollama_requests, monkeypatch
+):
+    monkeypatch.setattr(
+        config,
+        "_config_data",
+        {
+            "MODEL_ID": {
+                "TYPE": "ollama",
+                "NAME": "muse-fixture",
+                "REASONING_EFFORT": "xhigh",
+            },
+        },
+    )
+    controller = LangChainLLMController(verbose=True)
+    controller.build_model_variant(
+        {"NAME": "router", "REASONING_EFFORT": "low"}
+    ).invoke("A")
+    controller.build_non_reasoning_model().invoke("B")
+    controller.get_model().invoke("C")
+    assert [body.get("think") for _, body in ollama_requests] == ["low", False, "xhigh"]
+
+
+@pytest.mark.parametrize(
+    "section,menu", [("MODEL_ID", "1"), ("VISION_MODEL_ID", "2"), ("ROUTER", "4")]
+)
+def test_params_uses_selected_models_advertised_levels_and_saves_or_clears(
+    tmp_path, monkeypatch, section, menu
+):
+    import httpx
+    import yaml
+
+    from mnemoai.utils import configurator as ui
+
+    dest = tmp_path / "settings.yaml"
+    dest.write_text(
+        "MODEL_ID:\n  TYPE: ollama\n  NAME: chat-alias\n  HOST: chat.test\n  PORT: 12000\n"
+        "VISION_MODEL_ID:\n  TYPE: ollama\n  NAME: vision-alias\n  HOST: vision.test\n  PORT: 13000\n"
+        "AREA_MODELS:\n  ROUTER:\n    NAME: router-alias\n"
+    )
+    monkeypatch.setattr(ui, "_config_to_edit", lambda: dest)
+    monkeypatch.setattr(ui, "_is_tty", lambda: True)
+    monkeypatch.setattr(ui, "_ask", lambda prompt, default=None, **kwargs: default)
+    model = {
+        "MODEL_ID": "chat-alias",
+        "VISION_MODEL_ID": "vision-alias",
+        "ROUTER": "router-alias",
+    }[section]
+    endpoint = (
+        "vision.test:13000" if section == "VISION_MODEL_ID" else "chat.test:12000"
+    )
+
+    def show(url, *, json, timeout):
+        assert url == f"http://{endpoint}/api/show" and json == {"model": model}
+        return httpx.Response(
+            200,
+            request=httpx.Request("POST", url),
+            json={
+                "capabilities": ["completion", "thinking"],
+                "thinking": {
+                    "values": ["low", "medium", "high", "xhigh"],
+                    "default": "xhigh",
+                },
+            },
+        )
+
+    monkeypatch.setattr(httpx, "post", show)
+    choice = "4"
+
+    def pick(title, rows, *, default, info, allow_back):
+        if not title.startswith("REASONING_EFFORT"):
+            return menu
+        assert model in title
+        assert [label for _, label in rows] == [
+            "Use model default (xhigh)",
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+        ]
+        assert default == ("0" if choice == "4" else "4")
+        return choice
+
+    monkeypatch.setattr(ui, "_dialog_radio", pick)
+
+    def selected():
+        doc = yaml.safe_load(dest.read_text())
+        return doc["AREA_MODELS"][section] if section == "ROUTER" else doc[section]
+
+    assert ui.run_params_override() == ui.ParamsOverride(dest, section)
+    assert selected()["REASONING_EFFORT"] == "xhigh"
+    choice = "0"
+    assert ui.run_params_override() == ui.ParamsOverride(dest, section)
+    assert "REASONING_EFFORT" not in selected()
+
+
+def test_params_keeps_usable_fallback_and_skips_known_non_thinking_models(monkeypatch):
+    import httpx
+    import yaml
+
+    from mnemoai.utils import configurator as ui
+
+    text = "MODEL_ID:\n  TYPE: ollama\n  NAME: local-alias\n"
+    monkeypatch.setattr(ui, "_is_tty", lambda: False)
+
+    def offline(*args, **kwargs):
+        raise httpx.ConnectError("offline")
+
+    monkeypatch.setattr(httpx, "post", offline)
+    answers = iter(["invalid", "3"])
+    monkeypatch.setattr("builtins.input", lambda prompt: next(answers))
+    updated = ui._prompt_ollama_effort(text, "MODEL_ID", True)
+    assert yaml.safe_load(updated)["MODEL_ID"]["REASONING_EFFORT"] == "high"
+    monkeypatch.setattr(
+        httpx,
+        "post",
+        lambda url, **kwargs: httpx.Response(
+            200,
+            request=httpx.Request("POST", url),
+            json={"capabilities": ["completion"]},
+        ),
+    )
+    assert ui._prompt_ollama_effort(text, "MODEL_ID", True) == text
+
+
+def test_unset_and_explicit_extra_reasoning_preserve_ollama_defaults(
+    monkeypatch, ollama_requests
+):
+    settings: dict[str, object] = {"TYPE": "ollama", "NAME": "fixture"}
+    monkeypatch.setattr(config, "_config_data", {"MODEL_ID": settings})
+    LangChainLLMController().get_model().invoke("A")
+    LangChainLLMController(verbose=True).get_model().invoke("B")
+    settings.update(REASONING_EFFORT="high", EXTRA_PARAMS={"reasoning": False})
+    LangChainLLMController(verbose=True).get_model().invoke("C")
+    assert [request.get("think") for _, request in ollama_requests] == [
+        None,
+        True,
+        False,
+    ]
+
+
+def test_native_boolean_and_string_effort_are_distinct_from_clearing(monkeypatch):
+    import httpx
+    import yaml
+
+    from mnemoai.client import provider_status
+    from mnemoai.utils import configurator as ui
+
+    advertised = {
+        "capabilities": ["completion", "thinking"],
+        "thinking": {"values": [False, True, "none", "auto"], "default": False},
+    }
+    monkeypatch.setattr(
+        httpx,
+        "post",
+        lambda url, **kwargs: httpx.Response(
+            200, request=httpx.Request("POST", url), json=advertised
+        ),
+    )
+    base = "MODEL_ID:\n  TYPE: ollama\n  NAME: fixture\n"
+    assert "Reasoning effort:" in provider_status.model_inspection(yaml.safe_load(base))
+    monkeypatch.setattr(ui, "_is_tty", lambda: False)
+    answers = iter(["1", "3", "0"])
+    monkeypatch.setattr("builtins.input", lambda prompt: next(answers))
+    disabled = ui._prompt_ollama_effort(base, "MODEL_ID", True)
+    assert yaml.safe_load(disabled)["MODEL_ID"]["REASONING_EFFORT"] is False
+    named = ui._prompt_ollama_effort(disabled, "MODEL_ID", True)
+    assert yaml.safe_load(named)["MODEL_ID"]["REASONING_EFFORT"] == "none"
+    assert ui._prompt_ollama_effort(named, "MODEL_ID", True) == base

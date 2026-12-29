@@ -109,6 +109,10 @@ MODEL_ID:
   TOP_P: 0.95
 ```
 
+Use `/params` → **Chat model (LLM)** → **REASONING_EFFORT** to change thinking effort for an Ollama model. MnemoAI asks the configured Ollama endpoint which levels the selected model supports. For example, Muse Glimmer 1.5 advertises `low`, `medium`, `high`, and `xhigh`. Choose **Use model default** to clear a chat override. The change applies to the next request in the open conversation. `/models inspect` also lists the levels reported by Ollama.
+
+You can also set `REASONING_EFFORT: high` in `MODEL_ID`, `VISION_MODEL_ID`, or an `AREA_MODELS` override. Ollama receives this as the native `think` field. An explicit `EXTRA_PARAMS.reasoning` takes precedence. When a server cannot advertise choices, the editor offers common values whose support depends on the model.
+
 ## OpenAI { #openai }
 
 ```yaml

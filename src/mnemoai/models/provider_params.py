@@ -59,6 +59,7 @@ _LLM = {
             _p("TOP_K", "top_k", "top_k"),
             _p("MAX_TOKENS", "max_tokens", "num_predict"),
             _p("NUM_BATCH", "num_batch", "num_batch"),
+            _p("REASONING_EFFORT", "reasoning_effort", "reasoning"),
             _p("STOP", "stop", "stop"),
             _p("REPETITION_PENALTY", "repetition_penalty", "repeat_penalty"),
             _p("PRESENCE_PENALTY", "presence_penalty", "presence_penalty"),
@@ -245,6 +246,7 @@ _LLM = {
 _VISION = {
     "ollama": {
         "params": [
+            _p("REASONING_EFFORT", "reasoning_effort", "reasoning"),
             _p("TEMPERATURE", "temperature", "temperature"),
             _p("TOP_P", "top_p", "top_p"),
             _p("TOP_K", "top_k", "top_k"),
