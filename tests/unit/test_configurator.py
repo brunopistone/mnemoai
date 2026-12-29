@@ -639,6 +639,7 @@ def test_params_saves_or_clears_num_batch(
         C, "_ask",
         lambda prompt, default=None, **k: answer if prompt.startswith("NUM_BATCH") else (default or ""),
     )
+    monkeypatch.setattr(C, "_prompt_ollama_effort", lambda text, section, back: text)
     result = C.run_params_override()
     assert result == C.ParamsOverride(dest, section)
     assert C._get_field(dest.read_text(), section, "NUM_BATCH") == expected
@@ -1988,6 +1989,7 @@ class TestPerAreaModels:
             lambda t, s, key, kind, hint, back: C._set_field(t, s, key, "0.3")
             if key == "TEMPERATURE" else t,
         )
+        monkeypatch.setattr(C, "_prompt_ollama_effort", lambda text, section, back: text)
         text = self.CFG + "AREA_MODELS:\n  ROUTER: tiny:1b\n"
         d = yaml.safe_load(C._prompt_inference_params(text, "ROUTER"))
         assert d["AREA_MODELS"]["ROUTER"] == {"NAME": "tiny:1b", "TEMPERATURE": 0.3}

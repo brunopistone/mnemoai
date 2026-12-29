@@ -2410,9 +2410,80 @@ def _prompt_inference_params(text: str, section: str) -> str:
     for key in _PARAM_ORDER:
         if key not in tunable:
             continue
+        if provider == "ollama" and key == "REASONING_EFFORT":
+            steps.append(lambda t, back: _prompt_ollama_effort(t, section, back))
+            continue
         kind, hint = _PARAM_META.get(key, ("str", key))
         steps.append(_step(key, kind, hint))
     return _run_steps(text, steps)
+
+
+def _prompt_ollama_effort(text: str, section: str, allow_back: bool) -> str:
+    """Offer the selected model's native think values, preserving their JSON types."""
+    import httpx
+
+    from mnemoai.client.provider_status import (
+        CatalogModel,
+        describe_model,
+        effective_settings,
+    )
+
+    doc = yaml.safe_load(text)
+    settings = effective_settings(doc, section)
+    model = CatalogModel(str(settings.get("NAME") or ""))
+    try:
+        model = describe_model(settings, model)
+    except (httpx.HTTPError, ValueError):
+        pass  # Older or offline servers may not advertise levels.
+
+    key = "REASONING_EFFORT"
+    raw = _get_field(text, section, key)
+    current = yaml.safe_load(raw) if raw else None
+    values = model.thinking_values
+    unsupported = (
+        model.capabilities is not None and "thinking" not in model.capabilities
+    )
+    if not values and unsupported and current is None:
+        return text
+    if not values and not unsupported:
+        values = ("low", "medium", "high", "xhigh", True, False)
+
+    default_label = "Use model default"
+    inherited = (doc.get("MODEL_ID") or {}).get(key) if section in AREAS else None
+    if inherited is not None:
+        default_label = f"Inherit chat setting ({inherited})"
+    elif model.thinking_default is not None:
+        default_label += f" ({model.thinking_default})"
+    # Keep menu actions distinct from native strings such as "none" or "default".
+    options = {str(i): value for i, value in enumerate(values, start=1)}
+    labels = {
+        "0": default_label,
+        **{k: str(v).lower() if isinstance(v, bool) else v for k, v in options.items()},
+    }
+    selected = next((k for k, value in options.items() if value == current), "0")
+    if current is not None and selected == "0":
+        selected = "keep"
+        labels[selected] = f"Keep configured value ({current})"
+    info = (
+        ""
+        if model.thinking_values or unsupported
+        else "Ollama did not report supported levels. Availability depends on the model."
+    )
+    prompt = f"{key} · {model.name}"
+    if not _is_tty():
+        print(f"  {prompt}: " + " · ".join(f"{k}) {v}" for k, v in labels.items()))
+        if info:
+            print(f"  {info}")
+    choice = _ask_choice(
+        prompt, set(labels), selected, labels=labels, info=info, allow_back=allow_back
+    )
+    if choice == selected:
+        return text
+    if choice == "0":
+        return _remove_field(text, section, key)
+    return _set_field(
+        text, section, key, json.dumps(options[choice], ensure_ascii=False)
+    )
 
 
 class ParamsOverride(NamedTuple):

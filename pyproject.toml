@@ -8,7 +8,7 @@ build-backend = "hatchling.build"
 # "mnemoai-assistant" — but the import package and CLI command stay "mnemoai"
 # (pip install mnemoai-assistant → import mnemoai / run `mnemoai`).
 name = "mnemoai-assistant"
-version = "2.2.1"
+version = "2.3.0"
 description = "Mnemo AI — a local agentic AI assistant (LangGraph + MCP) that learns and remembers, with multi-provider model support."
 readme = "README.md"
 requires-python = ">=3.11.5"
@@ -64,7 +64,7 @@ dependencies = [
     "nltk>=3.10.4",
     "numpy>=2.4.4",
     "oauthlib>=4.0.1",
-    "ollama>=0.6.1",
+    "ollama>=0.6.3",
     "openai>=2.30.0",
     "opentelemetry-api>=1.45.2",
     "Pillow>=13.0.0",

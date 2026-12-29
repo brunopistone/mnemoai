@@ -9,6 +9,13 @@ from 1.0.0 on, breaking changes to the public surface (config keys, the
 
 ## [Unreleased]
 
+## [2.3.0] — 2026-12-29
+
+### Added
+
+- Set Ollama reasoning effort in `/params` for chat, vision, and area models. The picker shows the selected model’s advertised levels and default. Muse Glimmer 1.5 offers `low`, `medium`, `high`, and `xhigh`. Chat edits take effect on the next turn of the open conversation.
+- Inspect advertised effort levels with `/models inspect`. Configuration files can set `REASONING_EFFORT` directly. The minimum Ollama Python SDK is now 0.6.3 to support model-specific values such as `xhigh`.
+
 ## [2.2.1] — 2026-12-29
 
 ### Fixed
@@ -5800,7 +5807,8 @@ all]`), the full command/plan echoes to scrollback above it just once, and the
   memory, ACE playbook, user-profile learning, RAG, web search/crawl, vision,
   and a `prompt_toolkit` chat UI with `/config` / `/model` configurators.
 
-[Unreleased]: https://github.com/brunopistone/mnemoai/compare/v2.2.1...HEAD
+[Unreleased]: https://github.com/brunopistone/mnemoai/compare/v2.3.0...HEAD
+[2.3.0]: https://github.com/brunopistone/mnemoai/compare/v2.2.1...v2.3.0
 [2.2.1]: https://github.com/brunopistone/mnemoai/compare/v2.2.0...v2.2.1
 [2.2.0]: https://github.com/brunopistone/mnemoai/compare/v2.1.1...v2.2.0
 [2.1.1]: https://github.com/brunopistone/mnemoai/compare/v2.1.0...v2.1.1

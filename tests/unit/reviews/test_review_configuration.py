@@ -167,6 +167,7 @@ def test_params_changes_only_the_reviewer(config_file, monkeypatch):
             C._set_field(text, section, key, "0.2") if key == "TEMPERATURE" else text
         ),
     )
+    monkeypatch.setattr(C, "_prompt_ollama_effort", lambda text, section, back: text)
     written = C.run_params_override()
     assert written is not None
     assert written.path == config_file and written.section == "REVIEWER"
