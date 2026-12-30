@@ -118,7 +118,10 @@ def test_live_parent_finishes_after_compaction_and_status_message(
     )
     assert target.exists(), answer
     assert target.read_text().splitlines() == tokens, answer
-    assert reads == list(map(str, paths))
+    # Each linked input must be read exactly once in order. The model may also
+    # read its finished output once to verify the write.
+    inputs = list(map(str, paths))
+    assert reads in (inputs, [*inputs, str(target)]), reads
     assert compactions
     assert not agent._last_turn_stopped
     record_testsuite_property(
@@ -195,7 +198,11 @@ def test_live_worker_continues_with_private_summary(
     if not done.wait(300):
         agent._activity.request_stop_all()
         done.wait(5)
-        pytest.fail("worker did not finish its finite chain")
+        visited = {path for path in reads if isinstance(path, str)}
+        pytest.fail(
+            f"Worker exceeded 300 seconds after reading {len(visited)}/{len(paths)} "
+            f"distinct files in {len(reads)} calls and completing {len(compactions)} summaries"
+        )
     (record,) = [r for r in agent._bg_agents.list_all() if r.agent_id not in prior]
     assert record.status == "done", record.result
     assert all(token in record.result for token in tokens), record.result
@@ -208,6 +215,7 @@ def test_live_worker_continues_with_private_summary(
     ), "a completed tool call was replayed"
     # Search followed by a line read is a new operation, not a replay. Require
     # every linked file in order and forbid re-executing an identical request.
+    assert all(isinstance(path, str) for path in reads), reads
     assert list(dict.fromkeys(reads)) == list(map(str, paths))
     assert len({json.dumps(c["args"], sort_keys=True) for c in planned}) == len(planned)
     assert compactions

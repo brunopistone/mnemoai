@@ -68,7 +68,7 @@ from mnemoai.client.workspace import diff_report, file_ledger, provenance
 from mnemoai.models import area_models
 from mnemoai.models.controllers.llm_controller import LangChainLLMController
 from mnemoai.utils.atomic_write import atomic_write_text
-from mnemoai.utils.config import config
+from mnemoai.utils.config import config, conversation_window
 from mnemoai.utils.exceptions import leaf_exception
 from mnemoai.utils.logger import exception_line, log_file_hint, logger
 from mnemoai.utils.paths import (
@@ -169,7 +169,7 @@ class LangGraphClient:
         self._area_model_cache = {}
 
         self.conversation_manager = AgentConversationManager(
-            max_tokens=config.get("MAX_CONVERSATION_TOKENS", 1024 * 4)
+            max_tokens=conversation_window(config)
         )
 
         self.spinner = Spinner()
@@ -1124,13 +1124,13 @@ class LangGraphClient:
             cbs: list[BaseCallbackHandler] | None = [self.callback_handler] if self.callback_handler else None
             controller.initialize_model(callbacks=cbs)
             model = controller.get_model()
+            self.agent.rebind_model(model)
         except Exception as e:
             logger.error(f"Could not apply the new inference params: {e}")
             return False
 
         self.llm_controller = controller
         self.model = model
-        self.agent.rebind_model(model)
         # Rebuilt from the (now reloaded) config on next use.
         self._subagent_model_cache.clear()
         self._rederive_area_models()

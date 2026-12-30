@@ -77,6 +77,79 @@ def test_native_counter_decides_at_the_actual_boundary(
     assert budget.should_compact(row, limit) is expected
 
 
+@pytest.mark.parametrize("native", [True, False], ids=["count-only", "reply-usage"])
+def test_window_sized_reply_ceiling_keeps_the_input_budget(budget, native):
+    config._config_data.update(
+        MODEL_ID={"TYPE": "ollama", "MAX_TOKENS": 262144},
+        MAX_CONVERSATION_TOKENS=262144,
+        LLM={},
+    )
+    messages = [HumanMessage(content="Summarize today's headlines.")]
+    for actual in (12000, 209715, 209716):
+        model = SimpleNamespace(count_request_tokens=lambda messages, binding: actual)
+        row = budget.measure(messages, [], bound_model=model if native else None)
+        limit = budget.compaction_limit(row)
+        assert limit == 209715
+        assert budget.should_compact(row, limit) is (native and actual > limit)
+        budget.observe(actual)
+        assert budget.reported_over_limit() is (not native and actual > limit)
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        (None, 65536),
+        (0, 65536),
+        (False, 65536),
+        ("invalid", 65536),
+        ("262144", 262144),
+    ],
+)
+def test_legacy_window_values_agree_between_ollama_and_compaction(
+    budget, raw, expected
+):
+    from mnemoai.models.controllers.llm_controller import LangChainLLMController
+
+    config._config_data["MODEL_ID"]["NAME"] = "local"
+    config._config_data["MAX_CONVERSATION_TOKENS"] = raw
+    assert LangChainLLMController().max_conversation_tokens == expected
+    assert budget.measure([], [])["window"] == expected
+
+
+@pytest.mark.parametrize(
+    ("cap", "llm", "reserve"),
+    [
+        (1001, {}, 125),
+        (-1, {}, 125),
+        (32, {}, 32),
+        (None, {}, 125),
+        (1000, {"OUTPUT_RESERVE_TOKENS": 0}, 0),
+        (1000, {"OUTPUT_RESERVE_TOKENS": 400}, 400),
+        (1000, {"OUTPUT_RESERVE_TOKENS": 1000}, 125),
+    ],
+)
+def test_reply_reservation_is_bounded_and_can_be_overridden(budget, cap, llm, reserve):
+    config._config_data.update(MODEL_ID={"MAX_TOKENS": cap}, LLM=llm)
+    assert budget.measure([], [])["reserved_output"] == reserve
+
+
+def test_context_shows_the_effective_limit_for_the_assembled_request(budget):
+    config._config_data["LLM"]["OUTPUT_RESERVE_TOKENS"] = 400
+    messages = [HumanMessage(content="hello")]
+    row = budget.measure(messages, [])
+    budget.observe(500)
+    client = SimpleNamespace(
+        agent=SimpleNamespace(
+            _request_budget=budget, messages=messages, _last_input_tokens=500
+        ),
+        conversation_manager=SimpleNamespace(max_tokens=1000),
+    )
+    assert budget.compaction_limit(row) == 600
+    report = context_report.report(client)
+    assert "compaction starts at 600" in report
+    assert "400 tokens reserved for the reply" in report
+
+
 def test_provider_usage_decides_uncertain_post_turn_compaction(budget, monkeypatch):
     manager = AgentConversationManager(max_tokens=1000)
     compact = AsyncMock(return_value=True)
@@ -147,7 +220,10 @@ def test_older_or_remote_ollama_never_gets_a_render_only_chat_request(monkeypatc
     assert calls == ["/api/version"]
 
 
-def test_uncounted_tool_loop_compacts_after_the_reported_request(budget, monkeypatch):
+@pytest.mark.parametrize("window_sized_reply", [False, True])
+def test_uncounted_tool_loop_compacts_after_the_reported_request(
+    budget, window_sized_reply
+):
     from typing import cast
 
     from langchain_core.language_models.chat_models import BaseChatModel
@@ -156,6 +232,12 @@ def test_uncounted_tool_loop_compacts_after_the_reported_request(budget, monkeyp
 
     from mnemoai.client.agent.agent import LangGraphAgent
 
+    if window_sized_reply:
+        config._config_data.update(
+            MAX_CONVERSATION_TOKENS=262144,
+            MODEL_ID={"TYPE": "ollama", "MAX_TOKENS": 262144},
+            LLM={},
+        )
     requests, checkpoints = [], []
 
     def lookup(topic: str) -> str:
@@ -208,7 +290,7 @@ def test_uncounted_tool_loop_compacts_after_the_reported_request(budget, monkeyp
 
     agent._compact_provider = compact
     assert agent.invoke("Look up the sample price.") == "12 EUR"
-    assert checkpoints == [1]
+    assert checkpoints == ([] if window_sized_reply else [1])
     assert len(requests) == 2
     assert sum(isinstance(m, ToolMessage) for m in requests[1]) == 1
     assert agent._last_input_tokens == 650
@@ -220,3 +302,57 @@ def test_reported_count_corrects_a_near_threshold_preflight(budget):
     assert not budget.should_compact(row, 800)
     budget.observe(802)
     assert budget.reported_over_limit()
+
+
+def test_eviction_only_manual_compact_checkpoints_once_and_forgets_old_usage(
+    budget, monkeypatch
+):
+    from langchain_core.messages import AIMessage, ToolMessage
+
+    config._config_data["LLM"].update(
+        TOOL_EVICTION_KEEP_RECENT=0,
+        MANUAL_COMPACT_KEEP_RECENT=10,
+        KEEP_RECENT_TOKEN_BUDGET=2000,
+        EVICTED_TOOL_RESULT_CHARS=20,
+    )
+    result = ToolMessage(content="x" * 2000, name="lookup", tool_call_id="t")
+    messages = [
+        AIMessage(content="", tool_calls=[{"name": "lookup", "args": {}, "id": "t"}]),
+        result,
+        AIMessage(content="done"),
+    ]
+    budget.measure(messages, [])
+    budget.observe(950)
+    agent = SimpleNamespace(
+        messages=messages, _last_input_tokens=950, _request_budget=budget
+    )
+    client = SimpleNamespace(_log_eviction_checkpoint=Mock())
+    manager = AgentConversationManager(max_tokens=1000)
+    summarize = AsyncMock(side_effect=AssertionError("unneeded summary"))
+    monkeypatch.setattr(manager, "generate_summary", summarize)
+    assert asyncio.run(manager.compact(client, None, agent))
+    assert agent.messages[1].tool_call_id == "t"
+    assert agent._last_input_tokens is None and not budget.reported_over_limit()
+    assert not asyncio.run(manager.compact(client, None, agent))
+    client._log_eviction_checkpoint.assert_called_once()
+    summarize.assert_not_awaited()
+
+
+def test_oversized_parallel_result_group_cannot_exceed_retention_budget(budget):
+    from langchain_core.messages import AIMessage, ToolMessage
+
+    config._config_data["LLM"]["KEEP_RECENT_TOKEN_BUDGET"] = 200
+    messages = [
+        HumanMessage(content="Compare both results."),
+        AIMessage(
+            content="",
+            tool_calls=[
+                {"name": "lookup", "args": {}, "id": call_id} for call_id in ("a", "b")
+            ],
+        ),
+        ToolMessage(content="large " * 900, tool_call_id="a"),
+        ToolMessage(content="small", tool_call_id="b"),
+        AIMessage(content="Both received."),
+    ]
+    manager = AgentConversationManager(max_tokens=1000)
+    assert manager._split_keep_recent(messages, 4) == 4

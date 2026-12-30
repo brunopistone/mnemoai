@@ -8,6 +8,20 @@ import yaml
 
 from mnemoai.utils.logger import logger
 
+DEFAULT_CONVERSATION_TOKENS = 65_536
+
+
+def conversation_window(settings) -> int:
+    """Read the shared chat-window setting from a config object or parsed YAML."""
+    raw = settings.get("MAX_CONVERSATION_TOKENS", DEFAULT_CONVERSATION_TOKENS)
+    if isinstance(raw, bool) or not isinstance(raw, (int, str)):
+        return DEFAULT_CONVERSATION_TOKENS
+    try:
+        limit = int(raw)
+    except ValueError:
+        return DEFAULT_CONVERSATION_TOKENS
+    return limit if limit > 0 else DEFAULT_CONVERSATION_TOKENS
+
 
 class PromptError(Exception):
     """Raised when a required prompt is missing from prompts.yaml.
@@ -298,7 +312,8 @@ class Config:
             required += ["ORCHESTRATOR_PROMPT", "AGGREGATOR_PROMPT"]
 
         missing = [
-            k for k in required
+            k
+            for k in required
             if not (self._prompts_data.get(k) and str(self._prompts_data[k]).strip())
         ]
         if missing:

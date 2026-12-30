@@ -96,6 +96,15 @@ def ci():
 
 
 class TestParamsDoesNotRestart:
+    def test_params_show_displays_the_default_window_and_provider_reply_limit(self, ci, monkeypatch, capsys):
+        from mnemoai.utils.config import config
+
+        monkeypatch.setattr(config, "_config_data", {"MODEL_ID": {"TYPE": "ollama", "NAME": "local"}})
+        ci._dispatch("/params show")
+        out = capsys.readouterr().out
+        assert "MAX_CONVERSATION_TOKENS  65536 (conversation window)" in out
+        assert "MAX_TOKENS  (provider default) (per reply)" in out
+
     @pytest.mark.parametrize("section", ["VISION_MODEL_ID", "EMBED_MODEL_ID"])
     def test_server_owned_params_are_saved_not_falsely_reported_applied(
         self, ci, monkeypatch, capsys, section
@@ -132,6 +141,16 @@ class TestParamsDoesNotRestart:
         ci._dispatch("/params")
         assert ci.client.reload_calls == 0
         assert ci.restarts == 0
+
+    def test_params_window_uses_the_conversation_preserving_restart(self, ci, monkeypatch):
+        from mnemoai.utils.configurator import ParamsOverride
+
+        monkeypatch.setattr(
+            "mnemoai.client.ui.chat_interface.run_params_override",
+            lambda: ParamsOverride(Path("/cfg.yaml"), "MAX_CONVERSATION_TOKENS"),
+        )
+        ci._dispatch("/params")
+        assert ci.restarts == 1 and ci.client.reload_calls == 0
 
     def test_failed_reload_falls_back_to_restart(self, monkeypatch):
         # A half-applied config is worse than a restart: if the rebuild fails we
@@ -314,6 +333,20 @@ class TestRebindModel:
                 assert bound.tools == a.tools_by_route[route], route
             else:
                 assert bound is new, route
+
+    def test_failed_route_rebind_preserves_the_old_model_and_bindings(self):
+        agent = self._agent()
+        old = (agent.model, agent.model_with_tools, agent.models_by_route)
+
+        class RejectRoute(_Model):
+            def bind_tools(self, tools):
+                if len(tools) == 1:
+                    raise ValueError("unsupported binding")
+                return super().bind_tools(tools)
+
+        with pytest.raises(ValueError, match="unsupported binding"):
+            agent.rebind_model(cast(BaseChatModel, RejectRoute("new")))
+        assert (agent.model, agent.model_with_tools, agent.models_by_route) == old
 
     def test_route_subsets_are_preserved_not_widened(self):
         # Rebinding must not accidentally give a narrow route the full toolset —

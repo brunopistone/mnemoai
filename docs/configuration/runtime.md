@@ -62,7 +62,9 @@ LLM:
   KEEP_RECENT_TOKEN_BUDGET: 16384 # Also bound the kept window by tokens
   # COMPACT_HIGH_WATER_TOKENS  # Proactively compact before a turn when history
   # exceeds this. Auto-derives to 80% of
-  # MAX_CONVERSATION_TOKENS when unset; 0 disables.
+  # MAX_CONVERSATION_TOKENS when unset. Set to 0 to use only the reply reserve.
+  # OUTPUT_RESERVE_TOKENS: 1024  # Space to leave for the reply. Accepts 0 up to
+  # the window size minus one. Other values use the automatic reserve.
   # MAX_TOOL_RESULT_CHARS      # Cap one tool result (~4 chars/token) so a
   # runaway result can't overflow the window
   # (head+tail kept with a note). Auto-derives to

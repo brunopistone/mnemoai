@@ -276,7 +276,7 @@ def test_real_scheduler_retains_worker_tools_if_later_step_is_interrupted():
     agent.system_prompt = ""
     agent.callbacks = []
     agent._callback_free_model = Mock(return_value=object())
-    agent._bind_tools = lambda model, tools: model
+    agent._bind_tools = lambda model, tools, **kwargs: model
 
     def stream(messages, config, **kwargs):
         last = messages[-1]

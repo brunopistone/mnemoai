@@ -9,6 +9,23 @@ from 1.0.0 on, breaking changes to the public surface (config keys, the
 
 ## [Unreleased]
 
+## [2.4.0] — 2026-12-30
+
+### Added
+
+- Edit the chat conversation window and maximum output per reply independently in `/params`. Enter `none` for the provider's default reply length. `/params show` displays both settings.
+
+### Changed
+
+- Manual chat setup in `/models` starts with a 65,536-token window and the provider's default reply limit. Choosing a catalog model in `/models browse` preserves the configured limits and shows them before applying the selection.
+- Compaction produces a shorter handoff that preserves the active request, constraints, verified results and next steps. Small updates can incorporate a prior summary in one model call. Upgrades preserve customized prompts.
+
+### Fixed
+
+- A large reply cap could trigger compaction on the first question. The input threshold now uses a bounded reply reserve, and `/context` shows the effective threshold.
+- Compaction keeps parallel tool calls with their results, invalidates stale input measurements and checkpoints shortened history for resume. Workers accept an exact copy of a registered read reference when a model returns it as a mapping.
+- Model changes clear obsolete provider connection settings. Parameter edits target the selected YAML field, and a rejected model binding leaves existing bindings intact.
+
 ## [2.3.0] — 2026-12-29
 
 ### Added
@@ -5807,7 +5824,8 @@ all]`), the full command/plan echoes to scrollback above it just once, and the
   memory, ACE playbook, user-profile learning, RAG, web search/crawl, vision,
   and a `prompt_toolkit` chat UI with `/config` / `/model` configurators.
 
-[Unreleased]: https://github.com/brunopistone/mnemoai/compare/v2.3.0...HEAD
+[Unreleased]: https://github.com/brunopistone/mnemoai/compare/v2.4.0...HEAD
+[2.4.0]: https://github.com/brunopistone/mnemoai/compare/v2.3.0...v2.4.0
 [2.3.0]: https://github.com/brunopistone/mnemoai/compare/v2.2.1...v2.3.0
 [2.2.1]: https://github.com/brunopistone/mnemoai/compare/v2.2.0...v2.2.1
 [2.2.0]: https://github.com/brunopistone/mnemoai/compare/v2.1.1...v2.2.0

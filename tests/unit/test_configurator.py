@@ -212,6 +212,96 @@ def test_set_field_inserts_into_nested_section_at_right_indent():
     assert "\n    REGION: us-west-2" in out
 
 
+def test_params_edit_only_direct_fields_in_commented_model_blocks():
+    text = (
+        "MODEL_ID: # chat\n  NAME: chat\n  EXTRA_PARAMS:\n    MAX_TOKENS: 71\n"
+        "# local tuning\n  MAX_TOKENS: 40\nVISION_MODEL_ID:\n  MAX_TOKENS: 90\n"
+    )
+    assert _get_field(text, "MODEL_ID", "MAX_TOKENS") == "40"
+    updated = _set_field(text, "MODEL_ID", "MAX_TOKENS", "64")
+    assert yaml.safe_load(updated)["MODEL_ID"] == {
+        "NAME": "chat", "EXTRA_PARAMS": {"MAX_TOKENS": 71}, "MAX_TOKENS": 64,
+    }
+    cleared = yaml.safe_load(_remove_field(updated, "MODEL_ID", "MAX_TOKENS"))
+    assert cleared["MODEL_ID"] == {"NAME": "chat", "EXTRA_PARAMS": {"MAX_TOKENS": 71}}
+    assert cleared["VISION_MODEL_ID"] == {"MAX_TOKENS": 90}
+
+
+def test_removing_or_replacing_an_indentless_stop_list_preserves_sibling_fields():
+    text = "MODEL_ID:\n  NAME: chat\n  STOP:\n  - first\n\n  - second\n  MAX_TOKENS: 150\n"
+    changed = _set_field(text, "MODEL_ID", "STOP", '["new"]')
+    assert yaml.safe_load(changed)["MODEL_ID"] == {"NAME": "chat", "STOP": ["new"], "MAX_TOKENS": 150}
+    assert yaml.safe_load(_remove_field(text, "MODEL_ID", "STOP"))["MODEL_ID"] == {"NAME": "chat", "MAX_TOKENS": 150}
+
+
+def test_copying_chat_to_vision_replaces_stale_connection_and_copies_stop_list():
+    from mnemoai.utils.configurator import _copy_chat_to_vision
+
+    text = ("MODEL_ID:\n  TYPE: mlx\n  NAME: chat\n  STOP:\n    - stop here\n"
+            "VISION_MODEL_ID:\n  TYPE: mlx\n  NAME: old\n"
+            "  API_BASE: https://old.example\n  API_KEY: fixture\n")
+    assert yaml.safe_load(_copy_chat_to_vision(text))["VISION_MODEL_ID"] == {
+        "TYPE": "mlx", "NAME": "chat", "STOP": ["stop here"],
+    }
+
+
+@pytest.mark.parametrize("name", ["false", "1234", "name # region"])
+def test_manual_and_catalog_model_ids_round_trip_as_text(name):
+    text = _set_field("MODEL_ID:\n  NAME: old\n", "MODEL_ID", "NAME", name)
+    assert yaml.safe_load(text)["MODEL_ID"]["NAME"] == name
+    assert _get_field(text, "MODEL_ID", "NAME") == name
+
+
+def test_ollama_native_limit_overrides_cannot_shadow_manual_defaults_or_params(monkeypatch):
+    from mnemoai.utils import configurator
+
+    text = (
+        "MODEL_ID:\n  TYPE: ollama\n  NAME: chat\n  MAX_TOKENS: 8192\n  EXTRA_PARAMS:\n"
+        "    num_ctx: 131072\n    num_predict: 4096\n    seed: 42\nMAX_CONVERSATION_TOKENS: 2048\n"
+    )
+    manual = yaml.safe_load(configurator._reset_chat_limits(text))
+    assert manual["MODEL_ID"] == {"TYPE": "ollama", "NAME": "chat", "EXTRA_PARAMS": {"seed": 42}}
+    assert manual["MAX_CONVERSATION_TOKENS"] == 65536
+
+    def clear(prompt, default, **kwargs):
+        assert default == "4096"
+        return "none"
+
+    monkeypatch.setattr(configurator, "_ask", clear)
+    cleared = configurator._prompt_reply_limit(text, "MODEL_ID", False)
+    assert yaml.safe_load(cleared)["MODEL_ID"]["EXTRA_PARAMS"] == {"num_ctx": 131072, "seed": 42}
+    assert "MAX_TOKENS" not in yaml.safe_load(cleared)["MODEL_ID"]
+    monkeypatch.setattr(configurator, "_ask_required", lambda *args, **kwargs: "32768")
+    edited = yaml.safe_load(configurator._prompt_context_window(cleared, False))
+    assert edited["MAX_CONVERSATION_TOKENS"] == 32768
+    assert edited["MODEL_ID"]["EXTRA_PARAMS"] == {"seed": 42}
+
+
+@pytest.mark.parametrize(
+    ("provider", "answers", "saved"),
+    [("ollama", ["-3", "0", "-2"], -2), ("openai", ["-1", "0", "004096"], 4096)],
+)
+def test_reply_limit_rejects_invalid_values_and_saves_native_integers(monkeypatch, provider, answers, saved):
+    from mnemoai.utils import configurator
+
+    values = iter(answers)
+    monkeypatch.setattr(configurator, "_ask", lambda *a, **kw: next(values))
+    text = f"MODEL_ID:\n  NAME: test\n  TYPE: {provider}\n"
+    result = configurator._prompt_reply_limit(text, "MODEL_ID", False)
+    assert yaml.safe_load(result)["MODEL_ID"]["MAX_TOKENS"] == saved
+
+
+def test_window_rejects_nonpositive_values_and_preserves_output(monkeypatch):
+    from mnemoai.utils import configurator
+
+    values = iter(["0", "-1", "01024"])
+    monkeypatch.setattr(configurator, "_ask_required", lambda *a, **kw: next(values))
+    text = "MODEL_ID:\n  NAME: test\n  MAX_TOKENS: 32\n"
+    result = yaml.safe_load(configurator._prompt_context_window(text, False))
+    assert result["MAX_CONVERSATION_TOKENS"] == 1024 and result["DOC_MAX_TOKENS"] == 256
+    assert result["MODEL_ID"]["MAX_TOKENS"] == 32
+
+
 def test_set_field_switches_provider_type_in_nested_section():
     out = _set_field(NESTED, "EMBED_MODEL_ID", "TYPE", "bedrock")
     d = yaml.safe_load(out)

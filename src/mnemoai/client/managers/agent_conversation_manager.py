@@ -205,9 +205,7 @@ class AgentConversationManager:
     def _build_summary_prompt(self, focus_instructions: str = "") -> str:
         """Assemble the task prompt, appending any per-call focus instructions.
 
-        The base template tells the model to honor "additional summarization
-        instructions provided in the included context", under a
-        ``## Compact Instructions`` header. We append the user's focus there.
+        Keep the user's optional focus separate from the historical messages.
         """
         prompt = self._SUMMARY_TASK_PROMPT
         if focus_instructions:
@@ -248,6 +246,28 @@ class AgentConversationManager:
         # max_tokens (never an absolute floor that could exceed a small window).
         budget = max(256, int(self.max_tokens * _SUMMARY_CALL_FRACTION))
         batches = self._batch_messages(messages, budget)
+        # A small incremental update fits alongside the existing summary. Fold
+        # it in during the first call instead of paying for a second model pass.
+        prior = self.summary_text or self.previous_summary
+        accounting = {"record_usage": record_usage} if record_usage is not None else {}
+        if prior and len(batches) == 1 and self.count_tokens(
+            [*messages, {"role": "user", "content": prior}]
+        ) <= budget:
+            try:
+                merged = await self._with_transient_retry(
+                    lambda: self._summarize_batch(
+                        messages, model, focus_instructions, prior_summary=prior, **accounting
+                    ),
+                    "Incremental summary",
+                )
+                if not merged:
+                    raise CompactionError("Empty summary. The conversation has been kept.")
+                return merged
+            except Exception as exc:
+                if not stream_policy.is_context_overflow_error(exc):
+                    raise
+                # A separate summary model can have a smaller window than chat.
+                # Summarize the new material separately before merging it.
 
         # MAP: summarize every batch independently and concurrently, bounded by a
         # semaphore (reuse the sub-agent concurrency cap) so we don't hammer the
@@ -257,7 +277,6 @@ class AgentConversationManager:
             1, int(config.get("LLM", {}).get("SUBAGENT_MAX_CONCURRENCY", 4))
         )
         sem = asyncio.Semaphore(max_concurrency)
-        accounting = {"record_usage": record_usage} if record_usage is not None else {}
 
         async def _map_one(idx: int, batch: List[Dict]):
             async with sem:
@@ -291,7 +310,7 @@ class AgentConversationManager:
         # A single batch (the common case after tool-result eviction) needs no
         # reduce — its map result IS the summary. Only fold when >1 partial, or
         # when a previous compaction's summary must be carried forward.
-        if len(partials) == 1 and not self.previous_summary:
+        if len(partials) == 1 and not prior:
             return self._strip_analysis(partials[0]).strip()
 
         # REDUCE: one call merges the ordered partials (+ any prior summary) into
@@ -309,7 +328,7 @@ class AgentConversationManager:
         except Exception as e:
             logger.warning("Summary reduce step failed (%s); using joined partials", e)
 
-        carried = ([self.previous_summary] if self.previous_summary else []) + partials
+        carried = ([prior] if prior else []) + partials
         joined = "\n\n".join(self._strip_analysis(p).strip() for p in carried)
         return joined or self._excerpt_fallback(messages, budget)
 
@@ -350,8 +369,9 @@ class AgentConversationManager:
         # Keep every partial, including its middle. Combining them into one
         # message used to trigger the generic head/tail clip before the model.
         pieces = []
-        if self.previous_summary:
-            pieces.append(f"[Earlier session summary]\n{self.previous_summary}")
+        prior = self.summary_text or self.previous_summary
+        if prior:
+            pieces.append(f"[Earlier session summary]\n{prior}")
         for i, p in enumerate(partials, 1):
             pieces.append(f"[Summary of conversation part {i}]\n{p}")
         budget = max(1, int(self.max_tokens * _SUMMARY_CALL_FRACTION))
@@ -583,25 +603,19 @@ class AgentConversationManager:
             happened.
             </conversation_summary>
             """).strip()
-        self.previous_summary = summary_block
-        self.summary_text = clean_summary
-
         original_system_prompt = config.system_prompt
-        if not original_system_prompt:
-            return summary_block
-
-        current_date = date.today().strftime("%Y-%m-%d")
-        original_system_prompt = original_system_prompt.format(
-            current_date=current_date
-        )
         # Re-inject every session-start block: this rebuild re-fetches the base
         # prompt fresh, dropping ALL session-start injections, so without this
         # the profile / MEMORY.md / <available_skills> / <available_subagents> /
         # playbook blocks would silently vanish after the first compaction and
         # the model would lose its learned context for the rest of the session.
-        parts = [original_system_prompt]
-        parts.extend(self._session_blocks(client))
+        parts = []
+        if original_system_prompt:
+            parts.append(original_system_prompt.format(current_date=date.today().isoformat()))
+            parts.extend(self._session_blocks(client))
         parts.append(summary_block)
+        self.previous_summary = summary_block
+        self.summary_text = clean_summary
         return "\n\n".join(parts)
 
     def apply_restored_summary(self, client: Any, agent: Any, summary: str) -> bool:
@@ -776,7 +790,17 @@ class AgentConversationManager:
             kept += 1
 
         split = n - kept
-        return self._safe_tool_boundary(raw_messages, split)
+        safe = self._safe_tool_boundary(raw_messages, split)
+        if safe < split < n:
+            for msg in raw_messages[safe:split]:
+                used += self.count_tokens(messages_to_dict_list([msg]))
+                if used > token_budget:
+                    # Summarize the complete exchange when pulling its call and
+                    # sibling results into the retained window would overflow it.
+                    while split < n and self._is_tool_message(raw_messages[split]):
+                        split += 1
+                    return split
+        return safe
 
     @staticmethod
     def _is_tool_message(msg: Any) -> bool:
@@ -843,6 +867,8 @@ class AgentConversationManager:
         if len(text) <= cap:
             return msg
         shrunk = f"{text[:cap].rstrip()}\n\n{_EVICTION_MARKER}"
+        if len(shrunk) >= len(text):
+            return msg
         if isinstance(msg, dict):
             new = dict(msg)
             new["content"] = [{"text": shrunk}]
@@ -894,9 +920,16 @@ class AgentConversationManager:
             agent.messages = new_messages
             # History shrank: the provider's last exact count is now stale-high
             # and would defeat the high-water check on the next turn.
-            if hasattr(agent, "_last_input_tokens"):
-                agent._last_input_tokens = None
+            self._invalidate_measurement(agent)
         return changed
+
+    @staticmethod
+    def _invalidate_measurement(agent):
+        if hasattr(agent, "_last_input_tokens"):
+            agent._last_input_tokens = None
+        budget = getattr(agent, "_request_budget", None)
+        if budget is not None:
+            budget.reset()
 
     async def _compact(
         self,
@@ -923,7 +956,10 @@ class AgentConversationManager:
         # near-free and cuts the summary's input dramatically.
         original_messages = list(getattr(agent, "messages", []))
         original_tokens = getattr(agent, "_last_input_tokens", None)
-        self.evict_old_tool_results(agent)
+        budget = getattr(agent, "_request_budget", None)
+        measurement = (budget.last, budget.selected_tools) if budget is not None else None
+        prior_summary = self.previous_summary, self.summary_text
+        evicted = self.evict_old_tool_results(agent)
 
         raw_messages = agent.messages.copy() if hasattr(agent, "messages") else []
         if not raw_messages:
@@ -933,8 +969,9 @@ class AgentConversationManager:
         older = raw_messages[:split]
         recent = raw_messages[split:]
         if not older:
-            # Everything is within the keep window; nothing to summarize.
-            return False
+            if evicted:
+                client._log_eviction_checkpoint()
+            return evicted
 
         # Phased status on the spinner (no fake % bar — a single LLM summary
         # call has no measurable total; we surface the discrete stages instead).
@@ -997,8 +1034,7 @@ class AgentConversationManager:
                 except Exception as e:  # noqa: BLE001 — never break a compaction
                     logger.debug(f"Session log compaction marker failed: {e}")
 
-            if hasattr(agent, "_last_input_tokens"):
-                agent._last_input_tokens = None
+            self._invalidate_measurement(agent)
             client.spinner.stop()
             log_green(
                 f"Compacted: summarized {len(older)} older messages, "
@@ -1007,8 +1043,11 @@ class AgentConversationManager:
             return True
         except BaseException:
             agent.messages = original_messages
+            self.previous_summary, self.summary_text = prior_summary
             if hasattr(agent, "_last_input_tokens"):
                 agent._last_input_tokens = original_tokens
+            if budget is not None and measurement is not None:
+                budget.last, budget.selected_tools = measurement
             raise
         finally:
             client.spinner.stop()

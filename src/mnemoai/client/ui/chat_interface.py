@@ -48,7 +48,7 @@ from mnemoai.client.ui.tui import (
 from mnemoai.client.user_commands import UserCommandStore
 from mnemoai.client.workspace import file_ledger, file_mentions
 from mnemoai.models.area_models import AREAS
-from mnemoai.utils.config import config
+from mnemoai.utils.config import config, conversation_window
 from mnemoai.utils.configurator import (
     run_features_override,
     run_model_override,
@@ -1536,7 +1536,10 @@ class ChatInterface:
         if query.lower() == "/params show":
             from mnemoai.client.provider_status import parameters
 
-            print(parameters(config.get("MODEL_ID", {}) or {}))
+            print(parameters(
+                config.get("MODEL_ID", {}) or {},
+                conversation_window=conversation_window(config),
+            ))
             return None
         if query.lower().split()[:2] == ["/models", "inspect"]:
             from mnemoai.client.provider_status import model_inspection
@@ -1814,6 +1817,9 @@ class ChatInterface:
         if query.lower() == "/params":
             written = run_params_override()
             if written is not None:
+                if getattr(written, "section", None) == "MAX_CONVERSATION_TOKENS":
+                    self._restart_in_place(notice="Conversation window saved. Restarting to apply…")
+                    return None
                 if getattr(written, "section", "MODEL_ID") in {
                     "VISION_MODEL_ID",
                     "EMBED_MODEL_ID",

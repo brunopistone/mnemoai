@@ -524,6 +524,8 @@ def render(
 
 def report(client: Any) -> str:
     """The whole ``/context`` report for a live client."""
+    from mnemoai.client.context.request_budget import RequestBudget
+
     try:
         context_injection.refresh_steering(client)
     except Exception as exc:
@@ -553,14 +555,11 @@ def report(client: Any) -> str:
     total = readout[0] if readout else exact or sum(p.tokens for p in parts)
     manager = getattr(client, "conversation_manager", None)
     limit = int(getattr(manager, "max_tokens", 0) or 0)
-    high_water = 0
-    if limit > 0:
-        try:
-            high_water = int(
-                config.get("LLM", {}).get("COMPACT_HIGH_WATER_TOKENS", int(limit * 0.8))
-            )
-        except (AttributeError, TypeError, ValueError):
-            high_water = int(limit * 0.8)
+    budget = getattr(getattr(client, "agent", None), "_request_budget", None)
+    last = getattr(budget, "last", None)
+    high_water = RequestBudget.compaction_limit(
+        last if isinstance(last, dict) else {"window": limit, "reserved_output": 0}
+    )
     rendered = render(
         scale(parts, total),
         total,
@@ -568,11 +567,9 @@ def report(client: Any) -> str:
         high_water=high_water,
         measured=not readout[1] if readout else bool(exact),
     )
-    budget = getattr(getattr(client, "agent", None), "_request_budget", None)
-    if budget and isinstance(budget.last, dict):
-        b = budget.last
+    if isinstance(last, dict):
         rendered += (
-            f"\nLast assembled model request: {b['tools']} bound tools, "
-            f"{b['reserved_output']:,} tokens reserved for the reply."
+            f"\nLast assembled model request: {last['tools']} bound tools, "
+            f"{last['reserved_output']:,} tokens reserved for the reply."
         )
     return rendered

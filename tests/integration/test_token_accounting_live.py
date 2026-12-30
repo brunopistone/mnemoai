@@ -138,6 +138,8 @@ def test_live_compaction_usage_and_repeated_restores(
     )
     summary = live_client.conversation_manager.summary_text
     assert summary and agent._last_input_tokens is None
+    assert "CSV" in summary.upper()
+    assert "UTF8" in summary.upper().replace("-", "").replace("‑", "")
     expected = live_client._count_context_tokens()
     sizes = []
     for i in range(3):
