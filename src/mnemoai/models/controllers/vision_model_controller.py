@@ -9,7 +9,7 @@ from langchain_core.messages import HumanMessage
 from mnemoai.models.chat_models.bedrock_stream_compat import harden_converse_stream
 from mnemoai.models.controllers.base_model_controller import BaseModelController
 from mnemoai.models.provider_params import build_kwargs, extra_params
-from mnemoai.models.providers import gemini, nebius
+from mnemoai.models.providers import gemini, nebius, vision_reasoning
 from mnemoai.utils.config import config, conversation_window
 from mnemoai.utils.logger import logger
 
@@ -48,10 +48,18 @@ class VisionModelController(BaseModelController):
         self.reasoning_effort = self.model_id.get("REASONING_EFFORT")
 
         self.model: Optional[BaseChatModel] = None
+        self._provider_default: Optional[BaseChatModel] = None
 
     def initialize_model(self) -> None:
         """Initialize the vision model based on configured type."""
         self._dispatch_provider(self.model_type)
+        self._provider_default = None
+        model = self.model
+        if isinstance(model, BaseChatModel):
+            options = vision_reasoning.automatic_options(self.model_id, model)
+            if options:
+                self._provider_default = model
+                self.model = model.model_copy(update=options)
 
     def _boto_config(self):
         """botocore Config for the Bedrock client (see ``_boto_request_config``).
@@ -76,12 +84,8 @@ class VisionModelController(BaseModelController):
         family understands; hence the registry sends them to ``main`` now, and
         there is no ``model_kwargs`` bucket to fill.
 
-        Two deliberate differences from the chat path: no ``disable_streaming``
-        (a description is one ``invoke``, so there is no stream to force on), and
-        no Claude thinking fields (a vision reply is a caption, not a reasoning
-        turn). ``harden_converse_stream`` is applied anyway — it is inert unless
-        something streams, and leaving it off would make the two Bedrock paths
-        disagree the day one does.
+        Captions use a single invoke. Vision reasoning policy is applied after
+        initialization, independently of the chat model.
         """
         from langchain_aws import ChatBedrockConverse
 
@@ -227,6 +231,14 @@ class VisionModelController(BaseModelController):
             kwargs["api_key"] = self.api_key
         if self.endpoint_url:
             kwargs["base_url"] = self.endpoint_url
+        if self.reasoning_effort:
+            from mnemoai.models.providers.mantle_factory import (
+                apply_anthropic_thinking,
+                is_anthropic_model,
+            )
+
+            if is_anthropic_model(self.model_name):
+                apply_anthropic_thinking(kwargs, self.model_name, self.reasoning_effort, 2048)
         kwargs.update(extra_params(self.model_id))
 
         self.model = ChatAnthropic(**kwargs)
@@ -241,6 +253,7 @@ class VisionModelController(BaseModelController):
             temperature=self.temperature,
             max_tokens=self.max_tokens,
             top_p=self.top_p,
+            reasoning_effort=self.reasoning_effort,
             extra_params=extra_params(self.model_id),
         )
 
@@ -267,6 +280,9 @@ class VisionModelController(BaseModelController):
         if self.stop:
             kwargs["stop"] = self.stop
 
+        kwargs["inference_options"] = vision_reasoning.independent_extras(
+            {}, extra_params(self.model_id)
+        )
         self.model = ChatSageMaker(**kwargs)
 
     def _initialize_litellm_model(self) -> None:
@@ -288,6 +304,9 @@ class VisionModelController(BaseModelController):
         if self.api_key:
             kwargs["api_key"] = self.api_key
 
+        kwargs["model_kwargs"] = vision_reasoning.independent_extras(
+            {}, extra_params(self.model_id)
+        )
         self.model = ChatLiteLLM(**kwargs)
 
     def get_model(self) -> BaseChatModel:
@@ -328,8 +347,22 @@ class VisionModelController(BaseModelController):
     ) -> str:
         """Describe an image using the vision model."""
         model = self.get_model()
+        fallback = self._provider_default
         message = self.format_request(question, image_data, image_ext)
-        response = model.invoke([message])
+        try:
+            response = model.invoke([message])
+        except Exception as exc:
+            if (
+                fallback is None
+                or fallback is model
+                or not vision_reasoning.rejected_automatic_option(exc)
+            ):
+                raise
+            logger.info(
+                "Vision model rejected its automatic reasoning setting; using the provider default."
+            )
+            self.model = fallback
+            response = fallback.invoke([message])
 
         content = response.content if hasattr(response, "content") else response
         return self._content_to_text(content)

@@ -5,7 +5,7 @@ from copy import deepcopy
 
 DEFAULT_BASE_URL = "https://api.tokenfactory.nebius.com/v1"
 DEFAULT_CHAT_MODEL = "Qwen/Qwen3-30B-A3B-Instruct-2507"
-DEFAULT_VISION_MODEL = "openbmb/MiniCPM-V-4_5"
+DEFAULT_VISION_MODEL = "nvidia/Nemotron-3.5-Super-VL"
 DEFAULT_EMBED_MODEL = "Qwen/Qwen3-Embedding-8B"
 
 

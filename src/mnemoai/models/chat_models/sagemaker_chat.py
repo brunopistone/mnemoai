@@ -86,6 +86,7 @@ class ChatSageMaker(BaseChatModel):
     top_k: Optional[int] = None
     stop: Optional[List[str]] = None
     credentials_profile_name: Optional[str] = None
+    inference_options: dict[str, Any] | None = None
 
     model_config = {"arbitrary_types_allowed": True}
 
@@ -207,6 +208,11 @@ class ChatSageMaker(BaseChatModel):
             if stop is not None:
                 payload["parameters"]["stop"] = stop
 
+        if self.inference_options:
+            target = (
+                payload if self.input_format == "openai_chat" else payload["parameters"]
+            )
+            target.update(self.inference_options)
         if stream:
             payload["stream"] = True
         return payload

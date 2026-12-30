@@ -36,11 +36,17 @@ from mnemoai.models.area_models import DESCRIPTIONS as AREA_DESCRIPTIONS
 from mnemoai.models.provider_params import (
     DEFAULT_OLLAMA_NUM_BATCH,
     connection_keys,
+    extra_params,
     providers,
     supported_keys,
     tunable_params,
 )
 from mnemoai.models.providers import gemini, nebius
+from mnemoai.models.providers.vision_reasoning import (
+    REASONING_KEYS,
+    independent_extras,
+    lowest_effort,
+)
 from mnemoai.utils.atomic_write import atomic_write_text
 from mnemoai.utils.config import (
     DEFAULT_CONVERSATION_TOKENS,
@@ -2098,6 +2104,7 @@ def _use_named_ollama_limit(text: str, native_key: str) -> str:
 
 
 def _prompt_context_window(text: str, allow_back: bool) -> str:
+    original = text
     text = _use_named_ollama_limit(text, "num_ctx")
     current = str(conversation_window(yaml.safe_load(text)))
     value = _ask_number(
@@ -2106,8 +2113,8 @@ def _prompt_context_window(text: str, allow_back: bool) -> str:
         kind="positive_int",
         allow_back=allow_back,
     )
-    if value == _get_top_level(text, "MAX_CONVERSATION_TOKENS"):
-        return text
+    if value == current and _get_top_level(text, "MAX_CONVERSATION_TOKENS") in (None, current):
+        return original
     text = _set_top_level_or_add(text, "MAX_CONVERSATION_TOKENS", value or current)
     return _sync_doc_max_tokens(text)
 
@@ -2120,6 +2127,15 @@ def _reset_chat_limits(text: str) -> str:
         text, "MAX_CONVERSATION_TOKENS", str(DEFAULT_CONVERSATION_TOKENS)
     )
     return _sync_doc_max_tokens(text)
+
+
+def _chat_limit_steps(provider: str) -> list:
+    """Offer the chat reply limit and conversation window as adjacent wizard steps."""
+    steps = []
+    if "MAX_TOKENS" in (tunable_params("MODEL_ID", provider) or ()):
+        steps.append(lambda text, back: _prompt_reply_limit(text, "MODEL_ID", back))
+    steps.append(_prompt_context_window)
+    return steps
 
 
 def _area_summary(text: str, area: str) -> Optional[str]:
@@ -2159,16 +2175,35 @@ def _print_current_setup(text: str) -> None:
         print(f"  {line}")
 
 
+def _vision_model_identity(settings: dict) -> tuple:
+    """Compare effective model endpoints when preserving a vision-specific override."""
+    kind = str(settings.get("TYPE") or "ollama").lower()
+    url = str(settings.get("API_BASE") or settings.get("ENDPOINT_URL") or "").rstrip("/")
+    if not url and kind in ("ollama", "mlx"):
+        host = settings.get("HOST") or ("localhost" if kind == "ollama" else "127.0.0.1")
+        port = settings.get("PORT") or (11434 if kind == "ollama" else 8000)
+        url = f"http://{host}:{port}" + ("/v1" if kind == "mlx" else "")
+    region = settings.get("REGION", "us-east-1") if kind in ("bedrock", "mantle", "sagemaker") else None
+    protocol = settings.get("API_PROTOCOL", "chat_completions") if kind == "mantle" else None
+    return kind, settings.get("NAME"), url, region, protocol
+
+
 def _copy_chat_to_vision(text: str) -> str:
     """Point VISION_MODEL_ID at the SAME model as the chat LLM (a /models shortcut).
 
-    Copies the chat section's provider (TYPE), NAME, and every other chat field
-    the vision section supports for that provider (region, Mantle protocol,
+    Copies the chat section's provider (TYPE), NAME, and supported non-reasoning
+    settings for that provider (region, Mantle protocol,
     max_tokens, host/port, keys, …) — provider-agnostic, so it works for any
     chat provider that's also vision-capable. Vision keys not supported by the
     new provider are pruned, and stale vision inference params are cleared first.
     """
     chat_type = (_get_field(text, "MODEL_ID", "TYPE") or "ollama").lower()
+    document = yaml.safe_load(text)
+    chat_settings = document["MODEL_ID"]
+    previous = document.get("VISION_MODEL_ID") or {}
+    # Old configs do not record whether an explicit effort was typed or copied.
+    # Retain vision's own overrides when reselecting the same model and endpoint.
+    vision = previous if _vision_model_identity(previous) == _vision_model_identity(chat_settings) else {}
 
     # Reset the vision section to the chat provider, then copy the fields the
     # vision section accepts for that provider (plus NAME/TYPE always).
@@ -2179,12 +2214,17 @@ def _copy_chat_to_vision(text: str) -> str:
     text = _clear_inference_params(text, "VISION_MODEL_ID")
 
     allowed = supported_keys("VISION_MODEL_ID", chat_type) or set()
-    chat_settings = yaml.safe_load(text)["MODEL_ID"]
     # NAME + the connection/param keys vision honors; TYPE already set above.
     for key in {"NAME"} | allowed:
-        val = _get_field(text, "MODEL_ID", key)
-        if isinstance(chat_settings.get(key), (list, dict)):
+        if key == "EXTRA_PARAMS":
+            extras = independent_extras(extra_params(chat_settings), extra_params(vision))
+            val = json.dumps(extras, ensure_ascii=False) if extras else None
+        elif key in REASONING_KEYS:
+            val = json.dumps(vision[key]) if vision.get(key) is not None else None
+        elif isinstance(chat_settings.get(key), (list, dict)):
             val = json.dumps(chat_settings[key], ensure_ascii=False)
+        else:
+            val = _get_field(text, "MODEL_ID", key)
         if val is not None:
             text = _set_field(text, "VISION_MODEL_ID", key, val)
     return text
@@ -2252,13 +2292,14 @@ def _prompt_model_section(
         return _set_field(t, section, "NAME", name) if name else t
 
     steps = [_name_step, *_connection_steps(section, new_type)]
-    if not is_llm and (section in ("MODEL_ID", "VISION_MODEL_ID") or section in AREAS):
+    if is_llm:
+        text = _reset_chat_limits(text)
+        steps.extend(_chat_limit_steps(new_type))
+    elif section in ("MODEL_ID", "VISION_MODEL_ID") or section in AREAS:
         steps.append(lambda t, b: _prompt_max_tokens(t, section, allow_back=b))
     if new_type == "ollama":
         steps.append(lambda t, b: _prompt_num_batch(t, section, allow_back=b))
     text = _run_steps(text, steps)
-    if is_llm:
-        text = _reset_chat_limits(text)
     if section in AREAS and not _get_field(text, section, "NAME"):
         # Nothing named — drop the block rather than leave one that says nothing
         # (the reader would ignore it anyway, but it would still read as an
@@ -2410,8 +2451,7 @@ def _prompt_num_batch(text: str, section: str, allow_back: bool = False) -> str:
 def _prompt_reply_limit(text: str, section: str, allow_back: bool) -> str:
     if section == "MODEL_ID":
         text = _use_named_ollama_limit(text, "num_predict")
-    window = str(conversation_window(yaml.safe_load(text)))
-    hint = f"per reply · chat window {window}" if section == "MODEL_ID" else "per reply"
+    hint = "maximum output per reply"
     kind = (
         "ollama_output"
         if _effective_type(text, section) == "ollama"
@@ -2427,6 +2467,11 @@ def _prompt_one_param(
     patch ``text``: unchanged/empty keeps it, ``none`` clears it, a valid value
     sets it (re-asks on invalid), Esc cancels, Ctrl+B steps back."""
     current = _get_field(text, section, key)
+    clear_hint = "'none' to clear"
+    if key == "MAX_TOKENS":
+        if current is None or current.lower() in ("null", "~"):
+            current = "none"
+        clear_hint = "'none' to inherit" if section in AREAS else "'none' for provider default"
     if key == "NUM_BATCH" and (current is None or current.lower() in ("null", "~")):
         current = str(DEFAULT_OLLAMA_NUM_BATCH)
     base_hint = hint
@@ -2438,7 +2483,7 @@ def _prompt_one_param(
     prompt_hint = base_hint
     while True:
         answer = _ask(
-            f"{key} [{prompt_hint}] ('none' to clear)",
+            f"{key} [{prompt_hint}] ({clear_hint})",
             default=current,
             allow_back=allow_back,
         )
@@ -2466,8 +2511,7 @@ def _prompt_one_param(
 
 
 def _prompt_inference_params(text: str, section: str) -> str:
-    """Prompt every inference param the section's provider accepts (from the
-    registry). Context window and connection keys are /models's job, not here."""
+    """Edit provider-supported parameters, starting with both limits for Chat."""
     if section in AREAS:
         # A bare-name area override has no block to write params into.
         text = _ensure_area_section(text, section)
@@ -2480,7 +2524,7 @@ def _prompt_inference_params(text: str, section: str) -> str:
     def _step(key, kind, hint):
         return lambda t, back: _prompt_one_param(t, section, key, kind, hint, back)
 
-    steps = []
+    steps = _chat_limit_steps(provider) if section == "MODEL_ID" else []
     for key in _PARAM_ORDER:
         if key not in tunable:
             continue
@@ -2488,7 +2532,8 @@ def _prompt_inference_params(text: str, section: str) -> str:
             steps.append(lambda t, back: _prompt_ollama_effort(t, section, back))
             continue
         if key == "MAX_TOKENS":
-            steps.append(lambda t, back: _prompt_reply_limit(t, section, back))
+            if section != "MODEL_ID":
+                steps.append(lambda t, back: _prompt_reply_limit(t, section, back))
             continue
         kind, hint = _PARAM_META.get(key, ("str", key))
         steps.append(_step(key, kind, hint))
@@ -2527,7 +2572,11 @@ def _prompt_ollama_effort(text: str, section: str, allow_back: bool) -> str:
 
     default_label = "Use model default"
     inherited = (doc.get("MODEL_ID") or {}).get(key) if section in AREAS else None
-    if inherited is not None:
+    if section == "VISION_MODEL_ID":
+        automatic = lowest_effort(model.thinking_values) if not unsupported else None
+        value = "off" if automatic is False else automatic or "provider default"
+        default_label = f"Automatic for vision ({value})"
+    elif inherited is not None:
         default_label = f"Inherit chat setting ({inherited})"
     elif model.thinking_default is not None:
         default_label += f" ({model.thinking_default})"
@@ -2568,6 +2617,14 @@ class ParamsOverride(NamedTuple):
 
     path: Path
     section: str
+
+
+def _chat_window_settings(text: str) -> tuple:
+    """Both the conversation budget and Ollama's native window affect the running chat."""
+    document = yaml.safe_load(text)
+    chat = document.get("MODEL_ID") or {}
+    native = extra_params(chat).get("num_ctx") if chat.get("TYPE") == "ollama" else None
+    return conversation_window(document), native
 
 
 def run_params_override() -> Optional[ParamsOverride]:
@@ -2638,6 +2695,8 @@ def run_params_override() -> Optional[ParamsOverride]:
         print("  No changes made.")
         return None
 
+    if section == "MODEL_ID" and _chat_window_settings(text) != _chat_window_settings(new_text):
+        section = "MAX_CONVERSATION_TOKENS"
     if not _save_config_update(dest, text, new_text):
         return None
     print(f"\n  Updated {label} parameters in:\n    {dest}")
@@ -2749,15 +2808,21 @@ def _browse_model(text, section, *, manual_setup=False):
         if settings.get("NAME") != model.name:
             info += "\nChanging models clears model-specific tuning."
         print(info)
+        actions = {
+            "1": "Apply selection",
+            "2": "Toggle favorite",
+            "3": "Back to models",
+        }
+        if section == "MODEL_ID" and not reset_limits:
+            actions["4"] = "Edit chat limits and apply"
+        if not _is_tty():
+            for key, label in actions.items():
+                print(f"  {key}) {label}")
         action = _ask_choice(
-            "Apply (1), toggle favorite (2), or return to list (3)?",
-            {"1", "2", "3"},
+            "Apply model selection?",
+            set(actions),
             "1",
-            labels={
-                "1": "Apply selection",
-                "2": "Toggle favorite",
-                "3": "Back to models",
-            },
+            labels=actions,
             info=info,
         )
         if action == "2":
@@ -2766,8 +2831,8 @@ def _browse_model(text, section, *, manual_setup=False):
                 key=lambda item: (item.name not in favorites, item.name.casefold())
             )
             continue
-        if action == "1":
-            if reset_limits:
+        if action in ("1", "4"):
+            if reset_limits and not manual_setup:
                 text = _reset_chat_limits(text)
             if section in AREAS:
                 text = _ensure_area_section(text, section)
@@ -2775,7 +2840,10 @@ def _browse_model(text, section, *, manual_setup=False):
                 text = _ensure_embed_section(text)
             if settings.get("NAME") != model.name:
                 text = _clear_inference_params(text, section, keep={"MAX_TOKENS"})
-            return _set_field(text, section, "NAME", model.name)
+            text = _set_field(text, section, "NAME", model.name)
+            if not manual_setup and (reset_limits or action == "4"):
+                text = _run_steps(text, _chat_limit_steps(_effective_type(text, section)))
+            return text
 
 
 def run_model_override(*, browse=False) -> Optional[ModelOverride]:

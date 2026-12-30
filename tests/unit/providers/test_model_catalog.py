@@ -135,11 +135,12 @@ def test_browse_then_tune_reply_limit_preserves_the_chat_window(monkeypatch, tmp
 
     def edit(prompt, default=None, **kwargs):
         if prompt.startswith("MAX_TOKENS"):
-            assert "per reply" in prompt and "262144" in prompt
+            assert "per reply" in prompt
             return next(replies)
         return default or ""
 
     monkeypatch.setattr(configurator, "_ask", edit)
+    monkeypatch.setattr(configurator, "_ask_required", edit)
     assert configurator.run_params_override() is not None
     configured = yaml.safe_load(dest.read_text())
     assert configured["MODEL_ID"]["MAX_TOKENS"] == 262144
@@ -170,6 +171,9 @@ def test_manual_model_change_resets_limits_and_drops_previous_connection(
         "_ask",
         lambda prompt, default=None, **kw: "new" if prompt == "Model name" else default,
     )
+    monkeypatch.setattr(
+        configurator, "_ask_required", lambda prompt, default=None, **kw: default
+    )
     assert configurator.run_model_override() is not None
     saved = yaml.safe_load(dest.read_text())
     assert saved["MODEL_ID"] == {"TYPE": "anthropic", "NAME": "new"}
@@ -178,12 +182,55 @@ def test_manual_model_change_resets_limits_and_drops_previous_connection(
     assert saved["VISION_MODEL_ID"]["MAX_TOKENS"] == 1536
 
 
+def test_manual_chat_wizard_offers_editable_defaults_and_saves_both(
+    monkeypatch, tmp_path
+):
+    dest = tmp_path / "config.yaml"
+    dest.write_text(
+        "MODEL_ID:\n  TYPE: ollama\n  NAME: old\n  MAX_TOKENS: 4000\n"
+        "MAX_CONVERSATION_TOKENS: 262144\nVISION_MODEL_ID:\n  NAME: camera\n  MAX_TOKENS: 128\n"
+    )
+    monkeypatch.setattr(configurator, "_config_to_edit", lambda: dest)
+    monkeypatch.setattr(configurator, "_is_tty", lambda: False)
+    monkeypatch.setattr(configurator, "_ask_choice", lambda *args, **kw: "1")
+    monkeypatch.setattr(configurator, "_prompt_provider_type", lambda *args: "ollama")
+    seen = []
+
+    def answer(prompt, default=None, **kw):
+        if "MAX_CONVERSATION_TOKENS" in prompt:
+            seen.append(("window", default))
+            return "131072"
+        if "MAX_TOKENS" in prompt:
+            seen.append(("reply", default))
+            return "4096"
+        return "new" if prompt == "Model name" else default or ""
+
+    monkeypatch.setattr(configurator, "_ask", answer)
+    monkeypatch.setattr(configurator, "_ask_required", answer)
+    assert configurator.run_model_override() is not None
+    assert seen == [("reply", "none"), ("window", "65536")]
+    saved = yaml.safe_load(dest.read_text())
+    assert saved["MODEL_ID"]["MAX_TOKENS"] == 4096
+    assert saved["MAX_CONVERSATION_TOKENS"] == 131072
+    assert saved["DOC_MAX_TOKENS"] == 32768
+    assert saved["VISION_MODEL_ID"]["MAX_TOKENS"] == 128
+
+
 def test_browse_manual_id_applies_manual_defaults_only_on_confirmation(
     monkeypatch, tmp_path
 ):
     monkeypatch.setenv("MNEMOAI_HOME", str(tmp_path))
     monkeypatch.setattr(status, "catalog", lambda _: [])
-    monkeypatch.setattr(configurator, "_ask_required", lambda *args: "manual")
+    monkeypatch.setattr(
+        configurator,
+        "_ask_required",
+        lambda prompt, default=None, **kw: (
+            "manual" if prompt == "Model ID" else default
+        ),
+    )
+    monkeypatch.setattr(
+        configurator, "_ask", lambda prompt, default=None, **kw: default
+    )
     choices = iter(["0", "3", "0", "1"])
     previews = []
 
@@ -201,6 +248,53 @@ def test_browse_manual_id_applies_manual_defaults_only_on_confirmation(
     assert saved["MAX_CONVERSATION_TOKENS"] == 65536
     assert len(previews) == 2 and previews[0] == previews[1]
     assert "Reset per-reply limit (MAX_TOKENS)  provider default" in previews[0]
+
+
+def test_catalog_chat_limit_edits_are_saved_with_the_selection_or_cancelled(
+    monkeypatch, tmp_path
+):
+    dest = tmp_path / "config.yaml"
+    original = "MODEL_ID:\n  TYPE: ollama\n  NAME: old\n  MAX_TOKENS: 800\nMAX_CONVERSATION_TOKENS: 32768\n"
+    dest.write_text(original)
+    monkeypatch.setenv("MNEMOAI_HOME", str(tmp_path))
+    monkeypatch.setattr(configurator, "_config_to_edit", lambda: dest)
+    monkeypatch.setattr(configurator, "_is_tty", lambda: False)
+    model = status.CatalogModel("new", frozenset({"completion"}), 262144)
+    monkeypatch.setattr(status, "catalog", lambda settings: [model])
+    monkeypatch.setattr(status, "describe_model", lambda settings, record: record)
+
+    def choose(prompt, valid, default=None, labels=None, **kw):
+        if prompt.startswith("Apply"):
+            assert labels is not None
+            assert labels["4"] == "Edit chat limits and apply"
+            return "4"
+        return "1"
+
+    def edit_reply(prompt, default=None, **kw):
+        assert "MAX_TOKENS" in prompt and default == "800"
+        return "2048"
+
+    cancel = True
+
+    def edit_window(prompt, default=None, **kw):
+        assert "MAX_CONVERSATION_TOKENS" in prompt and default == "32768"
+        if cancel:
+            raise configurator._Cancelled()
+        return "131072"
+
+    monkeypatch.setattr(configurator, "_ask_choice", choose)
+    monkeypatch.setattr(configurator, "_ask", edit_reply)
+    monkeypatch.setattr(configurator, "_ask_required", edit_window)
+    assert configurator.run_model_override(browse=True) is None
+    assert dest.read_text() == original
+    cancel = False
+    assert configurator.run_model_override(browse=True) is not None
+    result = yaml.safe_load(dest.read_text())
+    assert result["MODEL_ID"] == {"TYPE": "ollama", "NAME": "new", "MAX_TOKENS": 2048}
+    assert (
+        result["MAX_CONVERSATION_TOKENS"] == 131072
+        and result["DOC_MAX_TOKENS"] == 32768
+    )
 
 
 def test_bedrock_inventory_includes_inference_profiles(monkeypatch):

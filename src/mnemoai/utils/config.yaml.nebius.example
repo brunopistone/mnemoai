@@ -26,7 +26,7 @@ MODEL_ID:
 #     NAME: openai/gpt-oss-120b
 #     REASONING_EFFORT: low
 VISION_MODEL_ID:
-  NAME: openbmb/MiniCPM-V-4_5
+  NAME: nvidia/Nemotron-3.5-Super-VL
   TYPE: nebius
   API_BASE: https://api.tokenfactory.nebius.com/v1
   MAX_TOKENS: 2048

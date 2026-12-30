@@ -605,6 +605,9 @@ def test_params_ui_persists_values_for_every_nebius_role(
         "_ask",
         lambda prompt, default=None, **kw: values.get(prompt.split()[0], default or ""),
     )
+    monkeypatch.setattr(
+        configurator, "_ask_required", lambda prompt, default=None, **kw: default
+    )
     result = configurator.run_params_override()
     assert result and result.section == section
     saved = yaml.safe_load(path.read_text())

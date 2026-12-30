@@ -113,6 +113,14 @@ Use `/params` → **Chat model (LLM)** → **REASONING_EFFORT** to change thinki
 
 You can also set `REASONING_EFFORT: high` in `MODEL_ID`, `VISION_MODEL_ID`, or an `AREA_MODELS` override. Ollama receives this as the native `think` field. An explicit `EXTRA_PARAMS.reasoning` takes precedence. When a server cannot advertise choices, the editor offers common values whose support depends on the model.
 
+### Reasoning when describing an image
+
+Vision has its own reasoning setting, including when you choose **Use the same model as Chat**. With automatic vision settings, MnemoAI asks for reasoning off where the model supports it or the lowest supported effort where reasoning is required. For example, an Ollama model that advertises a boolean switch receives `think: false`. Muse Glimmer 1.5 advertises four effort levels and receives `think: low`.
+
+On native OpenAI and Gemini endpoints, MnemoAI uses the installed SDK's capabilities for the selected model. Supported Claude models on direct Anthropic, Bedrock Converse and Mantle Messages receive a disabled thinking setting. On Nebius Token Factory, Nemotron 3.5 Super VL supports `chat_template_kwargs.enable_thinking: false`. Other models and custom deployments use their provider default when MnemoAI cannot establish a supported control. If a provider rejects an automatic reasoning setting during validation, the image request is retried once with its provider default.
+
+A vision-specific setting takes precedence. Older configurations can contain an effort copied from Chat. To restore automatic image reasoning on Ollama, open **/params → Vision → REASONING_EFFORT**, choose **Automatic for vision**, save and restart MnemoAI. If you also set `VISION_MODEL_ID.EXTRA_PARAMS.reasoning` in YAML, remove that override to use Automatic. Chat keeps its own setting.
+
 ## OpenAI { #openai }
 
 ```yaml
@@ -171,7 +179,7 @@ MODEL_ID:
 
 VISION_MODEL_ID:
   TYPE: nebius
-  NAME: openbmb/MiniCPM-V-4_5
+  NAME: nvidia/Nemotron-3.5-Super-VL
   MAX_TOKENS: 2048
 
 MAX_CONVERSATION_TOKENS: 262144
@@ -232,7 +240,7 @@ Some models support additional controls, for example Nemotron's thinking switch:
 ```yaml
 MODEL_ID:
   TYPE: nebius
-  NAME: nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B
+  NAME: nvidia/Nemotron-3_5-Lightning
   EXTRA_PARAMS:
     chat_template_kwargs:
       enable_thinking: false
@@ -441,6 +449,6 @@ Use `/models browse`, select Chat, Vision, Embeddings or an internal model role,
 
 The confirmation screen lets you apply the choice, toggle a favorite, or return to the list. Favorites belong to the current profile and provider endpoint. Applying a selection uses the usual model-change and conversation-restart flow. Use `/models inspect` or `/models inspect REVIEWER` to see the configured endpoint or region, advertised context when available, configured conversation budget and output limit. Credentials are shown only as configured, set or unset.
 
-Manually configuring Chat in `/models` starts it with a 65,536-token conversation window and the provider's default reply limit. `/models browse` shows which configured limits it will keep when you apply a catalog selection.
+In `/models`, choose **Chat model**. After the model name and connection prompts, edit **MAX_TOKENS** (maximum output per reply) and **MAX_CONVERSATION_TOKENS** (conversation window). Press Enter in both fields to accept the manual setup defaults of `none` and `65536`. In `/models browse`, **Apply selection** keeps the limits shown for a catalog model. Choose **Edit chat limits and apply** to change them with the model.
 
-Open `/params` and choose **Maximum output per reply** (`MAX_TOKENS`) or **Conversation window** (`MAX_CONVERSATION_TOKENS`) to edit them independently. Enter `none` for the reply limit to restore the provider default. Reply changes apply to the next request. Changing the window restarts MnemoAI with your current conversation. Ollama receives the window as `num_ctx` and an explicit reply limit as `num_predict`.
+In `/params`, choose **Chat model (LLM)** to edit both limits first, followed by the sampling and reasoning settings. Both fields show the current values. Use the **Maximum output per reply** or **Conversation window** shortcut on the first screen to edit just one. Enter `none` for the reply limit to restore the provider default. Reply changes apply to the next request. Changing the window restarts MnemoAI with your current conversation. Ollama receives the window as `num_ctx` and an explicit reply limit as `num_predict`.

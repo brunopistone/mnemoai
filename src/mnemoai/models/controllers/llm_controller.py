@@ -453,27 +453,12 @@ class LangChainLLMController(BaseModelController):
         # (EXTRA_PARAMS below stays the escape hatch).
         if self.reasoning_model or self.reasoning_effort:
             from mnemoai.models.providers.mantle_factory import (
-                _EFFORT_TO_TOKENS,
-                _anthropic_thinking_kwargs,
+                apply_anthropic_thinking,
                 is_anthropic_model,
             )
 
             if is_anthropic_model(self.model_name):
-                budget = (
-                    _EFFORT_TO_TOKENS.get(self.reasoning_effort, self.thinking_tokens)
-                    if self.reasoning_effort
-                    else self.thinking_tokens
-                )
-                if kwargs["max_tokens"] <= budget:
-                    kwargs["max_tokens"] = budget + 1024
-                kwargs.update(
-                    _anthropic_thinking_kwargs(
-                        self.model_name, self.reasoning_effort, budget
-                    )
-                )
-                kwargs.pop("temperature", None)
-                kwargs.pop("top_p", None)
-                kwargs.pop("top_k", None)
+                apply_anthropic_thinking(kwargs, self.model_name, self.reasoning_effort, self.thinking_tokens)
             else:
                 logger.debug(
                     "Skipping Anthropic thinking fields for non-Claude model '%s' "

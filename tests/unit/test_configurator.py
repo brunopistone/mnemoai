@@ -12,6 +12,7 @@ import pytest
 
 yaml = pytest.importorskip("yaml")
 
+from mnemoai.models.provider_params import providers
 from mnemoai.utils.configurator import (
     _get_field,
     _get_in_section,
@@ -300,6 +301,41 @@ def test_window_rejects_nonpositive_values_and_preserves_output(monkeypatch):
     result = yaml.safe_load(configurator._prompt_context_window(text, False))
     assert result["MAX_CONVERSATION_TOKENS"] == 1024 and result["DOC_MAX_TOKENS"] == 256
     assert result["MODEL_ID"]["MAX_TOKENS"] == 32
+
+
+@pytest.mark.parametrize("provider", providers("MODEL_ID"))
+def test_chat_params_back_and_cancel_keep_both_original_limits(monkeypatch, tmp_path, provider):
+    from mnemoai.utils import configurator
+
+    path = tmp_path / "config.yaml"
+    original = (
+        f"MODEL_ID:\n  TYPE: {provider}\n  NAME: sample\n  MAX_TOKENS: 8192\n"
+        "MAX_CONVERSATION_TOKENS: 131072\n"
+    )
+    path.write_text(original)
+    monkeypatch.setattr(configurator, "_config_to_edit", lambda: path)
+    monkeypatch.setattr(configurator, "_is_tty", lambda: False)
+    monkeypatch.setattr(configurator, "_ask_choice", lambda *args, **kwargs: "1")
+    visited = []
+
+    def reply(prompt, default=None, **kwargs):
+        assert prompt.startswith("MAX_TOKENS") and default == "8192"
+        visited.append("reply")
+        return "2048"
+
+    def window(prompt, default=None, *, allow_back):
+        assert "MAX_CONVERSATION_TOKENS" in prompt and default == "131072"
+        assert allow_back
+        visited.append("window")
+        if len(visited) == 2:
+            raise configurator._GoBack()
+        raise configurator._Cancelled()
+
+    monkeypatch.setattr(configurator, "_ask", reply)
+    monkeypatch.setattr(configurator, "_ask_required", window)
+    assert configurator.run_params_override() is None
+    assert visited == ["reply", "window", "reply", "window"]
+    assert path.read_text() == original
 
 
 def test_set_field_switches_provider_type_in_nested_section():
@@ -725,6 +761,7 @@ def test_params_saves_or_clears_num_batch(
     monkeypatch.setattr(C, "_config_to_edit", lambda: dest)
     monkeypatch.setattr(C, "_is_tty", lambda: False)
     monkeypatch.setattr(C, "_ask_choice", lambda *a, **k: choice)
+    monkeypatch.setattr(C, "_ask_required", lambda prompt, default=None, **kw: default)
     monkeypatch.setattr(
         C, "_ask",
         lambda prompt, default=None, **k: answer if prompt.startswith("NUM_BATCH") else (default or ""),
