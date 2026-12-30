@@ -2648,15 +2648,6 @@ def run_params_override() -> Optional[ParamsOverride]:
             available[key] = _area_configured(text, section)
 
     labels = {k: label for k, (_, label) in _PARAM_SECTIONS.items() if available.get(k)}
-    if available["1"]:
-        chat_limits = {"1": labels.pop("1")}
-        provider = _effective_type(text, "MODEL_ID")
-        if "MAX_TOKENS" in (tunable_params("MODEL_ID", provider) or ()):
-            output = _get_field(text, "MODEL_ID", "MAX_TOKENS") or "provider default"
-            chat_limits["o"] = f"Maximum output per reply (Chat) · {output}"
-        window = str(conversation_window(yaml.safe_load(text)))
-        chat_limits["c"] = f"Conversation window (Chat) · {window}"
-        labels = {**chat_limits, **labels}
     # On a TTY the picker dialog carries the title + overview (info=), so only
     # the non-TTY fallback prints them here.
     if not _is_tty():
@@ -2665,7 +2656,7 @@ def run_params_override() -> Optional[ParamsOverride]:
         print("  Tune inference parameters")
         print("=" * 64)
         _print_current_setup(text)
-        print("\n  Choose a model or edit a chat limit directly.\n")
+        print("\n  Choose a model to tune.\n")
         for k, lbl in labels.items():
             print(f"    {k}) {lbl}")
         print(_CANCEL_HINT)
@@ -2678,15 +2669,8 @@ def run_params_override() -> Optional[ParamsOverride]:
             labels=labels,
             info=_current_setup_text(text),
         )
-        if choice == "o":
-            section, label = "MODEL_ID", "Chat reply limit"
-            new_text = _prompt_reply_limit(text, section, False)
-        elif choice == "c":
-            section, label = "MAX_CONVERSATION_TOKENS", "Conversation window"
-            new_text = _prompt_context_window(text, False)
-        else:
-            section, label = _PARAM_SECTIONS[choice]
-            new_text = _prompt_inference_params(text, section)
+        section, label = _PARAM_SECTIONS[choice]
+        new_text = _prompt_inference_params(text, section)
     except (KeyboardInterrupt, _Cancelled):
         print("\n  Cancelled. Config left untouched.")
         return None

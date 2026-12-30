@@ -683,6 +683,32 @@ def test_validate_param_coerces_by_kind():
     assert v("KEEP_ALIVE", "duration", "-30m") is None  # sign only on bare numbers
 
 
+def test_plain_params_picker_lists_only_configured_models(tmp_path, monkeypatch, capsys):
+    from mnemoai.utils import configurator
+
+    path = tmp_path / "config.yaml"
+    path.write_text(yaml.safe_dump({
+        "MODEL_ID": {"TYPE": "ollama", "NAME": "chat"},
+        "VISION_MODEL_ID": {"TYPE": "ollama", "NAME": "vision"},
+        "RAG": {"EMBED_MODEL_ID": {"TYPE": "ollama", "NAME": "embed"}},
+        "AREA_MODELS": {"ROUTER": "router", "REVIEWER": "reviewer"},
+    }))
+    monkeypatch.setattr(configurator, "_config_to_edit", lambda: path)
+    monkeypatch.setattr(configurator, "_is_tty", lambda: False)
+
+    def cancel(prompt):
+        raise EOFError
+
+    monkeypatch.setattr("builtins.input", cancel)
+    assert configurator.run_params_override() is None
+    rows = [line.strip() for line in capsys.readouterr().out.splitlines()
+            if line.startswith("    ") and ") " in line]
+    assert rows == [
+        "1) Chat model (LLM)", "2) Vision model", "3) Embeddings model",
+        "4) Router model", "8) Reviewer model",
+    ]
+
+
 def test_every_tunable_key_has_prompt_metadata():
     # Guard against drift: any key tunable_params can report must have an entry
     # in _PARAM_META and a slot in _PARAM_ORDER, else /params would skip/crash.

@@ -101,24 +101,21 @@ def test_params_token_limits_reach_ollama_independently(
         assert RequestBudget().measure([], [])["window"] == options["num_ctx"]
         return options["num_ctx"], options.get("num_predict")
 
-    def edit(label, value):
-        def choose(prompt, valid, default, labels, **kwargs):
-            return next(key for key, text in labels.items() if text.startswith(label))
+    def edit(prompt_prefix, value):
+        def answer(prompt, default=None, **kwargs):
+            return value if prompt.startswith(prompt_prefix) else default or ""
 
-        monkeypatch.setattr(configurator, "_ask_choice", choose)
-        monkeypatch.setattr(configurator, "_ask", lambda *args, **kwargs: value)
-        monkeypatch.setattr(
-            configurator, "_ask_required", lambda *args, **kwargs: value
-        )
+        monkeypatch.setattr(configurator, "_ask", answer)
+        monkeypatch.setattr(configurator, "_ask_required", answer)
         assert configurator.run_params_override() is not None
 
     assert request() == (65536, None)
-    edit("Maximum output per reply", "4096")
+    edit("MAX_TOKENS", "4096")
     assert request() == (65536, 4096)
     assert yaml.safe_load(path.read_text())["DOC_MAX_TOKENS"] == 1000
-    edit("Conversation window", "262144")
+    edit("Max context window", "262144")
     assert request() == (262144, 4096)
-    edit("Maximum output per reply", "none")
+    edit("MAX_TOKENS", "none")
     assert request() == (262144, None)
 
 
