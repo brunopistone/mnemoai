@@ -30,10 +30,10 @@ CASES = [
     ),
     (
         "anthropic",
-        "claude-sonnet-4-5",
+        "claude-sonnet-5",
         {"thinking": {"type": "disabled"}},
-        {"thinking": {"type": "enabled", "budget_tokens": 1024}},
-        {"thinking": {"type": "enabled", "budget_tokens": 1024}},
+        {"thinking": {"type": "adaptive"}},
+        {"thinking": {"type": "adaptive"}},
     ),
     (
         "bedrock",
@@ -542,3 +542,23 @@ def test_gemini_hiding_summaries_still_minimizes_computation(
         "include_thoughts": False,
         "thinking_level": "MINIMAL",
     }
+
+
+def test_missing_anthropic_sdk_profile_leaves_caption_on_provider_defaults(
+    monkeypatch, image_wire, image_bytes
+):
+    from langchain_anthropic import ChatAnthropic
+
+    settings = {"TYPE": "anthropic", "NAME": "claude-sonnet-4-5", "API_KEY": "fixture"}
+    monkeypatch.setattr(config, "_config_data", {"VISION_MODEL_ID": settings})
+    # Provider SDKs remove retired models from their capability catalog over time.
+    # Make this boundary reproducible with both old and current SDK releases.
+    initialize = ChatAnthropic.model_post_init
+
+    def without_profile(model, context):
+        initialize(model, context)
+        model.profile = {}
+
+    monkeypatch.setattr(ChatAnthropic, "model_post_init", without_profile)
+    assert VisionModelController().describe_image("Color?", image_bytes) == "red"
+    assert reasoning_fields(image_wire[-1][1]) == {}
