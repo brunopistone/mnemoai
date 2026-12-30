@@ -47,6 +47,12 @@ def build_model(
     from mnemoai.models.chat_models.chat_gemini import ChatGemini
     from mnemoai.models.provider_params import extra_params
 
+    extra = extra_params(settings)
+    native = {"include_thoughts": bool(settings.get("REASONING")), **params}
+    for key in ("thinking_budget", "reasoning_effort", "thinking_level", "include_thoughts"):
+        if key in extra:
+            # thinking_level is the SDK alias for reasoning_effort.
+            native["reasoning_effort" if key == "thinking_level" else key] = extra.pop(key)
     return ChatGemini(
         model=settings["NAME"].removeprefix("models/"),
         api_key=SecretStr(api_key(settings)),
@@ -54,13 +60,12 @@ def build_model(
         client_options=ORIGIN,
         api_version="v1beta",
         use_interactions_api=False,
-        include_thoughts=bool(settings.get("REASONING")),
         disable_streaming=not streaming,
         callbacks=callbacks,
         request_timeout=timeout,
         retries=1,  # The Google SDK counts the initial attempt.
-        model_kwargs=extra_params(settings),
-        **params,
+        model_kwargs=extra,
+        **native,
     )
 
 

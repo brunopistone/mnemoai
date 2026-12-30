@@ -23,7 +23,6 @@ class ToolManager:
         self._encoder = None
 
         self._vision_model_controller = None
-        self._vision_model = None
         self._vision_ready = False
         # The build now happens inside a tool call, and tool bodies run on
         # worker threads that the SDK dispatches CONCURRENTLY — two parallel
@@ -80,7 +79,6 @@ class ToolManager:
             controller = VisionModelController()
             controller.initialize_model()
             self._vision_model_controller = controller
-            self._vision_model = controller.get_model()
             self._vision_ready = True
 
     @property
@@ -92,8 +90,8 @@ class ToolManager:
     @property
     def vision_model(self) -> Optional[Any]:
         """The vision model, initialized on first access."""
-        self._ensure_vision()
-        return self._vision_model
+        controller = self.vision_model_controller
+        return controller.get_model() if controller is not None else None
 
     def get_encoder(self) -> tiktoken.Encoding:
         """Get the tiktoken encoder.

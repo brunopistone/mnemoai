@@ -26,8 +26,8 @@ pytestmark = [
 MODELS = [
     (nebius.DEFAULT_CHAT_MODEL, False, None),
     ("openai/gpt-oss-120b", True, "low"),
-    ("nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B", True, None),
-    ("moonshotai/Kimi-K2.6", True, None),
+    ("nvidia/Nemotron-3_5-Lightning", True, None),
+    ("moonshotai/Kimi-K3", True, None),
 ]
 
 
@@ -52,6 +52,8 @@ def test_nebius_tools_reasoning_and_output(
             "MAX_TOKENS": 2048,
             "REASONING_EFFORT": effort,
             "STREAM": True,
+            **({"EXTRA_PARAMS": {"chat_template_kwargs": {"enable_thinking": True}}}
+               if model_id == "nvidia/Nemotron-3_5-Lightning" else {}),
         }
     )
     provider_usage = []

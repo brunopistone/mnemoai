@@ -259,6 +259,7 @@ _VISION = {
     },
     "openai": {
         "params": [
+            _p("REASONING_EFFORT", "reasoning_effort", "reasoning_effort"),
             _p("TEMPERATURE", "temperature", "temperature"),
             _p("MAX_TOKENS", "max_tokens", "max_tokens"),
             _p("TOP_P", "top_p", "top_p"),
@@ -277,12 +278,12 @@ _VISION = {
             _p("TOP_K", "top_k", "top_k"),
         ],
         "connection": {"API_KEY", "ENDPOINT_URL"},
-        "special": set(),
+        "special": {"REASONING_EFFORT"},
     },
     "mantle": {
         "params": [],  # delegates to mantle_factory
         "connection": {"REGION", "API_PROTOCOL", "ENDPOINT_URL", "API_KEY"},
-        "special": {"TEMPERATURE", "MAX_TOKENS", "TOP_P"},
+        "special": {"TEMPERATURE", "MAX_TOKENS", "TOP_P", "REASONING_EFFORT"},
     },
     "sagemaker": {
         "params": [

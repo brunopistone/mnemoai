@@ -143,11 +143,12 @@ def describe_model(settings, model):
         return _gemini_model(response.json())
     if str(settings.get("TYPE") or "ollama").lower() != "ollama":
         return model
-    response = httpx.post(
-        _ollama_base(settings) + "/api/show", json={"model": model.name}, timeout=5
+    from mnemoai.models.providers.vision_reasoning import (
+        ollama_details,
+        thinking_values,
     )
-    response.raise_for_status()
-    doc = response.json()
+
+    doc = ollama_details(settings, model.name)
     raw = doc.get("capabilities")
     caps = (
         frozenset(v for v in raw if isinstance(v, str))
@@ -157,17 +158,7 @@ def describe_model(settings, model):
     info = doc.get("model_info") or {}
     limit = info.get(str(info.get("general.architecture")) + ".context_length")
     thinking = doc.get("thinking")
-    values = thinking.get("values") if isinstance(thinking, dict) else None
-    levels = (
-        tuple(
-            value
-            for value in values
-            if isinstance(value, bool)
-            or (isinstance(value, str) and value and value.isprintable())
-        )
-        if isinstance(values, list)
-        else ()
-    )
+    levels = thinking_values(doc)
     default = thinking.get("default") if isinstance(thinking, dict) else None
     return CatalogModel(
         model.name,

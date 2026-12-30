@@ -301,14 +301,10 @@ def test_describe_image_resolves_a_live_model_on_the_call():
         from mnemoai.server.tools.describe_image import register_image_tools
 
         # Teach the sentinel enough to answer one real call.
-        VisionModelController.format_request = lambda self, q, b, e: {"q": q, "ext": e}
-        VisionModelController._content_to_text = lambda self, c: c
-        class _Reply:
-            content = "a red square"
-        class _Model:
-            def invoke(self, messages):
-                return _Reply()
-        VisionModelController.get_model = lambda self: _Model()
+        def describe(self, question, image, ext):
+            assert question == "what is it?" and ext == "png" and image
+            return "a red square"
+        VisionModelController.describe_image = describe
 
         captured = {}
         class FakeMCP:
@@ -396,9 +392,9 @@ def test_a_failed_init_leaves_no_half_built_controller():
             t.tool_manager.vision_model
         except RuntimeError:
             pass
-        print([t.tool_manager._vision_model, t.tool_manager._vision_model_controller])
+        print([t.tool_manager._vision_ready, t.tool_manager._vision_model_controller])
         """)
-    assert _last_line(proc) == "[None, None]"
+    assert _last_line(proc) == "[False, None]"
 
 
 def test_concurrent_first_use_builds_one_controller():

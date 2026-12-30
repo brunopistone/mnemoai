@@ -54,6 +54,24 @@ def test_real_mcp_append_accepts_the_recorded_payload_and_rejects_ambiguity(
     assert target.read_bytes() == before
 
 
+def test_real_mcp_vision_describes_a_generated_image(live_client, tmp_path):
+    from PIL import Image
+
+    from mnemoai.utils.config import config
+
+    if not config.get("VISION_MODEL_ID"):
+        pytest.skip("requires a configured vision model")
+    image = tmp_path / "solid-color.png"
+    Image.new("RGB", (96, 96), "red").save(image)
+    tools = {tool.name: tool for tool in live_client.tools}
+    result = json.loads(tools["describe_image"].invoke({
+        "image_path": str(image),
+        "question": "What color fills the image? Reply with just the color name in English.",
+    }))
+    assert "red" in result["description"].lower(), result
+    assert result["image_format"] == ".png"
+
+
 def test_live_greeting_has_no_task_reminder_or_tool_memory(live_client, monkeypatch):
     lookup = Mock(
         side_effect=AssertionError("A greeting must not retrieve tool-use episodes")

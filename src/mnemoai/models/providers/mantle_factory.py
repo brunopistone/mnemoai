@@ -98,6 +98,16 @@ def _anthropic_thinking_kwargs(name: str, effort: Optional[str], budget: int) ->
     return out
 
 
+def apply_anthropic_thinking(kwargs: dict, name: str, effort: Optional[str], token_budget: int) -> None:
+    """Apply the named model's thinking format and its required token headroom."""
+    budget = _EFFORT_TO_TOKENS.get(effort, token_budget) if effort else token_budget
+    if kwargs["max_tokens"] <= budget:
+        kwargs["max_tokens"] = budget + 1024
+    kwargs.update(_anthropic_thinking_kwargs(name, effort, budget))
+    for key in ("temperature", "top_p", "top_k"):
+        kwargs.pop(key, None)
+
+
 def _mantle_base_url(region: str, protocol: str, override: Optional[str]) -> str:
     """Resolve the Mantle base URL for a protocol (or use an explicit override)."""
     if override:
@@ -192,19 +202,7 @@ def build_mantle_model(
                     name,
                 )
             else:
-                budget = (
-                    _EFFORT_TO_TOKENS.get(reasoning_effort, thinking_tokens or 2048)
-                    if reasoning_effort
-                    else (thinking_tokens or 2048)
-                )
-                if kwargs["max_tokens"] <= budget:
-                    kwargs["max_tokens"] = budget + 1024
-                kwargs.update(
-                    _anthropic_thinking_kwargs(name, reasoning_effort, budget)
-                )
-                # Anthropic rejects temperature/top_p/top_k when thinking is on.
-                kwargs.pop("temperature", None)
-                kwargs.pop("top_p", None)
+                apply_anthropic_thinking(kwargs, name, reasoning_effort, thinking_tokens or 2048)
         # EXTRA_PARAMS applied last so an explicit override wins.
         kwargs.update(extra)
         model = ChatAnthropic(**kwargs)

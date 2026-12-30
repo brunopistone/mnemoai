@@ -74,8 +74,7 @@ def register_image_tools(mcp: FastMCP, manager=None) -> None:
             # validations above, so a bad path or an unsupported format costs no
             # model build at all. See ToolManager._ensure_vision.
             controller = manager.vision_model_controller
-            model = manager.vision_model
-            if model is None or controller is None:
+            if controller is None:
                 return json.dumps(
                     {
                         "error": True,
@@ -85,15 +84,7 @@ def register_image_tools(mcp: FastMCP, manager=None) -> None:
                     }
                 )
 
-            # Create message with image and question using LangChain format
-            message = controller.format_request(question, image_bytes, image_ext)
-
-            # Use LangChain model invoke
-            response = model.invoke([message])
-            content = response.content if hasattr(response, "content") else response
-            # Normalize: some protocols (e.g. OpenAI Responses, Anthropic) return
-            # content as a list of blocks rather than a plain string.
-            description = controller._content_to_text(content)
+            description = controller.describe_image(question, image_bytes, image_ext)
 
             return json.dumps(
                 {

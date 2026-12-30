@@ -28,6 +28,8 @@ def ollama_requests(monkeypatch, sdk_http_modules):
 
         def respond(request, http=module):
             body = json.loads(request.content)
+            if request.url.path == "/api/show":
+                return http.Response(200, request=request, json={"capabilities": ["vision"]})
             requests.append((request.url.path, body))
             if request.url.path == "/api/embed":
                 response = {
@@ -118,6 +120,54 @@ def test_params_token_limits_reach_ollama_independently(
     assert request() == (262144, 4096)
     edit("Maximum output per reply", "none")
     assert request() == (262144, None)
+
+
+def test_chat_params_wizard_changes_both_limits_on_the_next_ollama_request(
+    monkeypatch, tmp_path, ollama_requests
+):
+    from mnemoai.utils import configurator
+
+    path = tmp_path / "config.yaml"
+    path.write_text(
+        "MODEL_ID:\n  TYPE: ollama\n  NAME: glimmer\n"
+        "  EXTRA_PARAMS: {num_ctx: 262144, seed: 42}\nMAX_CONVERSATION_TOKENS: 65536\n"
+    )
+    monkeypatch.setattr(configurator, "_config_to_edit", lambda: path)
+    monkeypatch.setattr(configurator, "_is_tty", lambda: False)
+    monkeypatch.setattr(configurator, "_ask_choice", lambda *args, **kwargs: "1")
+    monkeypatch.setattr(configurator, "_prompt_ollama_effort", lambda text, *args: text)
+    seen = []
+    output = "3072"
+
+    def answer(prompt, default=None, **kwargs):
+        if "MAX_CONVERSATION_TOKENS" in prompt:
+            seen.append(("window", default))
+            return "65536"
+        if "MAX_TOKENS" in prompt:
+            seen.append(("reply", default))
+            return output
+        return default or ""
+
+    monkeypatch.setattr(configurator, "_ask", answer)
+    monkeypatch.setattr(configurator, "_ask_required", answer)
+    changed = configurator.run_params_override()
+    assert seen == [("reply", "none"), ("window", "262144")]
+    assert changed == configurator.ParamsOverride(path, "MAX_CONVERSATION_TOKENS")
+    configured = yaml.safe_load(path.read_text())
+    monkeypatch.setattr(config, "_config_data", configured)
+    LangChainLLMController().get_model().invoke([HumanMessage(content="hello")])
+    options = ollama_requests[-1][1]["options"]
+    assert (options["num_ctx"], options["num_predict"], options["seed"]) == (
+        65536,
+        3072,
+        42,
+    )
+    assert configurator.run_params_override() is None
+    output = "none"
+    assert configurator.run_params_override() == configurator.ParamsOverride(
+        path, "MODEL_ID"
+    )
+    assert "MAX_TOKENS" not in yaml.safe_load(path.read_text())["MODEL_ID"]
 
 
 @pytest.mark.parametrize("section", ["MODEL_ID", "VISION_MODEL_ID", "EMBED_MODEL_ID"])
@@ -335,6 +385,9 @@ def test_params_uses_selected_models_advertised_levels_and_saves_or_clears(
     monkeypatch.setattr(ui, "_config_to_edit", lambda: dest)
     monkeypatch.setattr(ui, "_is_tty", lambda: True)
     monkeypatch.setattr(ui, "_ask", lambda prompt, default=None, **kwargs: default)
+    monkeypatch.setattr(
+        ui, "_ask_required", lambda prompt, default=None, **kwargs: default
+    )
     model = {
         "MODEL_ID": "chat-alias",
         "VISION_MODEL_ID": "vision-alias",
@@ -366,7 +419,7 @@ def test_params_uses_selected_models_advertised_levels_and_saves_or_clears(
             return menu
         assert model in title
         assert [label for _, label in rows] == [
-            "Use model default (xhigh)",
+            "Automatic for vision (low)" if section == "VISION_MODEL_ID" else "Use model default (xhigh)",
             "low",
             "medium",
             "high",

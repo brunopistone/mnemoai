@@ -89,7 +89,7 @@ exactly what each provider's init path forwards. (`mantle` reads
 | `PROMPT_CACHE_TTL`   | How long a cached prefix lives: `5m` (default) or `1h`                                                         | bedrock, anthropic, mantle (`API_PROTOCOL: anthropic`)              |
 | `KEEP_ALIVE`         | How long the server keeps the model loaded: `30m`, `1h30m`, `600` (bare seconds), `0` (unload now), `-1` (pin) | mlx (also on `EMBED_MODEL_ID`)                                      |
 
-`VISION_MODEL_ID` supports the same eight providers as `MODEL_ID`. It accepts a
+`VISION_MODEL_ID` supports the same ten providers as `MODEL_ID`. It accepts a
 subset of params: `MAX_TOKENS`/`TEMPERATURE`/`TOP_P` across providers, plus
 `TOP_K` on ollama/anthropic/sagemaker, `STOP` on ollama/sagemaker/mlx, and
 `NUM_BATCH` on ollama or `KEEP_ALIVE` on mlx. Connection keys follow the provider (host/port, region,
@@ -97,6 +97,8 @@ Mantle protocol, SageMaker `INPUT_FORMAT`, LiteLLM/Anthropic/MLX
 `API_BASE`/`API_KEY`/base URL). `TOP_K` is deliberately **not** offered for
 `mlx` vision: that server's multimodal path never passes it to the sampler, so
 setting it would look effective and do nothing.
+
+Vision reasoning is independent of Chat. With an unset effort, an image request uses off, the lowest known model-specific effort, or the provider default. An explicit vision override applies to later image requests after restart. [Vision reasoning by provider](models.md#reasoning-when-describing-an-image)
 
 > **`/params` only offers what the provider supports.** The set of tunable
 > params is taken per-provider from the registry, so `/params` never prompts for
@@ -250,4 +252,4 @@ scalar) — set it in `config.yaml` directly.
 > drops the keys the new provider doesn't consume for you, but for everything
 > else edit `config.yaml` to match what your specific provider/model accepts.
 
-Use **Conversation window** in `/params` to set the top-level `MAX_CONVERSATION_TOKENS`. **Maximum output per reply** sets `MODEL_ID.MAX_TOKENS`. Enter `none` to clear the reply limit. Manual chat setup in `/models` restores a 65,536-token window and the provider's default output limit.
+Both `/models` → **Chat model** and `/params` → **Chat model (LLM)** let you edit the reply limit (`MODEL_ID.MAX_TOKENS`) and the conversation window (`MAX_CONVERSATION_TOKENS`). Manual model setup offers `none` and `65536` as defaults. The parameter editor starts with the current values and also offers a shortcut for each limit. Enter `none` to clear the reply limit.
