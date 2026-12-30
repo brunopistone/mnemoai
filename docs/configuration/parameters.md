@@ -252,4 +252,4 @@ scalar) — set it in `config.yaml` directly.
 > drops the keys the new provider doesn't consume for you, but for everything
 > else edit `config.yaml` to match what your specific provider/model accepts.
 
-Both `/models` → **Chat model** and `/params` → **Chat model (LLM)** let you edit the reply limit (`MODEL_ID.MAX_TOKENS`) and the conversation window (`MAX_CONVERSATION_TOKENS`). Manual model setup offers `none` and `65536` as defaults. The parameter editor starts with the current values and also offers a shortcut for each limit. Enter `none` to clear the reply limit.
+Both `/models` → **Chat model** and `/params` → **Chat model (LLM)** let you edit the reply limit (`MODEL_ID.MAX_TOKENS`) and the conversation window (`MAX_CONVERSATION_TOKENS`). Manual model setup offers `none` and `65536` as defaults. After you select Chat, the parameter editor shows both current limits before the other settings. Enter `none` to clear the reply limit.

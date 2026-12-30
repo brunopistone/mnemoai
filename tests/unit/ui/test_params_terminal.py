@@ -79,27 +79,48 @@ def terminal_chat(tmp_path):
         subprocess.run([*tmux, "kill-server"], env=env, capture_output=True, timeout=8)
 
 
-def test_reply_and_window_shortcuts_in_the_pinned_terminal(terminal_chat):
+def accept_ollama_chat_options(keys, wait_for):
+    # Follow the same Ollama sampling and reasoning screens a user sees.
+    for title in (
+        "TEMPERATURE",
+        "TOP_P",
+        "TOP_K",
+        "NUM_BATCH",
+        "PRESENCE_PENALTY",
+        "FREQUENCY_PENALTY",
+        "REPETITION_PENALTY",
+        "STOP",
+        "REASONING_EFFORT",
+    ):
+        wait_for(title)
+        keys("Enter")
+
+
+def test_params_lists_models_then_edits_the_reply_limit_in_chat(terminal_chat):
     path, keys, wait_for = terminal_chat
+    settings = yaml.safe_load(path.read_text())
+    settings["VISION_MODEL_ID"] = settings["MODEL_ID"].copy()
+    settings["RAG"] = {"EMBED_MODEL_ID": {"TYPE": "ollama", "NAME": "embed-test"}}
+    settings["MAX_CONVERSATION_TOKENS"] = 262144
+    path.write_text(yaml.safe_dump(settings))
+
     keys("/params", "Enter")
-    wait_for("Which model's parameters")
-    keys("Down", "Enter")
+    screen = wait_for("Which model's parameters")
+    for label in ("Chat model (LLM)", "Vision model", "Embeddings model"):
+        assert label in screen
+    assert "Maximum output per reply" not in screen
+    assert "Conversation window" not in screen
+
+    keys("Enter")
     wait_for("MAX_TOKENS")
     keys("C-a", "C-k", "2048", "Enter")
+    assert "262144" in wait_for("MAX_CONVERSATION_TOKENS")
+    keys("Enter")
+    accept_ollama_chat_options(keys, wait_for)
     wait_for("New inference parameters applied")
-    assert yaml.safe_load(path.read_text())["MODEL_ID"]["MAX_TOKENS"] == 2048
-    keys("/params", "Enter")
-    wait_for("Which model's parameters")
-    keys("Down", "Down", "Enter")
-    wait_for("Max context window")
-    keys("C-a", "C-k", "32768", "Enter")
-    wait_for("Restarting to apply")
-    wait_for("params-test · ollama", absent="Restarting to apply")
-    keys("/params", "Enter")
-    screen = wait_for("Conversation window (Chat) · 32768")
-    assert "Maximum output per reply (Chat) · 2048" in screen
-    keys("Escape")
-    assert yaml.safe_load(path.read_text())["MAX_CONVERSATION_TOKENS"] == 32768
+    saved = yaml.safe_load(path.read_text())
+    assert saved["MODEL_ID"]["MAX_TOKENS"] == 2048
+    assert saved["MAX_CONVERSATION_TOKENS"] == 262144
 
 
 def test_models_and_full_chat_params_edit_both_limits_in_the_terminal(terminal_chat):
@@ -131,20 +152,7 @@ def test_models_and_full_chat_params_edit_both_limits_in_the_terminal(terminal_c
     keys("C-a", "C-k", "none", "Enter")
     assert "131072" in wait_for("MAX_CONVERSATION_TOKENS")
     keys("C-a", "C-k", "32768", "Enter")
-    # Follow the same Ollama sampling and reasoning screens a user sees.
-    for title in (
-        "TEMPERATURE",
-        "TOP_P",
-        "TOP_K",
-        "NUM_BATCH",
-        "PRESENCE_PENALTY",
-        "FREQUENCY_PENALTY",
-        "REPETITION_PENALTY",
-        "STOP",
-        "REASONING_EFFORT",
-    ):
-        wait_for(title)
-        keys("Enter")
+    accept_ollama_chat_options(keys, wait_for)
     wait_for("Restarting to apply")
     wait_for("params-test · ollama", absent="Restarting to apply")
     keys("/params show", "Enter")
@@ -165,7 +173,7 @@ def test_clear_legacy_vision_effort_in_the_terminal(terminal_chat):
 
     keys("/params", "Enter")
     wait_for("Vision model")
-    keys("Down", "Down", "Down", "Enter")
+    keys("Down", "Enter")
     for title in ("TEMPERATURE", "TOP_P", "TOP_K", "MAX_TOKENS", "NUM_BATCH", "STOP"):
         wait_for(title)
         keys("Enter")

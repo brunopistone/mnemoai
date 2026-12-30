@@ -9,6 +9,12 @@ from 1.0.0 on, breaking changes to the public surface (config keys, the
 
 ## [Unreleased]
 
+## [2.5.2] — 2026-12-30
+
+### Changed
+
+- The `/params` picker lists only configured models. Choose **Chat model (LLM)** to edit the reply limit and conversation window.
+
 ## [2.5.1] — 2026-12-30
 
 ### Changed
@@ -5835,7 +5841,8 @@ all]`), the full command/plan echoes to scrollback above it just once, and the
   memory, ACE playbook, user-profile learning, RAG, web search/crawl, vision,
   and a `prompt_toolkit` chat UI with `/config` / `/model` configurators.
 
-[Unreleased]: https://github.com/brunopistone/mnemoai/compare/v2.5.1...HEAD
+[Unreleased]: https://github.com/brunopistone/mnemoai/compare/v2.5.2...HEAD
+[2.5.2]: https://github.com/brunopistone/mnemoai/compare/v2.5.1...v2.5.2
 [2.5.1]: https://github.com/brunopistone/mnemoai/compare/v2.4.0...v2.5.1
 [2.4.0]: https://github.com/brunopistone/mnemoai/compare/v2.3.0...v2.4.0
 [2.3.0]: https://github.com/brunopistone/mnemoai/compare/v2.2.1...v2.3.0
