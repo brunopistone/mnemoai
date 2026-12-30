@@ -80,7 +80,7 @@ from mnemoai.client.workspace.file_ledger import FileLedger
 from mnemoai.models import prompt_cache
 from mnemoai.models.chat_models.tagged_stream import split_tagged_stream
 from mnemoai.utils import execution_context
-from mnemoai.utils.config import config
+from mnemoai.utils.config import config, conversation_window
 from mnemoai.utils.formatting.code_formatter import CodeFormatter
 from mnemoai.utils.logger import logger
 from mnemoai.utils.review_protocol import ReviewStopped, is_feedback
@@ -410,7 +410,7 @@ class LangGraphAgent:
         # can't alone overflow the context window. Defaults to 10% of the context
         # window (converted tokens->chars at ~4 chars/token), so it scales with
         # the model instead of a fixed number; explicit config wins, 0 disables.
-        _max_conv = int(config.get("MAX_CONVERSATION_TOKENS", 1024 * 8))
+        _max_conv = conversation_window(config)
         self._max_tool_result_chars = int(
             config.get("LLM", {}).get(
                 "MAX_TOOL_RESULT_CHARS", int(_max_conv * 0.10 * 4)
@@ -489,7 +489,9 @@ class LangGraphAgent:
             self._request_budget.schemas.clear()
             self._request_budget.reset()
 
-    def _bind_tools(self, model: BaseChatModel, tools: Optional[Sequence[BaseTool]]):
+    def _bind_tools(
+        self, model: BaseChatModel, tools: Optional[Sequence[BaseTool]], *, policy=None
+    ):
         """Bind a tool subset plus this provider's prompt-cache breakpoint.
 
         The single place tools are bound (main loop, per-route models, orchestrator
@@ -497,10 +499,10 @@ class LangGraphAgent:
         and miss others. A bare test stub built via ``__new__`` has no policy and
         gets the plain binding.
         """
+        if policy is None:
+            policy = getattr(self, "_cache_policy", prompt_cache.OFF)
         bound = model.bind_tools(list(tools)) if tools else model
-        return prompt_cache.bind(
-            bound, getattr(self, "_cache_policy", prompt_cache.OFF)
-        )
+        return prompt_cache.bind(bound, policy)
 
     def _system_message(self, text: str | None = None) -> SystemMessage:
         """The system prompt as a message, carrying a cache breakpoint where the
@@ -520,17 +522,26 @@ class LangGraphAgent:
         subsets computed at construction. The graph holds no model reference of its
         own (it dispatches through these attributes), so it needs no rebuild.
         """
-        self.model = model
         # Re-read the cache policy too: the reload may have changed the model
         # name or PROMPT_CACHE, and a stale policy would mark a request the new
         # provider rejects (or silently drop caching).
-        self._cache_policy = prompt_cache.policy(config.get("MODEL_ID"))
-        self.model_with_tools = self._bind_tools(model, self.tools)
-        if self.models_by_route is not None and self.tools_by_route is not None:
-            self.models_by_route = {
-                route: self._bind_tools(model, route_tools)
+        policy = prompt_cache.policy(config.get("MODEL_ID"))
+        bound = self._bind_tools(model, self.tools, policy=policy)
+        routes = self.models_by_route
+        if routes is not None and self.tools_by_route is not None:
+            routes = {
+                route: self._bind_tools(model, route_tools, policy=policy)
                 for route, route_tools in self.tools_by_route.items()
             }
+        self.model = model
+        self._cache_policy = policy
+        self.model_with_tools = bound
+        self.models_by_route = routes
+        self._last_input_tokens = None
+        if getattr(self, "_request_budget", None) is not None:
+            from mnemoai.client.context.request_budget import RequestBudget
+
+            self._request_budget = RequestBudget()
 
     @property
     def messages(self) -> List[BaseMessage]:

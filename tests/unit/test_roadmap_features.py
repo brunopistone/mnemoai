@@ -533,6 +533,11 @@ def test_worker_refs_expand_only_exact_read_arguments(isolated):
                 ("fs_read", "@file/2"),
                 ("fs_write", "@file/1"),
                 ("fs_read", "other.txt"),
+                ("fs_read", {"@file/2": second}),
+                ("fs_read", {"@file/2": first}),
+                ("fs_read", {"@file/99": second}),
+                ("fs_read", {"@file/1": first, "@file/2": second}),
+                ("fs_write", {"@file/1": first}),
             ]
         )
     ]
@@ -542,5 +547,10 @@ def test_worker_refs_expand_only_exact_read_arguments(isolated):
         second,
         "@file/1",
         "other.txt",
+        second,
+        {"@file/2": first},
+        {"@file/99": second},
+        {"@file/1": first, "@file/2": second},
+        {"@file/1": first},
     ]
     assert response.tool_calls[0]["args"]["path"] == "@file/1"

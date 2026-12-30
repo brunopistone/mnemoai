@@ -10,7 +10,7 @@ from mnemoai.models.chat_models.bedrock_stream_compat import harden_converse_str
 from mnemoai.models.controllers.base_model_controller import BaseModelController
 from mnemoai.models.provider_params import build_kwargs, extra_params
 from mnemoai.models.providers import gemini, nebius
-from mnemoai.utils.config import config
+from mnemoai.utils.config import config, conversation_window
 from mnemoai.utils.logger import logger
 
 
@@ -39,7 +39,7 @@ class VisionModelController(BaseModelController):
         # The config.get calls stay HERE so tests can patch this module's config.
         self._init_model_config(
             config.get("VISION_MODEL_ID"),
-            config.get("MAX_CONVERSATION_TOKENS", 1024 * 8),
+            conversation_window(config),
         )
         # Vision-only: SageMaker / LiteLLM connection details.
         self.input_format = self.model_id.get("INPUT_FORMAT", "openai_chat")

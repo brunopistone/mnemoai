@@ -6,7 +6,7 @@ from collections import OrderedDict
 from langchain_core.runnables import RunnableBinding
 
 from mnemoai.client.context.context_report import _message_text, tool_schema_text
-from mnemoai.utils.config import config
+from mnemoai.utils.config import config, conversation_window
 from mnemoai.utils.tokenization import count_tokens
 
 
@@ -38,11 +38,32 @@ class RequestBudget:
         )
 
     @staticmethod
+    def _reply_reserve(window: int) -> int:
+        """Leave space for a reply while keeping the context available for input."""
+        llm = config.get("LLM", {}) or {}
+        try:
+            explicit = int(llm["OUTPUT_RESERVE_TOKENS"])
+            if 0 <= explicit < window:
+                return explicit
+        except (KeyError, TypeError, ValueError, OverflowError):
+            pass
+
+        reserve = min(1024, window // 8)
+        model = config.get("MODEL_ID", {}) or {}
+        try:
+            ceiling = int(model["MAX_TOKENS"])
+        except (KeyError, TypeError, ValueError, OverflowError):
+            return reserve
+        return min(reserve, ceiling) if ceiling > 0 else reserve
+
+    @staticmethod
     def compaction_limit(measurement):
         window = measurement["window"]
-        high_water = (config.get("LLM", {}) or {}).get(
-            "COMPACT_HIGH_WATER_TOKENS", int(window * 0.8)
-        )
+        llm = config.get("LLM", {}) or {}
+        try:
+            high_water = int(llm["COMPACT_HIGH_WATER_TOKENS"])
+        except (KeyError, TypeError, ValueError, OverflowError):
+            high_water = int(window * 0.8)
         hard = window - measurement["reserved_output"]
         return min(high_water, hard) if high_water > 0 else hard
 
@@ -107,16 +128,7 @@ class RequestBudget:
     def measure(self, messages, tools, *, bound_model=None, cancel_event=None):
         from mnemoai.client.agent.stream_policy import cancellable_call
 
-        window = int(config.get("MAX_CONVERSATION_TOKENS", 8192))
-        llm = config.get("LLM", {}) or {}
-        requested = (config.get("MODEL_ID", {}) or {}).get("MAX_TOKENS")
-        configured = llm.get("OUTPUT_RESERVE_TOKENS", requested)
-        try:
-            reserve = (
-                int(configured) if configured is not None else min(1024, window // 8)
-            )
-        except (TypeError, ValueError, OverflowError):
-            reserve = min(1024, window // 8)
+        window = conversation_window(config)
         selected = 0
         for tool in tools:
             key = id(tool)
@@ -140,7 +152,7 @@ class RequestBudget:
             "native": counted,
             "schema_tokens": selected,
             "tools": len(tools),
-            "reserved_output": min(window, max(0, reserve)),
+            "reserved_output": self._reply_reserve(window),
             "window": window,
         }
         return self.last

@@ -35,13 +35,18 @@ from mnemoai.models.area_models import CONFIG_SECTION as AREA_SECTION
 from mnemoai.models.area_models import DESCRIPTIONS as AREA_DESCRIPTIONS
 from mnemoai.models.provider_params import (
     DEFAULT_OLLAMA_NUM_BATCH,
+    connection_keys,
     providers,
     supported_keys,
     tunable_params,
 )
 from mnemoai.models.providers import gemini, nebius
 from mnemoai.utils.atomic_write import atomic_write_text
-from mnemoai.utils.config import Config
+from mnemoai.utils.config import (
+    DEFAULT_CONVERSATION_TOKENS,
+    Config,
+    conversation_window,
+)
 from mnemoai.utils.console import print_error, print_notice, tone
 from mnemoai.utils.file_lock import file_lock
 from mnemoai.utils.logger import logger
@@ -118,7 +123,12 @@ _PROVIDERS = {
         "Nebius Token Factory",
         nebius.DEFAULT_CHAT_MODEL,
     ),
-    "10": ("gemini", "config.yaml.gemini.example", "Google Gemini (AI Studio)", gemini.DEFAULT_CHAT_MODEL),
+    "10": (
+        "gemini",
+        "config.yaml.gemini.example",
+        "Google Gemini (AI Studio)",
+        gemini.DEFAULT_CHAT_MODEL,
+    ),
 }
 
 # Human-facing menu label per provider TYPE (stored value is the canonical key).
@@ -202,12 +212,7 @@ def _find_section(lines: list, section: str) -> int:
     """Index of the first header line ``section:`` (no inline value) at any depth,
     or -1 — so nested sections like ``RAG.EMBED_MODEL_ID`` are reachable."""
     for i, line in enumerate(lines):
-        stripped = line.strip()
-        if (
-            stripped == f"{section}:"
-            or stripped.startswith(f"{section}:")
-            and not stripped.split(":", 1)[1].strip()
-        ):
+        if re.fullmatch(rf"{re.escape(section)}:(?:\s+#.*)?", line.strip()):
             return i
     return -1
 
@@ -217,17 +222,48 @@ def _body_indent(lines: list, idx: int) -> int:
     first non-comment body line), or two past the header when it has no body."""
     header = _indent_of(lines[idx])
     for line in lines[idx + 1 :]:
-        if line.strip() and _indent_of(line) <= header:
-            break
         if line.strip() and not line.lstrip().startswith("#"):
+            if _indent_of(line) <= header:
+                break
             return _indent_of(line)
     return header + 2
 
 
+def _direct_fields(lines: list[str], header: int):
+    """Yield the direct children of a YAML block, skipping comments and nested keys."""
+    indent = _body_indent(lines, header)
+    for i in range(header + 1, len(lines)):
+        line = lines[i]
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        depth = _indent_of(line)
+        if depth < indent:
+            break
+        if depth == indent:
+            yield i, line
+
+
+def _field_end(lines: list[str], start: int) -> int:
+    """Include the whole indented value, leaving the next field's comments intact."""
+    depth = _indent_of(lines[start])
+    end = start + 1
+    for i in range(end, len(lines)):
+        line = lines[i]
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        indent = _indent_of(line)
+        # YAML permits a block sequence at the same indent as its mapping key.
+        list_item = re.match(r"^-(?:\s|$)", line.lstrip()) is not None
+        if indent < depth or (indent == depth and not list_item):
+            break
+        end = i + 1
+    return end
+
+
 def _get_field(text: str, section: str, key: str) -> Optional[str]:
     """Read ``key`` from within ``section`` at any depth (comments stripped)."""
-    if key == "API_KEY_FILE":
-        # A YAML path may be quoted, folded across lines, or contain a literal '#'.
+    if key in ("API_KEY_FILE", "NAME"):
+        # Quoting and literal '#' are valid in paths and model names.
         doc = yaml.safe_load(text) or {}
         parent = doc
         if section == "EMBED_MODEL_ID":
@@ -241,10 +277,7 @@ def _get_field(text: str, section: str, key: str) -> Optional[str]:
     idx = _find_section(lines, section)
     if idx < 0:
         return None
-    header_indent = _indent_of(lines[idx])
-    for line in lines[idx + 1 :]:
-        if line.strip() and _indent_of(line) <= header_indent:
-            break  # left the section body
+    for _, line in _direct_fields(lines, idx):
         m = re.match(rf"\s+{re.escape(key)}:\s*(.*)$", line)
         if m:
             return m.group(1).split(" #", 1)[0].strip() or None
@@ -253,44 +286,31 @@ def _get_field(text: str, section: str, key: str) -> Optional[str]:
 
 def _set_field(text: str, section: str, key: str, value: str) -> str:
     """Set ``key`` within ``section`` at any depth, inserting it if absent."""
-    if key == "API_KEY_FILE":
-        import json
-
+    if key in ("API_KEY_FILE", "NAME"):
         if _get_field(text, section, key) == value:
             return text
-        text = _remove_field(text, section, key)
-        value = json.dumps(value, ensure_ascii=False)
+        if key == "API_KEY_FILE":
+            text = _remove_field(text, section, key)
+            value = json.dumps(value, ensure_ascii=False)
+        else:
+            try:
+                plain = yaml.safe_load("name: " + value)
+            except yaml.YAMLError:
+                plain = None
+            if plain != {"name": value}:
+                value = json.dumps(value, ensure_ascii=False)
     lines = text.splitlines()
     idx = _find_section(lines, section)
     if idx < 0:
         return text  # section not present; nothing to do
-    header_indent = _indent_of(lines[idx])
-    body_indent = None  # the section's direct-child indent (first body line)
-    for j in range(idx + 1, len(lines)):
-        line = lines[j]
-        if line.strip() and _indent_of(line) <= header_indent:
-            break  # left the section body
-        # Capture the body's indent from its FIRST indented line only — deeper
-        # lines (e.g. a nested STOP: list's items) must not shift it.
-        if body_indent is None and line.strip() and _indent_of(line) > header_indent:
-            body_indent = _indent_of(line)
+    for j, line in _direct_fields(lines, idx):
         m = re.match(rf"(\s+){re.escape(key)}:(?:\s.*)?$", line)
         if m:
-            key_indent = len(m.group(1))
-            # Drop a deeper-indented block value (e.g. a STOP list) so replacing
-            # it with an inline value leaves no orphaned items.
-            end = j + 1
-            while end < len(lines):
-                nxt = lines[end]
-                if not nxt.strip():
-                    break
-                if _indent_of(nxt) <= key_indent:
-                    break
-                end += 1
+            end = _field_end(lines, j)
             lines[j:end] = [f"{m.group(1)}{key}: {value}"]
             return "\n".join(lines) + ("\n" if text.endswith("\n") else "")
     # Not found in body -> insert just after the header at the body indent.
-    indent = body_indent if body_indent is not None else header_indent + 2
+    indent = _body_indent(lines, idx)
     lines.insert(idx + 1, f"{' ' * indent}{key}: {value}")
     return "\n".join(lines) + ("\n" if text.endswith("\n") else "")
 
@@ -302,27 +322,14 @@ def _remove_field(text: str, section: str, key: str) -> str:
     idx = _find_section(lines, section)
     if idx < 0:
         return text
-    header_indent = _indent_of(lines[idx])
-    for j in range(idx + 1, len(lines)):
-        line = lines[j]
-        if line.strip() and _indent_of(line) <= header_indent:
-            break  # left the section body
+    for j, line in _direct_fields(lines, idx):
         m = re.match(rf"(\s+){re.escape(key)}:(?:\s.*)?$", line)
         if m:
-            key_indent = len(m.group(1))
             start = j
             # Absorb this key's leading comment lines.
             while start - 1 > idx and lines[start - 1].strip().startswith("#"):
                 start -= 1
-            # Absorb the key line + deeper-indented continuation lines.
-            end = j + 1
-            while end < len(lines):
-                nxt = lines[end]
-                if not nxt.strip():
-                    break
-                if _indent_of(nxt) <= key_indent and not nxt.lstrip().startswith("#"):
-                    break
-                end += 1
+            end = _field_end(lines, j)
             del lines[start:end]
             return "\n".join(lines) + ("\n" if text.endswith("\n") else "")
     return text
@@ -334,18 +341,8 @@ def _list_section_keys(text: str, section: str) -> list:
     idx = _find_section(lines, section)
     if idx < 0:
         return []
-    header_indent = _indent_of(lines[idx])
-    body_indent = None
     keys = []
-    for line in lines[idx + 1 :]:
-        if line.strip() and _indent_of(line) <= header_indent:
-            break  # left the section body
-        if not line.strip() or line.lstrip().startswith("#"):
-            continue
-        if body_indent is None:
-            body_indent = _indent_of(line)
-        if _indent_of(line) != body_indent:
-            continue  # nested deeper — not a direct key
+    for _, line in _direct_fields(lines, idx):
         m = re.match(r"\s*([A-Za-z0-9_]+):", line)
         if m:
             keys.append(m.group(1))
@@ -737,7 +734,10 @@ def _dialog_radio(
     number keys, though, so the confirm reads :func:`highlighted_value` and
     :func:`commit_paging` extends the same reconciliation to PgUp/PgDn.
     """
-    options = [(value, ANSI(label) if isinstance(label, str) and "\x1b[" in label else label) for value, label in options]
+    options = [
+        (value, ANSI(label) if isinstance(label, str) and "\x1b[" in label else label)
+        for value, label in options
+    ]
     radio = RadioList(values=options, default=default, select_on_focus=True)
 
     def _ok() -> None:
@@ -1032,16 +1032,23 @@ def _ask_number(
         answer = _ask_required(prompt, default, allow_back=allow_back)
         if allow_none and answer.strip().lower() == "none":
             return None
-        if default is not None and answer == default:
-            return default
         try:
             if kind == "float":
                 float(answer)
+            elif kind in ("positive_int", "ollama_output"):
+                value = _validate_param("", kind, answer)
+                if value is None:
+                    raise ValueError
+                return value
             else:
                 int(answer)
             return answer
         except ValueError:
-            label = "a number" if kind == "float" else "an integer"
+            label = {
+                "float": "a number",
+                "positive_int": "a positive integer",
+                "ollama_output": "a valid token limit (positive integer, -1 or -2)",
+            }.get(kind, "an integer")
             # No scrollback in dialog mode → surface the error in the next title.
             msg = f"'{answer}' is not {label}" + (" (or 'none')" if allow_none else "")
             if _is_tty():
@@ -1207,7 +1214,8 @@ def _connection_steps(section: str, provider: str) -> list:
                     "AWS region",
                     _get_field(t, section, "REGION") or "us-east-1",
                     allow_back=b,
-                ) or "us-east-1",
+                )
+                or "us-east-1",
             )
         )
     if "INPUT_FORMAT" in allowed:
@@ -1297,12 +1305,16 @@ def _connection_steps(section: str, provider: str) -> list:
                 )
             )
     if provider == "gemini":
+
         def key_file(t, b):
             default = _get_field(t, section, "API_KEY_FILE")
             if not default and _effective_type(t, "MODEL_ID") == "gemini":
                 default = _get_field(t, "MODEL_ID", "API_KEY_FILE")
-            path = _ask("Gemini API key file (optional; blank uses an environment key)",
-                        default or "", allow_back=b)
+            path = _ask(
+                "Gemini API key file (optional; blank uses an environment key)",
+                default or "",
+                allow_back=b,
+            )
             return _set_field(t, section, "API_KEY_FILE", path) if path else t
 
         steps.append(key_file)
@@ -1351,7 +1363,9 @@ def _print_credential_note(provider: str) -> None:
         print("  Note: OpenAI reads the OPENAI_API_KEY environment variable")
         print("  (set it in your shell or the config ENV section).")
     elif provider == "gemini":
-        print("  Google AI Studio credentials: API_KEY_FILE, GOOGLE_API_KEY or GEMINI_API_KEY.")
+        print(
+            "  Google AI Studio credentials: API_KEY_FILE, GOOGLE_API_KEY or GEMINI_API_KEY."
+        )
     elif provider == "nebius":
         print("  Note: Nebius Token Factory reads NEBIUS_API_KEY, or API_KEY")
         print("  in the model section. Set the key in your shell or config ENV.")
@@ -1406,17 +1420,6 @@ def _build_config(
         )
         return _set_in_section(t, "MODEL_ID", "NAME", m) if m else t
 
-    def _ctx_step(t, b):
-        # Mandatory context window; defaults to the template value (or 65536).
-        ctx = _ask_number(
-            "Max context window",
-            default=_get_top_level(t, "MAX_CONVERSATION_TOKENS") or "65536",
-            kind="int",
-            allow_back=b,
-        )
-        t = _set_top_level_or_add(t, "MAX_CONVERSATION_TOKENS", ctx or "65536")
-        return _sync_doc_max_tokens(t)
-
     text = _run_steps(
         text,
         [
@@ -1428,7 +1431,7 @@ def _build_config(
                 if provider == "ollama"
                 else []
             ),
-            _ctx_step,
+            _prompt_context_window,
         ],
     )
 
@@ -1795,11 +1798,17 @@ def _prompt_scoped_settings(text: str, section: str, specs: dict) -> str:
             while True:
                 raw = _ask_number(label, default=hint, kind=kind, allow_back=back)
                 try:
-                    parsed = (int(raw) if kind == "int" else float(raw)) if raw is not None else None
+                    parsed = (
+                        (int(raw) if kind == "int" else float(raw))
+                        if raw is not None
+                        else None
+                    )
                 except (ValueError, TypeError, OverflowError):
                     parsed = None
                 if (
-                    parsed is not None and math.isfinite(parsed) and parsed >= minimum
+                    parsed is not None
+                    and math.isfinite(parsed)
+                    and parsed >= minimum
                     and (maximum is None or parsed <= maximum)
                 ):
                     if key in options and parsed == options[key]:
@@ -1843,16 +1852,25 @@ def _prompt_search_settings(text: str) -> str:
     text = _set_top_level_or_add(text, "WEB_SEARCH_PROVIDER", provider)
     key_name = KEY_NAMES[provider]
     existing = api_key_for(provider, settings)
-    replace = existing and _ask_bool(f"Replace the saved {SEARCH_PROVIDERS[provider]} API key?", False)
+    replace = existing and _ask_bool(
+        f"Replace the saved {SEARCH_PROVIDERS[provider]} API key?", False
+    )
     if not existing or replace:
-        key = usable_key(_ask(f"{SEARCH_PROVIDERS[provider]} API key (blank to keep existing or skip)", ""))
+        key = usable_key(
+            _ask(
+                f"{SEARCH_PROVIDERS[provider]} API key (blank to keep existing or skip)",
+                "",
+            )
+        )
         if key:
             # Quote the scalar so punctuation can never change the YAML structure.
             text = _set_top_level_or_add(text, key_name, json.dumps(key))
             existing = key
     if not existing:
         print(f"  No {key_name} set — web search remains disabled.")
-    return _set_top_level_or_add(text, "ENABLE_WEB_SEARCH", "true" if existing else "false")
+    return _set_top_level_or_add(
+        text, "ENABLE_WEB_SEARCH", "true" if existing else "false"
+    )
 
 
 def _run_scoped_settings(label, prompt) -> Optional[Path]:
@@ -2000,7 +2018,7 @@ def _parameters_were_reset(before: str, after: str, section: str) -> bool:
     The vision shortcut can copy Chat's values back in after clearing its old
     parameters; those copied values are not a reset to provider defaults.
     """
-    cleared = _clear_inference_params(before, section, keep={"MAX_TOKENS"})
+    cleared = _clear_inference_params(before, section)
     removed = set(_list_section_keys(before, section)) - set(
         _list_section_keys(cleared, section)
     )
@@ -2044,15 +2062,64 @@ def _prompt_max_tokens(text: str, section: str, allow_back: bool = False) -> str
     """Prompt for the optional MAX_TOKENS of a section (Enter/'none' → remove the
     key = provider default; a number → set it)."""
     answer = _ask_number(
-        "Max output tokens (number, or 'none' for provider default)",
+        "Max output tokens per reply (MAX_TOKENS, 'none' for provider default)",
         default="none",
-        kind="int",
+        kind=(
+            "ollama_output"
+            if _effective_type(text, section) == "ollama"
+            else "positive_int"
+        ),
         allow_none=True,
         allow_back=allow_back,
     )
     if answer is None:
         return _remove_field(text, section, "MAX_TOKENS")
     return _set_field(text, section, "MAX_TOKENS", answer)
+
+
+def _use_named_ollama_limit(text: str, native_key: str) -> str:
+    """Move a raw chat limit to its editable setting, preserving other options."""
+    chat = yaml.safe_load(text).get("MODEL_ID") or {}
+    extra = chat.get("EXTRA_PARAMS")
+    if chat.get("TYPE") != "ollama" or not isinstance(extra, dict) or native_key not in extra:
+        return text
+    value = extra.pop(native_key)
+    if extra:
+        text = _set_field(text, "MODEL_ID", "EXTRA_PARAMS", json.dumps(extra, ensure_ascii=False))
+    else:
+        text = _remove_field(text, "MODEL_ID", "EXTRA_PARAMS")
+    if native_key == "num_ctx":
+        if value is None:
+            value = DEFAULT_CONVERSATION_TOKENS
+        return _set_top_level_or_add(text, "MAX_CONVERSATION_TOKENS", str(value))
+    if value is None:
+        return _remove_field(text, "MODEL_ID", "MAX_TOKENS")
+    return _set_field(text, "MODEL_ID", "MAX_TOKENS", str(value))
+
+
+def _prompt_context_window(text: str, allow_back: bool) -> str:
+    text = _use_named_ollama_limit(text, "num_ctx")
+    current = str(conversation_window(yaml.safe_load(text)))
+    value = _ask_number(
+        "Max context window (MAX_CONVERSATION_TOKENS)",
+        default=current,
+        kind="positive_int",
+        allow_back=allow_back,
+    )
+    if value == _get_top_level(text, "MAX_CONVERSATION_TOKENS"):
+        return text
+    text = _set_top_level_or_add(text, "MAX_CONVERSATION_TOKENS", value or current)
+    return _sync_doc_max_tokens(text)
+
+
+def _reset_chat_limits(text: str) -> str:
+    text = _use_named_ollama_limit(text, "num_ctx")
+    text = _use_named_ollama_limit(text, "num_predict")
+    text = _remove_field(text, "MODEL_ID", "MAX_TOKENS")
+    text = _set_top_level_or_add(
+        text, "MAX_CONVERSATION_TOKENS", str(DEFAULT_CONVERSATION_TOKENS)
+    )
+    return _sync_doc_max_tokens(text)
 
 
 def _area_summary(text: str, area: str) -> Optional[str]:
@@ -2105,17 +2172,19 @@ def _copy_chat_to_vision(text: str) -> str:
 
     # Reset the vision section to the chat provider, then copy the fields the
     # vision section accepts for that provider (plus NAME/TYPE always).
-    if chat_type == "gemini" or _effective_type(text, "VISION_MODEL_ID") == "gemini":
-        for key in ("API_KEY", "API_KEY_FILE", "API_BASE", "ENDPOINT_URL"):
-            text = _remove_field(text, "VISION_MODEL_ID", key)
+    for key in connection_keys("VISION_MODEL_ID") | {"EXTRA_PARAMS"}:
+        text = _remove_field(text, "VISION_MODEL_ID", key)
     text = _set_field(text, "VISION_MODEL_ID", "TYPE", chat_type)
     text = _prune_unsupported_params(text, "VISION_MODEL_ID", chat_type)
     text = _clear_inference_params(text, "VISION_MODEL_ID")
 
     allowed = supported_keys("VISION_MODEL_ID", chat_type) or set()
+    chat_settings = yaml.safe_load(text)["MODEL_ID"]
     # NAME + the connection/param keys vision honors; TYPE already set above.
     for key in {"NAME"} | allowed:
         val = _get_field(text, "MODEL_ID", key)
+        if isinstance(chat_settings.get(key), (list, dict)):
+            val = json.dumps(chat_settings[key], ensure_ascii=False)
         if val is not None:
             text = _set_field(text, "VISION_MODEL_ID", key, val)
     return text
@@ -2171,36 +2240,25 @@ def _prompt_model_section(
     # may be rejected by another); MAX_TOKENS is prompted below. Done before the
     # prompts so the connection steps re-add exactly the right keys.
     if new_type != cur_type:
-        if {new_type, cur_type} & {"nebius", "gemini"}:
-            # Shared key names must not transfer another service's credentials.
-            for key in ("API_KEY", "API_KEY_FILE", "API_BASE", "ENDPOINT_URL"):
-                text = _remove_field(text, section, key)
+        for key in connection_keys(_registry_section(section)) | {"EXTRA_PARAMS"}:
+            text = _remove_field(text, section, key)
         text = _prune_unsupported_params(text, section, new_type)
     text = _clear_inference_params(text, section, keep={"MAX_TOKENS"})
 
     def _name_step(t, b):
         name = _ask("Model name", _get_field(t, section, "NAME"), allow_back=b)
         if name == "/browse":
-            return _browse_model(t, section)
+            return _browse_model(t, section, manual_setup=is_llm)
         return _set_field(t, section, "NAME", name) if name else t
 
     steps = [_name_step, *_connection_steps(section, new_type)]
-    if section in ("MODEL_ID", "VISION_MODEL_ID") or section in AREAS:
+    if not is_llm and (section in ("MODEL_ID", "VISION_MODEL_ID") or section in AREAS):
         steps.append(lambda t, b: _prompt_max_tokens(t, section, allow_back=b))
     if new_type == "ollama":
         steps.append(lambda t, b: _prompt_num_batch(t, section, allow_back=b))
-    if is_llm:
-        # Context window (feeds num_ctx + compaction budget); defaults to 65536.
-        def _ctx_step(t, b):
-            ctx = _ask_number(
-                "Max context window", default="65536", kind="int", allow_back=b
-            )
-            t = _set_top_level_or_add(t, "MAX_CONVERSATION_TOKENS", ctx or "65536")
-            return _sync_doc_max_tokens(t)
-
-        steps.append(_ctx_step)
-
     text = _run_steps(text, steps)
+    if is_llm:
+        text = _reset_chat_limits(text)
     if section in AREAS and not _get_field(text, section, "NAME"):
         # Nothing named — drop the block rather than leave one that says nothing
         # (the reader would ignore it anyway, but it would still read as an
@@ -2221,7 +2279,7 @@ _PARAM_META = {
     "TOP_P": ("float", "nucleus sampling, 0-1"),
     "TOP_K": ("int", "top-k sampling, e.g. 40"),
     "MIN_P": ("float", "min-p sampling, e.g. 0.05 (0 disables)"),
-    "MAX_TOKENS": ("int", "max output tokens"),
+    "MAX_TOKENS": ("int", "max tokens generated per reply"),
     "NUM_BATCH": (
         "positive_int",
         f"Ollama prompt-processing batch size; default {DEFAULT_OLLAMA_NUM_BATCH}; "
@@ -2304,11 +2362,13 @@ def _validate_param(key: str, kind: str, raw: str) -> Optional[str]:
             return raw
         except ValueError:
             return None
-    if kind in ("int", "positive_int"):
+    if kind in ("int", "positive_int", "ollama_output"):
         try:
             value = int(raw)
             if kind == "positive_int":
                 return str(value) if value > 0 else None
+            if kind == "ollama_output":
+                return str(value) if value > 0 or value in (-1, -2) else None
             return raw
         except ValueError:
             return None
@@ -2347,6 +2407,19 @@ def _prompt_num_batch(text: str, section: str, allow_back: bool = False) -> str:
     )
 
 
+def _prompt_reply_limit(text: str, section: str, allow_back: bool) -> str:
+    if section == "MODEL_ID":
+        text = _use_named_ollama_limit(text, "num_predict")
+    window = str(conversation_window(yaml.safe_load(text)))
+    hint = f"per reply · chat window {window}" if section == "MODEL_ID" else "per reply"
+    kind = (
+        "ollama_output"
+        if _effective_type(text, section) == "ollama"
+        else "positive_int"
+    )
+    return _prompt_one_param(text, section, "MAX_TOKENS", kind, hint, allow_back)
+
+
 def _prompt_one_param(
     text: str, section: str, key: str, kind: str, hint: str, allow_back: bool = False
 ) -> str:
@@ -2379,9 +2452,10 @@ def _prompt_one_param(
         value = _validate_param(key, kind, answer)
         if value is None:
             # Surface the error in the next prompt (a dialog hides any print()).
-            kind_label = (
-                "positive integer" if kind == "positive_int" else kind.split(":", 1)[0]
-            )
+            kind_label = {
+                "positive_int": "positive integer",
+                "ollama_output": "token limit (positive integer, -1 or -2)",
+            }.get(kind, kind.split(":", 1)[0])
             err = f"'{answer}' is not a valid {kind_label} value"
             if _is_tty():
                 prompt_hint = f"{base_hint} — {err}, try again"
@@ -2412,6 +2486,9 @@ def _prompt_inference_params(text: str, section: str) -> str:
             continue
         if provider == "ollama" and key == "REASONING_EFFORT":
             steps.append(lambda t, back: _prompt_ollama_effort(t, section, back))
+            continue
+        if key == "MAX_TOKENS":
+            steps.append(lambda t, back: _prompt_reply_limit(t, section, back))
             continue
         kind, hint = _PARAM_META.get(key, ("str", key))
         steps.append(_step(key, kind, hint))
@@ -2514,6 +2591,15 @@ def run_params_override() -> Optional[ParamsOverride]:
             available[key] = _area_configured(text, section)
 
     labels = {k: label for k, (_, label) in _PARAM_SECTIONS.items() if available.get(k)}
+    if available["1"]:
+        chat_limits = {"1": labels.pop("1")}
+        provider = _effective_type(text, "MODEL_ID")
+        if "MAX_TOKENS" in (tunable_params("MODEL_ID", provider) or ()):
+            output = _get_field(text, "MODEL_ID", "MAX_TOKENS") or "provider default"
+            chat_limits["o"] = f"Maximum output per reply (Chat) · {output}"
+        window = str(conversation_window(yaml.safe_load(text)))
+        chat_limits["c"] = f"Conversation window (Chat) · {window}"
+        labels = {**chat_limits, **labels}
     # On a TTY the picker dialog carries the title + overview (info=), so only
     # the non-TTY fallback prints them here.
     if not _is_tty():
@@ -2522,9 +2608,7 @@ def run_params_override() -> Optional[ParamsOverride]:
         print("  Tune inference parameters")
         print("=" * 64)
         _print_current_setup(text)
-        print("\n  Which model's parameters do you want to tune? Only inference")
-        print("  params are changed; provider, name, and connection stay as-is")
-        print("  (use /models for those).\n")
+        print("\n  Choose a model or edit a chat limit directly.\n")
         for k, lbl in labels.items():
             print(f"    {k}) {lbl}")
         print(_CANCEL_HINT)
@@ -2537,14 +2621,18 @@ def run_params_override() -> Optional[ParamsOverride]:
             labels=labels,
             info=_current_setup_text(text),
         )
-        section, label = _PARAM_SECTIONS[choice]
-        new_text = _prompt_inference_params(text, section)
+        if choice == "o":
+            section, label = "MODEL_ID", "Chat reply limit"
+            new_text = _prompt_reply_limit(text, section, False)
+        elif choice == "c":
+            section, label = "MAX_CONVERSATION_TOKENS", "Conversation window"
+            new_text = _prompt_context_window(text, False)
+        else:
+            section, label = _PARAM_SECTIONS[choice]
+            new_text = _prompt_inference_params(text, section)
     except (KeyboardInterrupt, _Cancelled):
         print("\n  Cancelled. Config left untouched.")
         return None
-
-    # Re-sync the doc read cap (corrects a hand-edited value too).
-    new_text = _sync_doc_max_tokens(new_text)
 
     if new_text == text:
         print("  No changes made.")
@@ -2589,7 +2677,7 @@ def _prompt_enable_embedding_features(text: str) -> str:
     return text
 
 
-def _browse_model(text, section):
+def _browse_model(text, section, *, manual_setup=False):
     from mnemoai.client import provider_status as status
 
     document = yaml.safe_load(text)
@@ -2612,7 +2700,8 @@ def _browse_model(text, section):
         options = [model for model in records if model.supports(section)]
         choices.update(
             {
-                str(i): (tone("★ ", "warning") if model.name in favorites else "") + model.label()
+                str(i): (tone("★ ", "warning") if model.name in favorites else "")
+                + model.label()
                 for i, model in enumerate(options, 1)
             }
         )
@@ -2642,11 +2731,23 @@ def _browse_model(text, section):
                 continue
         if not model.name.isprintable():
             raise ValueError("Invalid model ID")
-        info = (
-            f"{status.endpoint_label(settings)} · {model.label()} · configured context "
-            f"{document.get('MAX_CONVERSATION_TOKENS', '(default)')} · output "
-            f"{settings.get('MAX_TOKENS', '(default)')}. Changing models clears model-specific tuning."
-        )
+        info = f"{status.endpoint_label(settings)} · {model.label()}"
+        reset_limits = section == "MODEL_ID" and (manual_setup or picked == "0")
+        if section == "MODEL_ID":
+            window = (
+                DEFAULT_CONVERSATION_TOKENS
+                if reset_limits
+                else conversation_window(document)
+            )
+            action_label = "Reset" if reset_limits else "Keep"
+            info += f"\n{action_label} conversation window (MAX_CONVERSATION_TOKENS)  {window}"
+        if section != "EMBED_MODEL_ID":
+            output = None if reset_limits else settings.get("MAX_TOKENS")
+            limit = output if output is not None else "provider default"
+            action_label = "Reset" if reset_limits else "Keep"
+            info += f"\n{action_label} per-reply limit (MAX_TOKENS)  {limit}"
+        if settings.get("NAME") != model.name:
+            info += "\nChanging models clears model-specific tuning."
         print(info)
         action = _ask_choice(
             "Apply (1), toggle favorite (2), or return to list (3)?",
@@ -2666,20 +2767,15 @@ def _browse_model(text, section):
             )
             continue
         if action == "1":
+            if reset_limits:
+                text = _reset_chat_limits(text)
             if section in AREAS:
                 text = _ensure_area_section(text, section)
             if section == "EMBED_MODEL_ID":
                 text = _ensure_embed_section(text)
             if settings.get("NAME") != model.name:
                 text = _clear_inference_params(text, section, keep={"MAX_TOKENS"})
-            value = model.name
-            try:
-                plain = yaml.safe_load("name: " + value)
-            except yaml.YAMLError:
-                plain = {}
-            if plain != {"name": value}:
-                value = json.dumps(value, ensure_ascii=False)
-            return _set_field(text, section, "NAME", value)
+            return _set_field(text, section, "NAME", model.name)
 
 
 def run_model_override(*, browse=False) -> Optional[ModelOverride]:
@@ -2746,8 +2842,12 @@ def run_model_override(*, browse=False) -> Optional[ModelOverride]:
                 return None
             base = _set_top_level_or_add(base, toggle, "true")
             enabled_feature = True
-        new_text = _browse_model(base, section) if browse else _prompt_model_section(
-            base, section, is_llm, show_credential_note=False
+        new_text = (
+            _browse_model(base, section)
+            if browse
+            else _prompt_model_section(
+                base, section, is_llm, show_credential_note=False
+            )
         )
         # After configuring embeddings, offer to turn on the features that use
         # them if they're currently off (embeddings alone do nothing otherwise).

@@ -3,6 +3,7 @@
 import json
 
 import pytest
+import yaml
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
 
 from mnemoai.client.agent.message_codec import (
@@ -74,6 +75,49 @@ def _controller(monkeypatch, section, batch=_UNSET, extra=None):
         return EmbeddingsController(model)
     cls = LangChainLLMController if section == "MODEL_ID" else VisionModelController
     return cls()
+
+
+def test_params_token_limits_reach_ollama_independently(
+    monkeypatch, tmp_path, ollama_requests
+):
+    from mnemoai.client.context.request_budget import RequestBudget
+    from mnemoai.utils import configurator
+
+    path = tmp_path / "config.yaml"
+    path.write_text(
+        "MODEL_ID:\n  TYPE: ollama\n  NAME: glimmer\nDOC_MAX_TOKENS: 1000\n"
+    )
+    monkeypatch.setattr(configurator, "_config_to_edit", lambda: path)
+    monkeypatch.setattr(configurator, "_is_tty", lambda: False)
+    monkeypatch.setattr(config, "_config_data", {})
+
+    def request():
+        config._config_data = yaml.safe_load(path.read_text())
+        model = LangChainLLMController().get_model()
+        model.invoke([HumanMessage(content="Hello")])
+        options = ollama_requests[-1][1]["options"]
+        assert RequestBudget().measure([], [])["window"] == options["num_ctx"]
+        return options["num_ctx"], options.get("num_predict")
+
+    def edit(label, value):
+        def choose(prompt, valid, default, labels, **kwargs):
+            return next(key for key, text in labels.items() if text.startswith(label))
+
+        monkeypatch.setattr(configurator, "_ask_choice", choose)
+        monkeypatch.setattr(configurator, "_ask", lambda *args, **kwargs: value)
+        monkeypatch.setattr(
+            configurator, "_ask_required", lambda *args, **kwargs: value
+        )
+        assert configurator.run_params_override() is not None
+
+    assert request() == (65536, None)
+    edit("Maximum output per reply", "4096")
+    assert request() == (65536, 4096)
+    assert yaml.safe_load(path.read_text())["DOC_MAX_TOKENS"] == 1000
+    edit("Conversation window", "262144")
+    assert request() == (262144, 4096)
+    edit("Maximum output per reply", "none")
+    assert request() == (262144, None)
 
 
 @pytest.mark.parametrize("section", ["MODEL_ID", "VISION_MODEL_ID", "EMBED_MODEL_ID"])

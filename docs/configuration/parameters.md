@@ -250,5 +250,4 @@ scalar) — set it in `config.yaml` directly.
 > drops the keys the new provider doesn't consume for you, but for everything
 > else edit `config.yaml` to match what your specific provider/model accepts.
 
-The context window is set separately, at the top level (it's not part of a model
-section): `MAX_CONVERSATION_TOKENS` (see General Parameters below).
+Use **Conversation window** in `/params` to set the top-level `MAX_CONVERSATION_TOKENS`. **Maximum output per reply** sets `MODEL_ID.MAX_TOKENS`. Enter `none` to clear the reply limit. Manual chat setup in `/models` restores a 65,536-token window and the provider's default output limit.

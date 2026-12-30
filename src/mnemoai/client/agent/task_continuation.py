@@ -58,8 +58,8 @@ class WorkerFileReferences:
                 result[i] = msg.model_copy(
                     update={
                         "content": self.prompt
-                        + "\nFor a referenced file you need to read, use its short reference as the "
-                        "fs_read path. It expands to the exact path. Read results also list "
+                        + '\nFor a referenced file, pass the short reference as a string, '
+                        'for example {"path":"@file/1"} for fs_read. It expands to the exact path. Read results also list '
                         "references. Only follow paths relevant to this assignment.\n"
                         + json.dumps(self.initial, ensure_ascii=False)
                     }
@@ -93,13 +93,14 @@ class WorkerFileReferences:
         for call in response.tool_calls:
             args = call["args"]
             path = args.get("path")
-            if (
-                call["name"] == "fs_read"
-                and isinstance(path, str)
-                and path in self.by_ref
-            ):
-                call = {**call, "args": {**args, "path": self.by_ref[path]}}
-                changed = True
+            if call["name"] == "fs_read":
+                if isinstance(path, dict) and len(path) == 1:
+                    ref, echoed = next(iter(path.items()))
+                    if ref in self.by_ref and self.by_ref[ref] == echoed:
+                        path = ref
+                if isinstance(path, str) and path in self.by_ref:
+                    call = {**call, "args": {**args, "path": self.by_ref[path]}}
+                    changed = True
             calls.append(call)
         return (
             response.model_copy(update={"tool_calls": calls}) if changed else response

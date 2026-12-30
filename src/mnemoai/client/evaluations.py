@@ -31,12 +31,12 @@ def cli(argv):
     )
     args = parser.parse_args(argv)
     with contextlib.redirect_stdout(sys.stderr):
-        from mnemoai.utils.config import config
+        from mnemoai.utils.config import config, conversation_window
 
         model = config.get("MODEL_ID", {}) or {}
         settings = {
             "MODEL_ID": model,
-            "MAX_CONVERSATION_TOKENS": config.get("MAX_CONVERSATION_TOKENS", 8192),
+            "MAX_CONVERSATION_TOKENS": conversation_window(config),
             "LLM": config.get("LLM", {}),
             "ENABLE_ROUTING": True,
             "ENABLE_ORCHESTRATION": False,

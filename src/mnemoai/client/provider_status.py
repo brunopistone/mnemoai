@@ -9,19 +9,22 @@ import httpx
 from mnemoai.utils.console import tone
 
 
-def parameters(settings):
+def parameters(settings, *, conversation_window=None):
     from mnemoai.models.provider_params import tunable_params
 
     kind = str(settings.get("TYPE", "ollama")).lower()
     keys = tunable_params("MODEL_ID", kind) or ()
     rows = [f"{kind} settings for {settings.get('NAME', '(unknown model)')}"]
+    if conversation_window is not None:
+        rows.append(f"  MAX_CONVERSATION_TOKENS  {conversation_window} (conversation window)")
     for key in sorted(keys):
         value = settings.get(key)
         if value is None:
-            value = "(default)"
+            value = "(provider default)" if key == "MAX_TOKENS" else "(default)"
         elif not isinstance(value, (bool, float, int)) and key != "REASONING_EFFORT":
             value = "(configured)"
-        rows.append(f"  {key}  {value}")
+        label = " (per reply)" if key == "MAX_TOKENS" else ""
+        rows.append(f"  {key}  {value}{label}")
     return "\n".join(rows)
 
 
@@ -328,7 +331,7 @@ def model_preferences(settings, *, favorite=None):
 
 def model_inspection(document, section="MODEL_ID", *, discover=True):
     from mnemoai.models.area_models import AREAS
-    from mnemoai.utils.config import Config
+    from mnemoai.utils.config import Config, conversation_window
 
     settings = effective_settings(document, section)
     kind = str(settings.get("TYPE") or "ollama")
@@ -363,7 +366,7 @@ def model_inspection(document, section="MODEL_ID", *, discover=True):
         model.label(),
         f"Configuration: {Config._resolve_config_path() or '(defaults)'}",
         f"Protocol: {settings.get('API_PROTOCOL', '(provider default)')}",
-        f"Configured conversation context: {document.get('MAX_CONVERSATION_TOKENS', '(default)')} · output limit: {settings.get('MAX_TOKENS', '(provider default)')}",
+        f"Configured conversation context: {conversation_window(document)} · output limit: {settings.get('MAX_TOKENS') if settings.get('MAX_TOKENS') is not None else '(provider default)'}",
     ]
     if model.thinking_values:
         levels = ", ".join(str(value) for value in model.thinking_values)

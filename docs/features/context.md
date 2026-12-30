@@ -31,9 +31,13 @@ The footer percentage is the input token count divided by `MAX_CONVERSATION_TOKE
 
 A fresh or restored chat shows `—` until its first count is available. For a pending request, `~` marks a model-specific preflight count. Once the provider reports usage, the footer shows its input count. When a provider supplies counts only with a reply, the last measured input stays visible while the next request runs. The rows in `/context` estimate each component's share of the displayed total.
 
-Compaction uses the selected route and reserves room for the reply. The default high-water mark is 80% of the configured window. Local Ollama text requests can use the model's rendered template and matching GGUF vocabulary when Ollama 0.40.18 or later and `llama-tokenize` are available. Bedrock uses its count-only API for supported models. Some Claude models use the same-region Bedrock Mantle count endpoint, which requires `bedrock-mantle:CountTokens`. Custom Bedrock endpoints stay on their configured endpoint.
+MnemoAI compacts when the selected request's input exceeds 80% of the configured window by default. For a 262,144-token window, this means more than 209,715 input tokens, even if the model permits a 262,144-token reply. The automatic reply reserve is the smaller of 1,024 tokens and one eighth of the window. A smaller positive `MODEL_ID.MAX_TOKENS` reduces that reserve. To reserve more space, set `LLM.OUTPUT_RESERVE_TOKENS` to a value below the window size. If the reserve leaves less room for input than the configured high-water mark, `/context` shows the lower threshold.
+
+Local Ollama text requests can use the model's rendered template and matching GGUF vocabulary when Ollama 0.40.18 or later and `llama-tokenize` are available. Bedrock uses its count-only API for supported models. Some Claude models use the same-region Bedrock Mantle count endpoint, which requires `bedrock-mantle:CountTokens`. Custom Bedrock endpoints stay on their configured endpoint.
 
 For Nebius and other models without a usable count-only endpoint, MnemoAI uses the normal reply's reported input tokens to decide whether to compact. A provider context-overflow error still triggers immediate recovery. The conversation history is the part compaction can shrink.
+
+Compaction keeps recent tool calls with their results. If a parallel tool exchange is too large to retain, MnemoAI summarizes the whole exchange. When shortening an old tool result frees enough space, it checkpoints the shorter history for resume and clears the old input count. If a previous summary and the newly compacted messages fit together, a single summarization request updates that summary.
 
 ## Checking token usage { #checking-token-usage }
 

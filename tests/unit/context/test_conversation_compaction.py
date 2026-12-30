@@ -837,10 +837,50 @@ class TestParallelMapReduce:
             return "New decisions"
 
         monkeypatch.setattr(mgr, "_summarize_batch", summarize)
-        text = _run(mgr.generate_summary([{"content": "recent"}], object()))
+        # The history fills the batch on its own, requiring a separate reduce.
+        text = _run(mgr.generate_summary([{"content": "recent " * 1200}], object()))
         assert "Earlier decisions" in text and "New decisions" in text
 
+    def test_small_update_folds_plain_prior_and_new_history_in_one_request(self):
+        mgr = AgentConversationManager(65536)
+        mgr._build_system_with_summary("Keep the original acceptance test.")
+        requests = []
+
+        class Model:
+            def invoke(self, messages):
+                requests.append(messages[-1].content)
+                return AIMessage(content="The original test passed on the new build.")
+
+        result = _run(mgr.generate_summary([{"role": "user", "content": "The new build passed."}], Model()))
+        assert len(requests) == 1
+        assert "Keep the original acceptance test." in requests[0]
+        assert "The new build passed." in requests[0]
+        assert "<conversation_summary>" not in requests[0]
+        assert result == "The original test passed on the new build."
+
+    def test_smaller_summary_model_recovers_when_the_combined_request_overflows(self, monkeypatch):
+        mgr = AgentConversationManager(65536)
+        mgr.summary_text = "Prior decision"
+        calls = []
+
+        async def summarize(messages, model, focus, *, prior_summary=None, **kwargs):
+            calls.append((prior_summary, str(messages)))
+            if prior_summary:
+                raise RuntimeError("prompt is too long")
+            if len(calls) == 2:
+                return "New outcome"
+            assert "Prior decision" in str(messages) and "New outcome" in str(messages)
+            return "Prior decision plus new outcome"
+
+        monkeypatch.setattr(mgr, "_summarize_batch", summarize)
+        result = _run(mgr.generate_summary([{"role": "user", "content": "Latest result."}], object()))
+        assert result == "Prior decision plus new outcome"
+        assert [prior for prior, _ in calls] == ["Prior decision", None, None]
+
     def test_failed_compaction_restores_evicted_tool_results(self, monkeypatch):
+        from types import SimpleNamespace
+
+        from mnemoai.client.context.request_budget import RequestBudget
         from mnemoai.client.managers.agent_conversation_manager import CompactionError
 
         mgr = AgentConversationManager(4000)
@@ -848,7 +888,13 @@ class TestParallelMapReduce:
             HumanMessage("question"),
             *[ToolMessage("x" * 4000, tool_call_id=str(i)) for i in range(12)],
         ]
-        agent = _FakeAgent(list(original))
+        budget = RequestBudget()
+        measured = budget.measure(original, [])
+        budget.observe(3500)
+        agent = SimpleNamespace(
+            messages=list(original), system_prompt="original prompt",
+            _request_budget=budget, _last_input_tokens=3500,
+        )
 
         async def fail(*args, **kwargs):
             raise CompactionError("batch failed")
@@ -857,6 +903,9 @@ class TestParallelMapReduce:
         with pytest.raises(CompactionError):
             _run(mgr._compact(_FakeClient(), object(), agent, keep_recent=0))
         assert agent.messages == original
+        assert agent._last_input_tokens == 3500
+        assert budget.last is measured and measured["reported_input"] == 3500
+        assert agent.system_prompt == "original prompt"
 
     def test_map_runs_concurrently(self, monkeypatch):
         import mnemoai.client.managers.agent_conversation_manager as mod
