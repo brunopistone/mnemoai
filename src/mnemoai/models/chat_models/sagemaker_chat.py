@@ -91,6 +91,8 @@ class ChatSageMaker(BaseChatModel):
     model_config = {"arbitrary_types_allowed": True}
 
     def __init__(self, **kwargs):
+        # This wrapper cannot fulfill a request to reopen a historical tool result.
+        kwargs["profile"] = {**(kwargs.get("profile") or {}), "tool_calling": False}
         super().__init__(**kwargs)
         session_kwargs = {"region_name": self.region_name}
         if self.credentials_profile_name:

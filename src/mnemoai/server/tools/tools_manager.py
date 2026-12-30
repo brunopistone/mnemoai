@@ -149,6 +149,7 @@ class ToolManager:
 
         from .ask_user_question import register_ask_user_tools
         from .git_safety import register_git_safety_tools
+        from .history import register_history_tools
         from .memory_tool import register_memory_tools
         from .plan_mode_exit import register_plan_mode_exit_tools
         from .skill_tool import register_skill_tools
@@ -168,6 +169,7 @@ class ToolManager:
         register_execute_bash_tools(mcp)
         register_edit_tools(mcp)
         register_fs_read_tools(mcp)
+        register_history_tools(mcp)
         register_fs_write_tools(mcp)
         register_git_safety_tools(mcp)
         register_plan_mode_exit_tools(mcp)

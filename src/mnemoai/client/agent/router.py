@@ -49,26 +49,6 @@ _GREETING_RE = re.compile(
     r"good (morning|afternoon|evening)|bye|goodbye)\b[\s!.?]*$",
     re.IGNORECASE,
 )
-# Any of the deterministic content signals above (path, url, doc, image). A
-# query carrying one of these is doing real work, not trivial chit-chat.
-_SIGNAL_RES = (_IMAGE_EXT_RE, _URL_RE, _PATH_RE, _DOC_EXT_RE)
-
-
-def is_trivial_query(query: str) -> bool:
-    """True for a short, signal-free query not worth orchestrating.
-
-    Decomposition only earns its overhead on complex tasks; a brief signal-free
-    prompt goes straight to call_model. Conservative — only very short,
-    signal-free queries qualify.
-    """
-    q = (query or "").strip()
-    if not q:
-        return True
-    if any(rx.search(q) for rx in _SIGNAL_RES):
-        return False
-    # Word-count gate: short prompts are chit-chat / clarifications. Real
-    # decomposable tasks are longer and more specific.
-    return len(q.split()) <= 6
 
 
 # Route definitions: maps route names to tool name lists.
@@ -135,7 +115,7 @@ class QueryRouter:
 
     def __init__(self, model: BaseChatModel, usage=None) -> None:
         self.model = model
-        self._valid_routes = set(ROUTE_TOOLS.keys())
+        self._valid_routes = {*ROUTE_TOOLS, "parallel"}
         # Optional UsageTracker: classification is a real model call the user never
         # sees, so it must still count toward the session totals (/usage).
         self.usage = usage
@@ -158,6 +138,15 @@ class QueryRouter:
         # Plain greeting / thanks / very short chit-chat -> no tools needed.
         if _GREETING_RE.match(q):
             return "simple_qa"
+
+        # The classifier can distinguish a request for independent work from
+        # a discussion of parallelism (or an instruction to avoid delegation).
+        if re.search(
+            r"\b(?:parallel|independent(?:ly)?|separately|parallelo|indipendentemente)\b",
+            q,
+            re.I,
+        ):
+            return None
 
         # Collect signals. Each maps to the route whose tools it needs.
         signals = set()
@@ -188,6 +177,18 @@ class QueryRouter:
         Tries the deterministic :meth:`fast_route` first; falls back to the LLM
         classifier only when the heuristics are inconclusive.
         """
+        # Explicit delegation is a tool call for the main agent. Planning a
+        # second worker group here can execute the same assignment twice.
+        if re.search(r"\b(?:spawn_agent|resume_agent)\b", query, re.I) or (
+            re.search(r"\b(?:sub[ -]?agents?|subagenti)\b", query, re.I)
+            and re.search(
+                r"\b(?:use|launch|spawn|ask|resume|delegate|start|run|usa|avvia|riprendi)\b",
+                query,
+                re.I,
+            )
+        ):
+            return "full"
+
         # Deterministic fast-path — free, instant, not subject to classifier
         # misclassification. Skipped when there's conversation context, so short
         # follow-ups ("now commit it") still reach the LLM, which uses context

@@ -69,7 +69,7 @@ from mnemoai.client.agent.reasoning_utils import (
     restore_reasoning,
     without_reasoning,
 )
-from mnemoai.client.agent.router import ROUTE_TOOLS, QueryRouter, is_trivial_query
+from mnemoai.client.agent.router import ROUTE_TOOLS, QueryRouter
 from mnemoai.client.context import usage_tracker
 from mnemoai.client.context.usage_tracker import UsageTracker
 from mnemoai.client.memory.playbook_context import (
@@ -83,9 +83,10 @@ from mnemoai.utils import execution_context
 from mnemoai.utils.config import config, conversation_window
 from mnemoai.utils.formatting.code_formatter import CodeFormatter
 from mnemoai.utils.logger import logger
+from mnemoai.utils.request_intent import explanation_followup
 from mnemoai.utils.review_protocol import ReviewStopped, is_feedback
 
-INTERRUPTED_MARKER = "[Turn interrupted by the user before it completed.]"
+INTERRUPTED_MARKER = turn_failure.INTERRUPTED_MARKER
 
 
 class _ContextOverflow(Exception):
@@ -169,6 +170,7 @@ class LangGraphAgent:
         "memory",
         "describe_image",
         "fs_read",
+        "read_tool_result",
         "use_skill",
         "exit_plan_mode",
         "spawn_agent",
@@ -245,7 +247,7 @@ class LangGraphAgent:
             callbacks: Optional streaming callback handlers
             router: Optional QueryRouter for classification
             tool_routes: Optional route-name → tool-name-list mapping
-            orchestrator_enabled: Enable the orchestrator for the 'full' route
+            orchestrator_enabled: Enable the orchestrator for independently actionable tasks
             plan_mode_provider: Callable returning True while plan mode is active
                 (gates the mutating tools client-side).
             auto_approve_provider: Callable returning the session's auto-approve
@@ -479,6 +481,7 @@ class LangGraphAgent:
                 tools_by_route[route_name] = route_tools
                 models_by_route[route_name] = self._bind_tools(model, route_tools)
         # No partial update if a provider rejects a schema in any route.
+        self._last_answer_route = None
         self.tools = tools if isinstance(tools, list) else list(tools)
         self.model_with_tools = model_with_tools
         self.external_tools = external_tools
@@ -537,6 +540,7 @@ class LangGraphAgent:
         self._cache_policy = policy
         self.model_with_tools = bound
         self.models_by_route = routes
+        self._last_answer_route = None
         self._last_input_tokens = None
         if getattr(self, "_request_budget", None) is not None:
             from mnemoai.client.context.request_budget import RequestBudget
@@ -551,6 +555,7 @@ class LangGraphAgent:
     @messages.setter
     def messages(self, value: List[BaseMessage]) -> None:
         self._messages = value
+        self._last_answer_route = None
 
     def request_cancel(self) -> None:
         """Signal a cooperative cancel of the running turn (called from the UI
@@ -656,9 +661,7 @@ class LangGraphAgent:
                     "orchestrator",
                     self._tracked_node("orchestrator", self._orchestrate),
                 )
-                # The classifier decides WHETHER to decompose (a non-trivial
-                # 'full' task); trivial/plan turns skip straight to the streaming
-                # agent and never pay the decompose LLM call.
+                # Only a positive parallel-work classification pays for planning.
                 workflow.add_conditional_edges(
                     "classifier",
                     self._route_after_classify,
@@ -830,18 +833,7 @@ class LangGraphAgent:
         return ""
 
     def _route_after_classify(self, state: AgentState) -> str:
-        """Send a non-trivial 'full' task to the ``decompose`` node; everything
-        else straight to the streaming agent.
-
-        Decomposition runs BEFORE the agent-vs-orchestrator choice, which is then
-        made on independent work (``_route_after_decompose``): atomic tasks and
-        dependent workflows stay in the normal streaming agent. A trivial
-        'full' query (short/signal-free) skips
-        decomposition — it goes to ``agent`` directly, paying no decompose LLM
-        call. During plan execution we also skip decomposition entirely (the
-        approved plan IS the decomposition — re-decomposing would spawn read-only
-        workers that can't apply the plan's edits).
-        """
+        """Plan only when the router identifies independently actionable work."""
         if getattr(self, "_execute_plan_route", False):
             return "agent"
         # A delivered report continues existing work; it is not a fresh task
@@ -851,11 +843,7 @@ class LangGraphAgent:
                 if message.additional_kwargs.get("mnemoai_background_report"):
                     return "agent"
                 break
-        if state.get("route") == "full":
-            query = self._last_human_query(state.get("messages", []))
-            if not is_trivial_query(query):
-                return "decompose"
-        return "agent"
+        return "decompose" if state.get("route") == "parallel" else "agent"
 
     def _route_after_decompose(self, state: AgentState) -> str:
         """Keep dependent workflows in the main agent; fan out independent work."""
@@ -870,23 +858,51 @@ class LangGraphAgent:
         if not messages:
             return {"route": "full"}
 
-        # Conversation context from recent messages (excluding the last).
-        context = ""
-        if len(messages) > 1:
-            recent = messages[-min(4, len(messages)) : -1]
-            context = "\n".join(
-                str(m.content)[:200]
-                for m in recent
-                if hasattr(m, "content") and m.content
-            )
-
-        # Classify the user's actual question: the last message still carries the
-        # per-turn injected blocks (steering/plan-mode), which the model must see
-        # but which would otherwise dominate the classification (see
-        # _last_human_query).
         query = self._last_human_query(messages)
+        if getattr(self, "_execute_plan_route", False):
+            return {"route": "full"}
+        if (
+            len(messages) >= 2
+            and isinstance(messages[-1], HumanMessage)
+            and not messages[-1].additional_kwargs.get("mnemoai_control")
+            and not messages[-1].additional_kwargs.get("mnemoai_background_report")
+            and not is_feedback(messages[-1].content)
+            and isinstance(messages[-2], AIMessage)
+            and not messages[-2].tool_calls
+            and explanation_followup(query)
+        ):
+            # Reuse the preceding tool schemas on an unambiguous follow-up.
+            logger.info(
+                "Explanatory follow-up using the main agent directly", extra={"console": False}
+            )
+            return {"route": getattr(self, "_last_answer_route", None) or "simple_qa"}
+
+        # A follow-up refers to the prior exchange. A research round may end
+        # with many tool messages; those raw results are poor routing context.
+        recent = []
+        for message in reversed(messages[:-1]):
+            if isinstance(message, HumanMessage):
+                if (
+                    message.additional_kwargs.get("mnemoai_control")
+                    or message.additional_kwargs.get("mnemoai_background_report")
+                    or is_feedback(message.content)
+                ):
+                    continue
+                question = self._last_human_query([message])
+                if question:
+                    recent.append("User: " + question[:300])
+                    break
+            elif isinstance(message, AIMessage) and not message.tool_calls and not recent:
+                answer = self._extract_visible(message.content)
+                if answer:
+                    recent.append("Assistant: " + answer[:400])
+        context = "\n".join(reversed(recent))
+
+        started = time.monotonic()
         route = self.router.classify(query, context) if self.router is not None else "full"
-        logger.debug(f"Query routed to: {route}")
+        logger.info(
+            "Route %s selected in %.2fs", route, time.monotonic() - started, extra={"console": False}
+        )
         return {"route": route}
 
     def _prior_history(self, messages: List[BaseMessage]) -> List[BaseMessage]:
@@ -896,12 +912,9 @@ class LangGraphAgent:
         context-dependent follow-up ("write the issue to a file", "fix it") is
         decomposed and executed with no idea what "the issue"/"it" refers to and
         the worker fabricates content. We hand the decomposer and each worker the
-        SAME messages the main agent sees — the actual Human/AI/Tool turns, not a
-        re-rendered text block. ``state["messages"]`` is ALREADY bounded to the
-        model window by the compaction layer, so NO extra count/token cap is
-        applied here (that would be redundant and could truncate the very turn a
-        follow-up refers to). Drops the leading system prompt(s) (the
-        worker/decomposer carry their own) and the trailing current-query
+        real message history. Workers may need exact source material; the planner
+        builds a bounded text view at its own call boundary. Drop leading system
+        prompts (workers and the planner carry their own) and the trailing current-query
         HumanMessage (passed separately as the subtask/decomposition prompt), then
         repairs orphaned tool-call/result pairs so strict providers don't 400.
         Returns [] on a first turn — every single-turn path is unchanged.
@@ -921,7 +934,7 @@ class LangGraphAgent:
         return self._sanitize_tool_pairs(history)
 
     def _decompose(self, state: AgentState) -> Dict[str, Any]:
-        """Graph node: decompose a non-trivial 'full' task into subtasks.
+        """Plan the independently actionable work identified by the router.
 
         Runs between the classifier and the agent-vs-orchestrator branch so the
         route decision (``_route_after_decompose``) can check independence.
@@ -933,19 +946,23 @@ class LangGraphAgent:
         query = self._last_human_query(messages)
         if not query:
             return {"subtasks": []}
-        # Same real prior history the workers get, so references resolve.
+        # The planner builds a bounded view of this history; workers keep the originals.
         history = self._prior_history(messages)
         orchestrator_prompt = get_orchestrator_prompt()
         orchestrator_prompt += self._external_tools_prompt_block()
-        logger.debug("Decompose: decomposing task")
+        started = time.monotonic()
         subtasks = self._decompose_task(
             query, orchestrator_prompt, set(ROUTE_TOOLS.keys()), history=history
         )
-        logger.debug(f"Decompose: {len(subtasks)} subtasks")
+        logger.info(
+            "Task planning completed in %.2fs (%d subtasks)",
+            time.monotonic() - started, len(subtasks), extra={"console": False},
+        )
         return {"subtasks": subtasks}
 
     def _orchestrate(self, state: AgentState) -> Dict[str, Any]:
         """Decompose the task into subtasks, run a worker per subtask, aggregate."""
+        self._last_answer_route = None
         self._last_input_tokens = (
             None  # worker/aggregator prompts are not the parent context
         )
@@ -1367,7 +1384,7 @@ class LangGraphAgent:
         """
         messages: list[BaseMessage] = [SystemMessage(content=orchestrator_prompt)]
         if history:
-            messages.extend(message_sanitizer.flatten_tool_blocks(history))
+            messages.extend(message_sanitizer.planning_history(history))
         messages.append(HumanMessage(content=query))
 
         # Decomposition is a short structured call, so it may warrant a different
@@ -1881,7 +1898,8 @@ class LangGraphAgent:
         """
         if getattr(self, "_execute_plan_route", False):
             return "full"
-        return state.get("route")
+        route = state.get("route")
+        return "full" if route == "parallel" else route
 
     def _get_route_model(self, state: AgentState):
         """The model binding for the current route (falls back to all tools)."""
@@ -2044,6 +2062,27 @@ class LangGraphAgent:
 
         active_model = self._get_route_model(state)
         budget = getattr(self, "_request_budget", None)
+        task = getattr(self, "_task_context", None)
+        research = None
+        if (
+            isinstance(task, task_continuation.TaskContext)
+            and len(messages) > 2
+            and getattr(self, "tools", None)
+        ):
+            from mnemoai.client.context.research_history import ResearchHistory
+
+            profile = getattr(self.model, "profile", None) or {}
+            if profile.get("tool_calling") is not False and any(
+                t.name == "read_tool_result" and not getattr(t, "external_server", "")
+                for t in self._get_route_tools(state)
+            ):
+                if task.research_history is None:
+                    task.research_history = ResearchHistory()
+                research = task.research_history
+
+        def answer_history(history):
+            return research.project(history) if research is not None else history
+
         def measure(request_budget, pending):
             assembled = subagent_runner.with_background_status(
                 self, task_continuation.request_messages(self, self._strip_malformed_reasoning(pending))
@@ -2053,6 +2092,7 @@ class LangGraphAgent:
                 cancel_event=getattr(self, "_cancel_event", None),
             )
 
+        messages = answer_history(messages)
         if budget is not None:
             previous_over_limit = budget.reported_over_limit()
             measured = measure(budget, messages)
@@ -2062,7 +2102,7 @@ class LangGraphAgent:
                 remaining = list(self._messages)
                 if self.system_prompt:
                     remaining.insert(0, self._system_message())
-                return budget.should_compact(measure(budget, remaining), limit)
+                return budget.should_compact(measure(budget, answer_history(remaining)), limit)
 
             if (
                 len(messages) > 2
@@ -2074,6 +2114,7 @@ class LangGraphAgent:
                 messages = self._checkpoint_context(
                     state, self._task_turn_log, still_over_budget=still_over_budget
                 )
+                messages = answer_history(messages)
                 measure(budget, messages)
             # Token estimates can exceed the provider's actual count. The
             # existing overflow handler handles an irreducible first input.
@@ -2130,6 +2171,7 @@ class LangGraphAgent:
             messages = self._sanitize_tool_pairs(
                 self._apply_mid_turn_compaction(list(state["messages"]))
             )
+            messages = answer_history(messages)
             if budget is not None:
                 measure(budget, messages)
             self._start_spinner()
@@ -2217,6 +2259,7 @@ class LangGraphAgent:
                 )
             return {"messages": [AIMessage(content=msg)], "thinking": None}
 
+        self._last_answer_route = self._effective_route(state)
         if response is None:
             self._last_input_tokens = None
             self._record_usage(None)
@@ -4306,6 +4349,7 @@ class LangGraphAgent:
     def clear_messages(self) -> None:
         """Clear the message history."""
         self._messages.clear()
+        self._last_answer_route = None
         self._thinking = None
         self._last_input_tokens = None  # context is small again
         if getattr(self, "_request_budget", None) is not None:

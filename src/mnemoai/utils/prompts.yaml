@@ -177,12 +177,19 @@ ROUTING_PROMPT: |
   "Search the web for best practices and update the README",
   "Analyze the CSV, compare with online benchmarks, and commit the results"
   </category>
+  <category name="parallel">
+  Use this category only for substantial independent deliverables that can
+  usefully be worked on concurrently. Dependent actions stay together.
+  Explicit requests to spawn specific agents go to "full" so the main agent
+  can follow the requested delegation itself.
+  </category>
   </categories>
 
   <decision_rules>
   The classifier follows these rules in order:
 
-  1. If the message spans two or more categories (e.g., web search AND file
+  1. If independent deliverables qualify for "parallel", choose it. Otherwise,
+  if the message spans two or more categories (e.g., web search AND file
   writing), the classifier outputs "full".
   2. If the classifier is uncertain which single category applies, it outputs
   "full". Choosing "full" is always safe; choosing a narrow category
@@ -197,7 +204,7 @@ ROUTING_PROMPT: |
   </query_classifier>
 
 # Orchestrator Configuration
-# When enabled (requires ENABLE_ROUTING), complex tasks classified as "full"
+# When enabled (requires ENABLE_ROUTING), tasks classified as "parallel"
 # are decomposed into subtasks executed by specialized workers
 
 ORCHESTRATOR_PROMPT: |

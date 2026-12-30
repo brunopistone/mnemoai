@@ -238,7 +238,7 @@ def test_dependent_plan_executes_directly_with_original_context(tmp_path, monkey
 
     class Router:
         def classify(self, query, context):
-            return "full"
+            return "parallel"
 
     agent = LangGraphAgent(
         cast(BaseChatModel, Model()),

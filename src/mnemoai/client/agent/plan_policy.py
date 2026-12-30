@@ -121,6 +121,7 @@ BASH_MUTATING_FLAGS = {
 }
 
 PLAN_ALLOWED_TOOLS = {
+    "read_tool_result",
     "fs_read",
     "glob_search",
     "grep_search",

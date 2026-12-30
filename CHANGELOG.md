@@ -9,6 +9,13 @@ from 1.0.0 on, breaking changes to the public surface (config keys, the
 
 ## [Unreleased]
 
+## [2.6.0] — 2026-12-30
+
+### Changed
+
+- Explanatory follow-ups can stream directly from the main model. Routine and ambiguous tasks skip the separate planner. Independent work can still use workers.
+- Completed research results have short previews in later answer requests. The main model can retrieve the exact text from the current conversation without repeating a search. Context accounting measures the same request the model receives.
+
 ## [2.5.2] — 2026-12-30
 
 ### Changed
@@ -5841,7 +5848,8 @@ all]`), the full command/plan echoes to scrollback above it just once, and the
   memory, ACE playbook, user-profile learning, RAG, web search/crawl, vision,
   and a `prompt_toolkit` chat UI with `/config` / `/model` configurators.
 
-[Unreleased]: https://github.com/brunopistone/mnemoai/compare/v2.5.2...HEAD
+[Unreleased]: https://github.com/brunopistone/mnemoai/compare/v2.6.0...HEAD
+[2.6.0]: https://github.com/brunopistone/mnemoai/compare/v2.5.2...v2.6.0
 [2.5.2]: https://github.com/brunopistone/mnemoai/compare/v2.5.1...v2.5.2
 [2.5.1]: https://github.com/brunopistone/mnemoai/compare/v2.4.0...v2.5.1
 [2.4.0]: https://github.com/brunopistone/mnemoai/compare/v2.3.0...v2.4.0

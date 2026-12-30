@@ -15,7 +15,7 @@ import pytest
 from langchain_core.messages import AIMessage, HumanMessage
 
 from mnemoai.client.agent.agent import AgentState, LangGraphAgent
-from mnemoai.client.agent.router import QueryRouter, is_trivial_query
+from mnemoai.client.agent.router import QueryRouter
 from mnemoai.client.memory import steering_store
 from mnemoai.client.memory.steering_store import SteeringStore
 from mnemoai.utils import paths
@@ -292,15 +292,23 @@ class TestSteeringRobustness:
 
     def test_missing_setting_uses_the_code_default(self, monkeypatch):
         monkeypatch.setattr(
-            steering_store, "config", SimpleNamespace(get=lambda key, default=None: default),
+            steering_store,
+            "config",
+            SimpleNamespace(get=lambda key, default=None: default),
         )
         assert SteeringStore._max_chars() == steering_store._DEFAULT_MAX_CHARS == 45000
 
     @pytest.mark.parametrize("value", [100, 175000, 0, -1])
     def test_explicit_limit_overrides_the_default(self, monkeypatch, value):
-        monkeypatch.setattr(steering_store, "config", SimpleNamespace(
-            get=lambda key, default=None: {"MAX_CHARS": value} if key == "STEERING" else default,
-        ))
+        monkeypatch.setattr(
+            steering_store,
+            "config",
+            SimpleNamespace(
+                get=lambda key, default=None: (
+                    {"MAX_CHARS": value} if key == "STEERING" else default
+                ),
+            ),
+        )
         assert SteeringStore._max_chars() == value
 
     def test_example_values_are_honored_as_configuration(self, monkeypatch):
@@ -318,9 +326,15 @@ class TestSteeringRobustness:
             )
             assert quoted, f"{ex.name} does not document STEERING.MAX_CHARS"
             value = int(quoted.group(1))
-            monkeypatch.setattr(steering_store, "config", SimpleNamespace(
-                get=lambda key, default=None: {"MAX_CHARS": value} if key == "STEERING" else default,
-            ))
+            monkeypatch.setattr(
+                steering_store,
+                "config",
+                SimpleNamespace(
+                    get=lambda key, default=None: (
+                        {"MAX_CHARS": value} if key == "STEERING" else default
+                    ),
+                ),
+            )
             assert SteeringStore._max_chars() == value, ex.name
 
     def test_a_normal_sized_file_is_untouched(self, tmp_path):
@@ -413,11 +427,11 @@ class TestSteeringDoesNotCorruptRouting:
         return HumanMessage(content=f"<steering>{rules}</steering>\n\n{query}")
 
     def test_a_greeting_stays_trivial_behind_a_steering_block(self):
-        # Without the strip, is_trivial_query() sees the whole block: over the
+        # Without the strip() sees the whole block: over the
         # word gate AND carrying path signals -> "Hello" gets decomposed.
         recovered = LangGraphAgent._last_human_query([self._steered("Hello")])
         assert recovered == "Hello"
-        assert is_trivial_query(recovered)
+        assert QueryRouter.__new__(QueryRouter).fast_route(recovered) == "simple_qa"
 
     def test_the_last_human_message_wins_over_earlier_turns(self):
         msgs = [
@@ -494,7 +508,9 @@ class TestSteeringSizes:
         gone = tmp_path / "gone" / "STEERING.md"
         real = tmp_path / "STEERING.md"
         real.write_text("kept")
-        assert [p for p, _ in SteeringStore(files=[blank, gone, real]).sizes()] == [real]
+        assert [p for p, _ in SteeringStore(files=[blank, gone, real]).sizes()] == [
+            real
+        ]
 
     def test_reports_the_capped_size_not_the_file_size(self, tmp_path, monkeypatch):
         monkeypatch.setattr(SteeringStore, "_max_chars", staticmethod(lambda: 100))

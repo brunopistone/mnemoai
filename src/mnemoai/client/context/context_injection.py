@@ -24,7 +24,7 @@ from mnemoai.client.memory.steering_store import state_for
 from mnemoai.utils.config import config
 from mnemoai.utils.logger import logger
 from mnemoai.utils.paths import plans_dir
-from mnemoai.utils.request_intent import obvious_conversation
+from mnemoai.utils.request_intent import explanation_followup, obvious_conversation
 
 # Warn once per process when embedding similarity is unavailable (see
 # compute_similarity) instead of on every turn.
@@ -312,6 +312,8 @@ def inject_episodic_context(client, prompt: str) -> str:
     # Skip for short follow-ups ("yes", "tell me more") mid-conversation —
     # they only make sense in the current context.
     if conversation_context:
+        if explanation_followup(prompt):
+            return prompt
         query_words = prompt.strip().split()
         short_query_threshold = config.get("EPISODIC_MEMORY", {}).get(
             "SHORT_QUERY_WORDS", 8
