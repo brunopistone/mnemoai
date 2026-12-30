@@ -104,13 +104,15 @@ def test_live_last_background_agent_triggers_one_consolidated_answer(
         "begin your reply with INTERIM and state what is missing. Once both "
         "arrive, begin with FINAL and give both reported numbers and their sum.",
         verbose=False,
-        router=Mock(spec=["classify"], classify=lambda query, context: "full"),
+        router=Mock(spec=["classify"], classify=lambda query, context: "parallel"),
         orchestrator_enabled=True,
     )
     decomposed = []
+
     def decompose(query, *args, **kwargs):
         decomposed.append(query)
         return [{"description": query, "category": "full", "depends_on": []}]
+
     monkeypatch.setattr(agent, "_decompose_task", decompose)
     releases = [threading.Event(), threading.Event()]
     original = agent._run_one_subagent
@@ -177,7 +179,9 @@ def test_live_last_background_agent_triggers_one_consolidated_answer(
         for release in releases:
             release.set()
     assert len(queries) == 3 and queries[1:] == ["", ""]
-    assert decomposed == [queries[0]], "completion reports must not start another decomposition"
+    assert decomposed == [
+        queries[0]
+    ], "completion reports must not start another decomposition"
     assert all("INTERIM" in answer for answer in answers[:2]), answers
     assert "FINAL" in answers[-1] and all(
         str(n) in answers[-1] for n in [11, 29, 40]

@@ -31,6 +31,7 @@ from mnemoai.client.agent import stream_policy
 from mnemoai.utils.exceptions import exception_signature, leaf_exception
 
 # One sentence, one class name — see the module docstring on why it stays small.
+INTERRUPTED_MARKER = "[Turn interrupted by the user before it completed.]"
 _MARKER_PREFIX = "[Turn failed before it produced an answer"
 STEP_LIMIT_MARKER = (
     "[Task stopped at an execution guard before completion; the user did not "
@@ -95,7 +96,9 @@ def classify(exc: BaseException) -> str:
     # rejection that arrived inside one classified as UNKNOWN and the user was
     # advised to "try again" for a request that fails identically every time.
     text = exception_signature(exc).lower()
-    if any(m in text for m in _REJECTED_MARKERS) or stream_policy.is_tool_result_identity_error(exc):
+    if any(
+        m in text for m in _REJECTED_MARKERS
+    ) or stream_policy.is_tool_result_identity_error(exc):
         return REJECTED
     # The provider couldn't serve this MODEL at all (it arrives as a 5xx, so this
     # has to be tested before the connection reading it otherwise falls into).

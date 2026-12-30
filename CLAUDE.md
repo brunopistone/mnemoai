@@ -272,7 +272,7 @@ Keeps history under `MAX_CONVERSATION_TOKENS` by summarizing older turns into th
 
 ### Orchestrator-workers (`client/agent/orchestrator.py`, `client/agent/agent.py`) ★
 
-For "full" tasks, the decomposer defaults to direct execution. Only substantial
+The main agent handles `full` directly. A `parallel` classification admits a bounded planning call. Only substantial
 independent deliverables should produce multiple subtasks. The graph checks for
 parallel work: atomic tasks and purely dependent read/edit/test sequences stay
 in the main agent with their original request and context. Independent plans

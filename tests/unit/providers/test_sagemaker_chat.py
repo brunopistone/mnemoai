@@ -39,6 +39,7 @@ def test_sse_frames_split_across_transport_chunks():
     payload = b'data: {"choices":[{"delta":{"content":"hello"}}]}\n\ndata: [DONE]\n\n'
     with patch("mnemoai.models.chat_models.sagemaker_chat.boto3.Session") as session:
         model = ChatSageMaker(endpoint_name="fake")
+        assert model.profile and model.profile.get("tool_calling") is False
         session.return_value.client.return_value.invoke_endpoint_with_response_stream.return_value = {
             "Body": [
                 {"PayloadPart": {"Bytes": payload[:20]}},

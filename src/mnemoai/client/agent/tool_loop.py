@@ -286,7 +286,26 @@ def run_tool_calls(
 
                 scope = effect.set((journal, token) if token else None)
                 try:
-                    result = agent._invoke_tool(tool, name, args, quiet=quiet)
+                    # Only the foreground conversation issued these references.
+                    # Keep its lookup under the same policy, hooks and approvals
+                    # as an ordinary read, even for a foreground worker.
+                    history = None
+                    if (
+                        name == "read_tool_result"
+                        and not strict_tools
+                        and not getattr(tool, "external_server", "")
+                    ):
+                        history = getattr(
+                            getattr(agent, "_task_context", None),
+                            "research_history",
+                            None,
+                        )
+                    if history is not None:
+                        result = history.read(
+                            args.get("reference", ""), args.get("offset", 0)
+                        )
+                    else:
+                        result = agent._invoke_tool(tool, name, args, quiet=quiet)
                 except BaseException:
                     if journal and not journal.owner.closed:
                         journal.after(token, "No confirmed outcome", uncertain=True)
@@ -302,7 +321,11 @@ def run_tool_calls(
             failed_result = is_error_result(result)
             if not failed_result and not is_unchanged_result(result):
                 agent._record_file_activity(name, args)
-            if not quiet and getattr(agent, "verbose", False) and name in {"fs_write", "file_edit", "execute_bash"}:
+            if (
+                not quiet
+                and getattr(agent, "verbose", False)
+                and name in {"fs_write", "file_edit", "execute_bash"}
+            ):
                 try:
                     details = json.loads(result) if isinstance(result, str) else result
                 except ValueError:
@@ -314,13 +337,21 @@ def run_tool_calls(
                             for c in details["final_diff"]
                             if c in "\n\t" or c.isprintable()
                         )
-                        print(tone("Formatted changes:", "heading") + "\n" + colored_diff(printable), flush=True)
+                        print(
+                            tone("Formatted changes:", "heading")
+                            + "\n"
+                            + colored_diff(printable),
+                            flush=True,
+                        )
                     if details.get("output_id"):
                         label = "Full command output: "
                         if details.get("retention_truncated"):
-                            label = tone("Saved output (retention limit reached): ", "warning")
+                            label = tone(
+                                "Saved output (retention limit reached): ", "warning"
+                            )
                         print(
-                            label + tone("/output " + details["output_id"], "identifier"),
+                            label
+                            + tone("/output " + details["output_id"], "identifier"),
                             flush=True,
                         )
             content = agent._truncate_tool_result(str(result))

@@ -2,7 +2,7 @@
 
 ## Query Routing
 
-When enabled, the assistant classifies each query before processing it and routes it to a specialized tool subset. This reduces noise for the model and improves response quality.
+When enabled, routing selects tools for the main model. Clear requests to elaborate on the preceding answer, such as “Can you give me a concrete example?”, go directly to that model with the previous tool selection when available. This reduces noise for the model and improves response quality.
 
 **Categories:**
 
@@ -16,9 +16,9 @@ When enabled, the assistant classifies each query before processing it and route
 
 **How it works:**
 
-1. A lightweight LLM call classifies the query into one of the categories above
+1. A local match handles clear cases. Other requests use a short model call to classify the query.
 2. The agent node binds only the tools for that category
-3. If a query spans multiple categories, it routes to `full` (all tools)
+3. A `full` classification gives the main agent all tools. A separate `parallel` classification indicates independent deliverables that can justify a planning call.
 4. The classifier prompt is customizable via `ROUTING_PROMPT` in `prompts.yaml`
    (all prompts live there, separate from `config.yaml`)
 
@@ -55,15 +55,18 @@ shape (any partial `MODEL_ID`, including a different provider).
 
 ## Orchestrator-Workers
 
-When enabled alongside routing, `full` tasks are assessed for useful independent
-work. The default is direct execution: using several tools or having several
-steps does not itself justify workers.
+When enabled alongside routing, the orchestrator runs only for a `parallel`
+classification. The main agent handles ordinary follow-ups, uncertain classifications
+and dependent workflows directly. Word count does not trigger planning.
+A customized classifier prompt can use the `parallel` label to opt in. Existing
+tool categories retain their tool bindings.
+
 Completed background reports return to the main agent for consolidation rather
 than being automatically decomposed into another worker group.
 
 **How it works:**
 
-1. **Orchestrator**: An LLM call assesses whether substantial independent deliverables justify the extra model calls and coordination. Ordinary workflows return one `full` task for the main agent.
+1. **Orchestrator**: For a parallel request, the planner receives the current request and a bounded text view of recent conversation and tool outcomes. Ordinary workflows return one `full` task for the main agent.
 2. **Workers**: The graph only selects workers when the plan contains work that can run independently. A purely dependent plan returns to the main agent with the original request and context. For independent plans, each worker receives category tools and waits for its declared `depends_on` results; concurrency is bounded by `SUBAGENT_MAX_CONCURRENCY`.
 3. **Aggregator**: If there were multiple subtasks, a final LLM call synthesizes all worker results into a single coherent response.
 
@@ -90,7 +93,7 @@ Orchestrator decomposes into (no dependencies between them):
 ```yaml
 # config.yaml — toggles
 ENABLE_ROUTING: true # Required
-ENABLE_ORCHESTRATION: true # Activates orchestrator for 'full' route
+ENABLE_ORCHESTRATION: true # Enables planning for the parallel route
 
 # prompts.yaml — customize the prompts (optional; sensible defaults bundled)
 # ORCHESTRATOR_PROMPT: |      # decomposition prompt (teaches the depends_on field)

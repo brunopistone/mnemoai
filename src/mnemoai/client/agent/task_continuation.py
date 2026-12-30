@@ -8,11 +8,15 @@ import threading
 import time
 from collections import OrderedDict
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 
 from mnemoai.utils.request_intent import obvious_conversation
 from mnemoai.utils.tool_results import is_error_result, is_unchanged_result
+
+if TYPE_CHECKING:
+    from mnemoai.client.context.research_history import ResearchHistory
 
 
 class IncompleteResult(str):
@@ -58,7 +62,7 @@ class WorkerFileReferences:
                 result[i] = msg.model_copy(
                     update={
                         "content": self.prompt
-                        + '\nFor a referenced file, pass the short reference as a string, '
+                        + "\nFor a referenced file, pass the short reference as a string, "
                         'for example {"path":"@file/1"} for fs_read. It expands to the exact path. Read results also list '
                         "references. Only follow paths relevant to this assignment.\n"
                         + json.dumps(self.initial, ensure_ascii=False)
@@ -217,6 +221,7 @@ class TaskContext:
     context: str = ""
     explicit_request: bool = False
     exact_reads: dict = field(default_factory=dict)
+    research_history: "ResearchHistory | None" = None
 
     def remember_reads(self, turn):
         """Retain a bounded set of short read results through a task checkpoint."""

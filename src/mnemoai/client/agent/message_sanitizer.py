@@ -56,6 +56,43 @@ def flatten_tool_blocks(messages: List[BaseMessage]) -> List[BaseMessage]:
     return out
 
 
+def planning_history(history: List[BaseMessage]) -> List[BaseMessage]:
+    """Bound the planner's read-only view. The answering model and workers own the originals."""
+    from mnemoai.client.agent.response_parsing import extract_visible
+    from mnemoai.client.agent.tool_formatting import elide_middle
+
+    selected = []
+    remaining = 8192
+    receipts = 0
+    for message in reversed(history):
+        if isinstance(message, ToolMessage):
+            if receipts >= 4:
+                continue
+            receipts += 1
+            receipt = flatten_tool_blocks([message])[0]
+            text = elide_middle(_as_text(receipt.content), 384)
+            cls = HumanMessage
+        elif isinstance(message, AIMessage):
+            text = extract_visible(message.content)
+            if message.tool_calls:
+                # Calls are represented by their results. A preamble adds no
+                # planning evidence beyond the actual result and final answer.
+                continue
+            cls = AIMessage
+        elif isinstance(message, HumanMessage):
+            text = _as_text(message.content)
+            cls = HumanMessage
+        else:
+            continue
+        if text:
+            text = elide_middle(text, min(2048, remaining))
+            selected.append(cls(content=text))
+            remaining -= len(text)
+        if remaining < 128 or len(selected) >= 12:
+            break
+    return list(reversed(selected))
+
+
 def _as_text(content: object) -> str:
     """Best-effort plain text from string or block-list message content."""
     if isinstance(content, str):

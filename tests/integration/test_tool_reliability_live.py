@@ -64,12 +64,61 @@ def test_real_mcp_vision_describes_a_generated_image(live_client, tmp_path):
     image = tmp_path / "solid-color.png"
     Image.new("RGB", (96, 96), "red").save(image)
     tools = {tool.name: tool for tool in live_client.tools}
-    result = json.loads(tools["describe_image"].invoke({
-        "image_path": str(image),
-        "question": "What color fills the image? Reply with just the color name in English.",
-    }))
+    result = json.loads(
+        tools["describe_image"].invoke(
+            {
+                "image_path": str(image),
+                "question": "What color fills the image? Reply with just the color name in English.",
+            }
+        )
+    )
     assert "red" in result["description"].lower(), result
     assert result["image_format"] == ".png"
+
+
+def test_live_followup_recovers_an_exact_detail_from_old_research(live_client):
+    from langchain_core.messages import ToolMessage
+
+    from mnemoai.client.agent.agent import LangGraphAgent
+
+    lookup = next(tool for tool in live_client.tools if tool.name == "read_tool_result")
+    model = live_client.llm_controller.get_model()
+    if (getattr(model, "profile", None) or {}).get("tool_calling") is False:
+        pytest.skip("research lookup requires a tool-capable model")
+    agent = LangGraphAgent(
+        model,
+        [lookup],
+        "Use the retained research evidence to answer exactly.",
+        verbose=False,
+    )
+    marker = "SAMPLE-" + uuid.uuid4().hex[:10]
+    source = (
+        "survey entry unavailable in preview\n" * 180
+        + "Final verification code: "
+        + marker
+    )
+    agent.messages = [
+        HumanMessage(content="Look up the survey."),
+        AIMessage(
+            content="",
+            tool_calls=[
+                {"name": "web_search", "id": "observed", "args": {"query": "survey"}}
+            ],
+        ),
+        ToolMessage(content=source, name="web_search", tool_call_id="observed"),
+        AIMessage(content="I found the survey and its verification code."),
+    ]
+    answer = agent.invoke(
+        "Use read_tool_result with offset 4096 to retrieve the final verification code in the earlier survey. Reply with the code."
+    )
+    assert marker in answer
+    assert any(
+        isinstance(m, ToolMessage)
+        and m.name == "read_tool_result"
+        and marker in str(m.content)
+        for m in agent.messages
+    )
+    assert agent.messages[2].content == source
 
 
 def test_live_greeting_has_no_task_reminder_or_tool_memory(live_client, monkeypatch):

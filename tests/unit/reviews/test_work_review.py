@@ -479,7 +479,7 @@ def test_orchestrator_reviews_between_dependency_waves_and_preserves_original_qu
     )
     client._area_model = lambda _: judge
     feed(client, [])
-    client.agent.router = SimpleNamespace(classify=lambda query, context: "full")
+    client.agent.router = SimpleNamespace(classify=lambda query, context: "parallel")
     client.agent.orchestrator_enabled = True
     client.agent._max_subagent_concurrency = 1
     task_text = "Implement the three requested changes in the project files."
@@ -532,7 +532,7 @@ def test_dependent_work_keeps_review_checkpoints_in_main_agent(setup):
         client,
         [write(paths[0]), write(paths[1]), AIMessage(content="Both changes are done.")],
     )
-    client.agent.router = SimpleNamespace(classify=lambda query, context: "full")
+    client.agent.router = SimpleNamespace(classify=lambda query, context: "parallel")
     client.agent.orchestrator_enabled = True
     client.agent._decompose_task = lambda *a, **kw: [
         {"description": "first", "category": "full", "depends_on": []},

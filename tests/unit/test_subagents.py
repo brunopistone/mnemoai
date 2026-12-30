@@ -57,12 +57,19 @@ class TestRegistry:
     def test_system_prompt_falls_back_when_absent(self, monkeypatch):
         # No prompts.yaml entry → the in-code fallback is used (crash-guard).
         monkeypatch.setattr(subagents.config, "prompt", lambda k, d=None: None)
-        p = subagents.subagent_system_prompt(require_value(subagents.get_subagent("explore")))
+        p = subagents.subagent_system_prompt(
+            require_value(subagents.get_subagent("explore"))
+        )
         assert "read-only" in p.lower()
 
     def test_system_prompt_prefers_config(self, monkeypatch):
         monkeypatch.setattr(subagents.config, "prompt", lambda k, d=None: "CUSTOM")
-        assert subagents.subagent_system_prompt(require_value(subagents.get_subagent("plan"))) == "CUSTOM"
+        assert (
+            subagents.subagent_system_prompt(
+                require_value(subagents.get_subagent("plan"))
+            )
+            == "CUSTOM"
+        )
 
 
 class TestParseTools:
@@ -76,12 +83,15 @@ class TestParseTools:
 
     def test_csv_string(self):
         assert subagents._parse_tools("fs_read, grep_search ,glob_search") == [
-            "fs_read", "grep_search", "glob_search"
+            "fs_read",
+            "grep_search",
+            "glob_search",
         ]
 
     def test_yaml_list(self):
         assert subagents._parse_tools(["fs_read", "grep_search"]) == [
-            "fs_read", "grep_search"
+            "fs_read",
+            "grep_search",
         ]
 
 
@@ -94,7 +104,8 @@ class TestCustomLoader:
 
     def test_loads_valid_custom_agent(self, tmp_path):
         self._write(
-            tmp_path, "reviewer.md",
+            tmp_path,
+            "reviewer.md",
             "---\nname: reviewer\ndescription: Reviews code\ntools: fs_read, grep_search\n---\n"
             "You are a code reviewer.\n",
         )
@@ -109,15 +120,15 @@ class TestCustomLoader:
 
     def test_name_defaults_to_filename_stem(self, tmp_path):
         self._write(
-            tmp_path, "MyAgent.md",
+            tmp_path,
+            "MyAgent.md",
             "---\ndescription: does things\n---\nbody here\n",
         )
         agents = subagents._load_custom_subagents(tmp_path)
         assert agents[0].name == "myagent"  # stem, lowercased
 
     def test_tolerant_scan_skips_bad_files(self, tmp_path):
-        self._write(tmp_path, "good.md",
-                    "---\ndescription: ok\n---\nbody\n")
+        self._write(tmp_path, "good.md", "---\ndescription: ok\n---\nbody\n")
         self._write(tmp_path, "no_front.md", "just a body, no frontmatter\n")
         self._write(tmp_path, "no_desc.md", "---\nname: x\n---\nbody\n")
         self._write(tmp_path, "empty_body.md", "---\ndescription: d\n---\n   \n")
@@ -127,7 +138,8 @@ class TestCustomLoader:
 
     def test_custom_overrides_builtin(self, tmp_path, monkeypatch):
         self._write(
-            tmp_path, "explore.md",
+            tmp_path,
+            "explore.md",
             "---\ndescription: my explore\n---\ncustom explore prompt\n",
         )
         monkeypatch.setattr(subagents, "agents_dir", lambda: tmp_path)
@@ -184,7 +196,9 @@ class _FakeModel:
 
 class TestSubagentTools:
     def test_readonly_type_excludes_write_and_spawn(self):
-        a = _agent(["fs_read", "fs_write", "execute_bash", "grep_search", "spawn_agent"])
+        a = _agent(
+            ["fs_read", "fs_write", "execute_bash", "grep_search", "spawn_agent"]
+        )
         subset = {t.name for t in a._subagent_tools(subagents.get_subagent("explore"))}
         assert "grep_search" in subset and "fs_read" in subset
         assert "fs_write" not in subset and "execute_bash" not in subset
@@ -192,7 +206,9 @@ class TestSubagentTools:
 
     def test_general_purpose_gets_all_but_spawn(self):
         a = _agent(["fs_read", "fs_write", "execute_bash", "spawn_agent"])
-        subset = {t.name for t in a._subagent_tools(subagents.get_subagent("general-purpose"))}
+        subset = {
+            t.name for t in a._subagent_tools(subagents.get_subagent("general-purpose"))
+        }
         assert subset == {"fs_read", "fs_write", "execute_bash"}
         assert "spawn_agent" not in subset
 
@@ -209,7 +225,8 @@ class TestCustomLoaderDenylistModel:
 
     def test_loads_disallowed_tools_and_model(self, tmp_path):
         self._write(
-            tmp_path, "safe.md",
+            tmp_path,
+            "safe.md",
             "---\ndescription: safe agent\ntools: fs_read, grep_search, execute_bash\n"
             "disallowed-tools: execute_bash, fs_write\nmodel: haiku-cheap\n---\nbody\n",
         )
@@ -219,7 +236,8 @@ class TestCustomLoaderDenylistModel:
 
     def test_disallowed_tools_underscore_variant(self, tmp_path):
         self._write(
-            tmp_path, "u.md",
+            tmp_path,
+            "u.md",
             "---\ndescription: d\ndisallowed_tools: fs_write\n---\nbody\n",
         )
         a = subagents._load_custom_subagents(tmp_path)[0]
@@ -236,9 +254,13 @@ class TestSubagentDenylist:
     def test_denylist_removes_tool_after_allowlist(self):
         a = _agent(["fs_read", "grep_search", "execute_bash"])
         agent_type = subagents.SubAgentType(
-            name="x", description="d",
+            name="x",
+            description="d",
             tools=["fs_read", "grep_search", "execute_bash"],
-            prompt_key="", fallback_prompt="", inline_prompt="p", source="custom",
+            prompt_key="",
+            fallback_prompt="",
+            inline_prompt="p",
+            source="custom",
             disallowed_tools=["execute_bash"],
         )
         subset = {t.name for t in a._subagent_tools(agent_type)}
@@ -247,8 +269,13 @@ class TestSubagentDenylist:
     def test_denylist_can_remove_meta_tool(self):
         a = _agent(["fs_read", "describe_image", "grep_search"])
         agent_type = subagents.SubAgentType(
-            name="x", description="d", tools=["grep_search"],
-            prompt_key="", fallback_prompt="", inline_prompt="p", source="custom",
+            name="x",
+            description="d",
+            tools=["grep_search"],
+            prompt_key="",
+            fallback_prompt="",
+            inline_prompt="p",
+            source="custom",
             disallowed_tools=["describe_image"],
         )
         subset = {t.name for t in a._subagent_tools(agent_type)}
@@ -257,8 +284,13 @@ class TestSubagentDenylist:
     def test_denylist_on_all_tools_type(self):
         a = _agent(["fs_read", "fs_write", "execute_bash", "spawn_agent"])
         agent_type = subagents.SubAgentType(
-            name="x", description="d", tools=None,  # all
-            prompt_key="", fallback_prompt="", inline_prompt="p", source="custom",
+            name="x",
+            description="d",
+            tools=None,  # all
+            prompt_key="",
+            fallback_prompt="",
+            inline_prompt="p",
+            source="custom",
             disallowed_tools=["fs_write"],
         )
         subset = {t.name for t in a._subagent_tools(agent_type)}
@@ -272,8 +304,13 @@ class TestSubagentDenylist:
         assert subagents._parse_denylist("all") == ["*"]
         a = _agent(["fs_read", "grep_search", "execute_bash"])
         agent_type = subagents.SubAgentType(
-            name="x", description="d", tools=None,
-            prompt_key="", fallback_prompt="", inline_prompt="p", source="custom",
+            name="x",
+            description="d",
+            tools=None,
+            prompt_key="",
+            fallback_prompt="",
+            inline_prompt="p",
+            source="custom",
             disallowed_tools=["*"],
         )
         assert a._subagent_tools(agent_type) == []  # nothing survives
@@ -282,15 +319,21 @@ class TestSubagentDenylist:
         assert subagents._parse_denylist(None) is None
         assert subagents._parse_denylist("") is None
         assert subagents._parse_denylist(["fs_write", "execute_bash"]) == [
-            "fs_write", "execute_bash"
+            "fs_write",
+            "execute_bash",
         ]
 
 
 class TestSubagentModelOverride:
     def _custom(self, model):
         return subagents.SubAgentType(
-            name="x", description="d", tools=None,
-            prompt_key="", fallback_prompt="", inline_prompt="p", source="custom",
+            name="x",
+            description="d",
+            tools=None,
+            prompt_key="",
+            fallback_prompt="",
+            inline_prompt="p",
+            source="custom",
             model=model,
         )
 
@@ -331,8 +374,8 @@ class TestHandleSpawnAgent:
     def _spawn_agent(self):
         a = _agent(["fs_read", "grep_search"])
         # Stub the isolated loop: return a fixed report + no messages.
-        a._run_worker_loop = (
-            Mock(side_effect=lambda model, tools, prompt, **kw: (f"REPORT for: {prompt}", []))
+        a._run_worker_loop = Mock(
+            side_effect=lambda model, tools, prompt, **kw: (f"REPORT for: {prompt}", [])
         )
         return a
 
@@ -379,10 +422,10 @@ class TestHandleSpawnAgent:
             subagents.config, "prompt", lambda k, d=None: "EXPLORE-SYS-PROMPT"
         )
         seen = {}
-        a._run_worker_loop = (
-            Mock(side_effect=lambda model, tools, prompt, system_prompt=None, **kw: (
+        a._run_worker_loop = Mock(
+            side_effect=lambda model, tools, prompt, system_prompt=None, **kw: (
                 seen.update(sp=system_prompt) or ("ok", [])
-            ))
+            )
         )
         a._handle_spawn_agent("explore", "x")
         assert seen["sp"] == "EXPLORE-SYS-PROMPT"
@@ -393,10 +436,10 @@ class TestHandleSpawnAgent:
         a = self._spawn_agent()
         a.recursion_limit = 200
         seen = {}
-        a._run_worker_loop = (
-            Mock(side_effect=lambda model, tools, prompt, max_iterations=10, **kw: (
+        a._run_worker_loop = Mock(
+            side_effect=lambda model, tools, prompt, max_iterations=10, **kw: (
                 seen.update(mi=max_iterations) or ("ok", [])
-            ))
+            )
         )
         a._handle_spawn_agent("explore", "x")
         assert seen["mi"] == 200
@@ -405,10 +448,10 @@ class TestHandleSpawnAgent:
         # Bare agent with no recursion_limit falls back to 200 (not 10).
         a = self._spawn_agent()  # no recursion_limit attribute
         seen = {}
-        a._run_worker_loop = (
-            Mock(side_effect=lambda model, tools, prompt, max_iterations=10, **kw: (
+        a._run_worker_loop = Mock(
+            side_effect=lambda model, tools, prompt, max_iterations=10, **kw: (
                 seen.update(mi=max_iterations) or ("ok", [])
-            ))
+            )
         )
         a._handle_spawn_agent("explore", "x")
         assert seen["mi"] == 200
@@ -433,7 +476,9 @@ class TestWorkerLoopSystemPromptOverride:
         captured = {}
 
         def _stream(msgs, config, model=None, quiet=False, **k):
-            captured["sys"] = msgs[0].content if isinstance(msgs[0], SystemMessage) else None
+            captured["sys"] = (
+                msgs[0].content if isinstance(msgs[0], SystemMessage) else None
+            )
             return AIMessage(content="done"), False
 
         a._stream_response = Mock(side_effect=_stream)
@@ -535,7 +580,9 @@ class TestQuietWorkerLoop:
             raise KeyboardInterrupt
 
         agent._stream_response = stop
-        text, _ = agent._run_worker_loop(object(), [], "task", quiet=True, activity=sink)
+        text, _ = agent._run_worker_loop(
+            object(), [], "task", quiet=True, activity=sink
+        )
         assert "Worker stopped" in text
         assert not agent._cancel_event.is_set()
 
@@ -568,9 +615,11 @@ class TestQuietWorkerLoop:
         a._is_blocked_by_plan_mode = Mock(return_value=False)
         a._confirm_tool = Mock(return_value=True)
         invoked_quiet = []
-        a._invoke_tool = (
-            Mock(side_effect=lambda tool, name, args, quiet=False: invoked_quiet.append(quiet)
-            or "TOOL_OUT")
+        a._invoke_tool = Mock(
+            side_effect=lambda tool, name, args, quiet=False: invoked_quiet.append(
+                quiet
+            )
+            or "TOOL_OUT"
         )
         tool = _Tool("grep_search")
 
@@ -630,17 +679,22 @@ class TestSpawnConcurrency:
         a = _agent(["fs_read"])
         a._max_subagent_concurrency = 4
         # Stub the per-spawn runner so no real model/loop is needed.
-        a._handle_spawn_agent = (
-            Mock(side_effect=lambda at, prompt, description="", in_batch=False:
-            f"RESULT[{prompt}]")
+        a._handle_spawn_agent = Mock(
+            side_effect=lambda at, prompt, description="", in_batch=False: f"RESULT[{prompt}]"
         )
         # Only FOREGROUND spawns (run_in_background=False) join the wait-batch;
         # background is the default, so foreground must be explicit.
         calls = [
-            {"name": "spawn_agent", "id": "a",
-             "args": {"prompt": "one", "run_in_background": False}},
-            {"name": "spawn_agent", "id": "b",
-             "args": {"prompt": "two", "run_in_background": False}},
+            {
+                "name": "spawn_agent",
+                "id": "a",
+                "args": {"prompt": "one", "run_in_background": False},
+            },
+            {
+                "name": "spawn_agent",
+                "id": "b",
+                "args": {"prompt": "two", "run_in_background": False},
+            },
             {"name": "grep_search", "id": "c", "args": {}},  # ignored by batch
         ]
         results = a._run_spawn_batch(calls)
@@ -654,26 +708,40 @@ class TestSpawnConcurrency:
         a._max_subagent_concurrency = 4
         calls = [
             {"name": "spawn_agent", "id": "a", "args": {"prompt": "one"}},  # default bg
-            {"name": "spawn_agent", "id": "b",
-             "args": {"prompt": "two", "run_in_background": True}},
+            {
+                "name": "spawn_agent",
+                "id": "b",
+                "args": {"prompt": "two", "run_in_background": True},
+            },
         ]
         assert a._run_spawn_batch(calls) == {}
 
     def test_batch_noop_for_single_spawn(self):
         a = _agent(["fs_read"])
         a._max_subagent_concurrency = 4
-        calls = [{"name": "spawn_agent", "id": "a",
-                  "args": {"prompt": "only", "run_in_background": False}}]
+        calls = [
+            {
+                "name": "spawn_agent",
+                "id": "a",
+                "args": {"prompt": "only", "run_in_background": False},
+            }
+        ]
         assert a._run_spawn_batch(calls) == {}  # inline path handles a lone spawn
 
     def test_batch_noop_when_concurrency_disabled(self):
         a = _agent(["fs_read"])
         a._max_subagent_concurrency = 1  # forced sequential
         calls = [
-            {"name": "spawn_agent", "id": "a",
-             "args": {"prompt": "one", "run_in_background": False}},
-            {"name": "spawn_agent", "id": "b",
-             "args": {"prompt": "two", "run_in_background": False}},
+            {
+                "name": "spawn_agent",
+                "id": "a",
+                "args": {"prompt": "one", "run_in_background": False},
+            },
+            {
+                "name": "spawn_agent",
+                "id": "b",
+                "args": {"prompt": "two", "run_in_background": False},
+            },
         ]
         assert a._run_spawn_batch(calls) == {}
 
@@ -760,13 +828,16 @@ class TestOrchestratorScheduling:
         assert headless_seen == [False, False]
         assert a._is_headless() is False
 
-    @pytest.mark.parametrize("workers,chain,headless,depth,can_prompt", [
-        (4, True, False, 0, True),    # dependent tasks run inline, one per wave
-        (1, False, False, 0, True),   # concurrency=1 runs independent tasks inline
-        (4, False, False, 0, False), # parallel workers cannot prompt
-        (4, True, True, 0, False),   # inline work must not clear inherited headless
-        (4, True, False, 1, False),  # inline work must not escape a spawned context
-    ])
+    @pytest.mark.parametrize(
+        "workers,chain,headless,depth,can_prompt",
+        [
+            (4, True, False, 0, True),  # dependent tasks run inline, one per wave
+            (1, False, False, 0, True),  # concurrency=1 runs independent tasks inline
+            (4, False, False, 0, False),  # parallel workers cannot prompt
+            (4, True, True, 0, False),  # inline work must not clear inherited headless
+            (4, True, False, 1, False),  # inline work must not escape a spawned context
+        ],
+    )
     @pytest.mark.parametrize("answer", [False, True])
     def test_worker_execution_context_controls_real_confirmation(
         self, monkeypatch, tmp_path, workers, chain, headless, depth, can_prompt, answer
@@ -783,21 +854,34 @@ class TestOrchestratorScheduling:
         a._auto_approve_provider = lambda: "off"
         monkeypatch.setattr(confirmation_gate.sys.stdin, "isatty", lambda: True)
         monkeypatch.setattr(
-            confirmation_gate.config, "get",
-            lambda key, default=None: True if key == "REQUIRE_WRITE_CONFIRMATION" else default,
+            confirmation_gate.config,
+            "get",
+            lambda key, default=None: (
+                True if key == "REQUIRE_WRITE_CONFIRMATION" else default
+            ),
         )
         prompts, decisions = [], []
-        a._prompt_confirm = Mock(side_effect=lambda *args: prompts.append(args) or answer)
+        a._prompt_confirm = Mock(
+            side_effect=lambda *args: prompts.append(args) or answer
+        )
 
         def loop(model, tools, prompt, **kwargs):
-            decisions.append(a._confirm_tool("fs_write", {"path": str(tmp_path / "file")}))
+            decisions.append(
+                a._confirm_tool("fs_write", {"path": str(tmp_path / "file")})
+            )
             return "done", []
 
         a._run_worker_loop = Mock(side_effect=loop)
-        a._run_subtasks_scheduled([
-            {"description": "first", "category": "full", "depends_on": []},
-            {"description": "second", "category": "full", "depends_on": [0] if chain else []},
-        ])
+        a._run_subtasks_scheduled(
+            [
+                {"description": "first", "category": "full", "depends_on": []},
+                {
+                    "description": "second",
+                    "category": "full",
+                    "depends_on": [0] if chain else [],
+                },
+            ]
+        )
         assert decisions == [answer if can_prompt else False] * 2
         assert len(prompts) == (2 if can_prompt else 0)
         assert a._is_headless() is headless
@@ -810,12 +894,23 @@ class TestOrchestratorScheduling:
         route_tools = a.tools[:2]
         a.tools_by_route = {"simple_qa": route_tools}
         seen = []
-        a._run_worker_loop = Mock(side_effect=lambda model, tools, prompt, **kwargs: (
-            seen.append(tools) or "answer", []
-        ))
-        a._run_subtask(0, [{
-            "description": "lookup a fact", "category": "simple_qa", "depends_on": [],
-        }], {})
+        a._run_worker_loop = Mock(
+            side_effect=lambda model, tools, prompt, **kwargs: (
+                seen.append(tools) or "answer",
+                [],
+            )
+        )
+        a._run_subtask(
+            0,
+            [
+                {
+                    "description": "lookup a fact",
+                    "category": "simple_qa",
+                    "depends_on": [],
+                }
+            ],
+            {},
+        )
         assert seen == [route_tools]
 
     def test_dependency_threads_result_into_dependent(self):
@@ -892,9 +987,12 @@ class TestOrchestratorScheduling:
         # Default None (existing callers) → workers get history=None (isolation).
         a = self._agent()
         seen = []
-        a._run_worker_loop = Mock(side_effect=lambda model, tools, prompt, **kw: (
-            seen.append(kw.get("history")), ("R", [])
-        )[1])
+        a._run_worker_loop = Mock(
+            side_effect=lambda model, tools, prompt, **kw: (
+                seen.append(kw.get("history")),
+                ("R", []),
+            )[1]
+        )
         subtasks = [{"description": "solo", "category": "full", "depends_on": []}]
         a._run_subtasks_scheduled(subtasks)  # no history arg
         assert seen == [None]
@@ -921,7 +1019,9 @@ class TestStepChecklistProgress:
         a.model_with_tools = object()
         a._activity = AgentActivityStore()
         a._headless_tl = threading.local()
-        a._run_worker_loop = Mock(side_effect=lambda model, tools, prompt, **kw: ("R", []))
+        a._run_worker_loop = Mock(
+            side_effect=lambda model, tools, prompt, **kw: ("R", [])
+        )
         return a
 
     @staticmethod
@@ -941,8 +1041,8 @@ class TestStepChecklistProgress:
         out = capsys.readouterr().out
 
         header = out.strip().split("\n", 1)[0]
-        assert "Steps" in header and "0/3" in header       # opened before any ran
-        for n in (1, 2, 3):                               # one tick per completion
+        assert "Steps" in header and "0/3" in header  # opened before any ran
+        for n in (1, 2, 3):  # one tick per completion
             assert f"{n}/3" in out
         # …and the closing block says the plan is done, every row checked.
         closing = out.rsplit("Steps", 1)[1]
@@ -995,7 +1095,9 @@ class TestPriorHistory:
         from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 
         a = self._agent()
-        prior_ai = AIMessage(content="# Title\nheterogeneous ModelTrainer bug — full issue")
+        prior_ai = AIMessage(
+            content="# Title\nheterogeneous ModelTrainer bug — full issue"
+        )
         msgs = [
             SystemMessage(content="SYS"),
             HumanMessage(content="draft a github issue"),
@@ -1007,7 +1109,10 @@ class TestPriorHistory:
         # messages (the drafted artifact survives verbatim, not truncated text).
         assert not any(isinstance(m, SystemMessage) for m in hist)
         assert prior_ai in hist
-        assert all(getattr(m, "content", "") != "write in a .md file under ~/Desktop" for m in hist)
+        assert all(
+            getattr(m, "content", "") != "write in a .md file under ~/Desktop"
+            for m in hist
+        )
         assert "heterogeneous ModelTrainer bug" in hist[-1].content  # full, uncapped
 
     def test_empty_messages(self):
@@ -1020,7 +1125,9 @@ class TestPriorHistory:
         from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 
         a = self._agent()
-        orphan = AIMessage(content="", tool_calls=[{"name": "grep", "args": {}, "id": "x"}])
+        orphan = AIMessage(
+            content="", tool_calls=[{"name": "grep", "args": {}, "id": "x"}]
+        )
         msgs = [
             SystemMessage(content="SYS"),
             HumanMessage(content="do a thing"),
@@ -1065,7 +1172,10 @@ class TestWorkerLoopHistory:
         # [System(WORKER_SYS), Human(draft), AI(THE ISSUE), Human(subtask)]
         assert isinstance(msgs[0], SystemMessage)
         assert msgs[1] == hist[0] and msgs[2] == hist[1]
-        assert isinstance(msgs[3], HumanMessage) and "write it to a file" in msgs[3].content
+        assert (
+            isinstance(msgs[3], HumanMessage)
+            and "write it to a file" in msgs[3].content
+        )
         # saveable EXCLUDES the system prompt AND the injected history (only this
         # worker's own turns are saved — no per-worker history duplication).
         assert hist[0] not in saveable and hist[1] not in saveable
@@ -1076,9 +1186,12 @@ class TestWorkerLoopHistory:
 
         a = self._agent()
         captured = {}
-        a._stream_response = Mock(side_effect=lambda messages, config, **kw: (
-            captured.update(messages=list(messages)), (AIMessage(content="done"), None)
-        )[1])
+        a._stream_response = Mock(
+            side_effect=lambda messages, config, **kw: (
+                captured.update(messages=list(messages)),
+                (AIMessage(content="done"), None),
+            )[1]
+        )
         a._extract_visible = Mock(side_effect=lambda c: c if isinstance(c, str) else "")
         a._extract_thinking = Mock(return_value=None)
         a._run_worker_loop(object(), [], "solo task", quiet=True)  # history=None
@@ -1109,12 +1222,16 @@ class TestOrchestrateEndToEnd:
         a._activity = AgentActivityStore()
         a._external_tools_prompt_block = lambda: ""
         a._decompose_task = Mock(side_effect=lambda q, p, cats, history=None: subtasks)
-        a._run_worker_loop = (
-            Mock(side_effect=lambda model, tools, prompt, **kw: (f"RESULT[{prompt[:20]}]", []))
+        a._run_worker_loop = Mock(
+            side_effect=lambda model, tools, prompt, **kw: (
+                f"RESULT[{prompt[:20]}]",
+                [],
+            )
         )
-        a._aggregate_results = (
-            Mock(side_effect=lambda query, results, prompt:
-            "AGGREGATED(" + "+".join(r["result"] for r in results) + ")")
+        a._aggregate_results = Mock(
+            side_effect=lambda query, results, prompt: "AGGREGATED("
+            + "+".join(r["result"] for r in results)
+            + ")"
         )
         a._state = {"messages": [HumanMessage(content="do a multi-part task")]}
         return a
@@ -1227,7 +1344,10 @@ class TestRouteAfterDecompose:
 
     def test_independent_subtasks_go_to_orchestrator(self):
         a = self._agent()
-        assert a._route_after_decompose({"messages": [], "subtasks": [{}, {}]}) == "orchestrator"
+        assert (
+            a._route_after_decompose({"messages": [], "subtasks": [{}, {}]})
+            == "orchestrator"
+        )
 
     def test_dependent_read_edit_test_workflow_stays_in_main_agent(self):
         a = self._agent()
@@ -1246,7 +1366,10 @@ class TestRouteAfterDecompose:
             {"description": "inspect packaging", "depends_on": [0]},
             {"description": "combine", "depends_on": [1, 2]},
         ]
-        assert a._route_after_decompose({"messages": [], "subtasks": steps}) == "orchestrator"
+        assert (
+            a._route_after_decompose({"messages": [], "subtasks": steps})
+            == "orchestrator"
+        )
 
     def test_single_subtask_goes_to_agent(self):
         # The core user decision: the old "Step 1/1" now streams via the agent.
@@ -1260,19 +1383,18 @@ class TestRouteAfterDecompose:
 
 
 class TestRouteAfterClassify:
-    """_route_after_classify sends a non-trivial 'full' task to the decompose
-    node (not straight to the orchestrator); trivial/plan turns skip it."""
+    """Only independent tasks get a separate planning call."""
 
     def _agent(self):
         return _TestAgent.__new__(_TestAgent)
 
-    def test_nontrivial_full_goes_to_decompose(self):
+    def test_parallel_route_goes_to_decompose(self):
         from langchain_core.messages import HumanMessage
 
         a = self._agent()
         a._execute_plan_route = False
         state: AgentState = {
-            "route": "full",
+            "route": "parallel",
             "messages": [
                 HumanMessage(
                     content="refactor the auth module across all files and update the tests"
@@ -1281,12 +1403,17 @@ class TestRouteAfterClassify:
         }
         assert a._route_after_classify(state) == "decompose"
 
-    def test_trivial_full_goes_to_agent(self):
+    def test_full_goes_to_agent_regardless_of_length(self):
         from langchain_core.messages import HumanMessage
 
         a = self._agent()
         a._execute_plan_route = False
-        state: AgentState = {"route": "full", "messages": [HumanMessage(content="hi")]}
+        state: AgentState = {
+            "route": "full",
+            "messages": [
+                HumanMessage(content="Please explain this project to me in more detail")
+            ],
+        }
         assert a._route_after_classify(state) == "agent"  # no decompose LLM call
 
     def test_plan_exec_pinned_goes_to_agent(self):
@@ -1295,7 +1422,7 @@ class TestRouteAfterClassify:
         a = self._agent()
         a._execute_plan_route = True  # approved-plan execution pins the full route
         state: AgentState = {
-            "route": "full",
+            "route": "parallel",
             "messages": [
                 HumanMessage(
                     content="refactor the auth module across all files and update the tests"
@@ -1308,22 +1435,33 @@ class TestRouteAfterClassify:
         from langchain_core.messages import HumanMessage
 
         a = self._agent()
-        state: AgentState = {"route": "full", "messages": [
-            HumanMessage(
-                content="Review of api.py and release.py completed. Incorporate both findings.",
-                additional_kwargs={"mnemoai_background_report": "completed-agent"},
-            ),
-        ]}
+        state: AgentState = {
+            "route": "parallel",
+            "messages": [
+                HumanMessage(
+                    content="Review of api.py and release.py completed. Incorporate both findings.",
+                    additional_kwargs={"mnemoai_background_report": "completed-agent"},
+                ),
+            ],
+        }
         assert a._route_after_classify(state) == "agent"
 
     def test_new_user_request_after_report_can_still_be_decomposed(self):
         from langchain_core.messages import HumanMessage
 
         a = self._agent()
-        state: AgentState = {"route": "full", "messages": [
-            HumanMessage(content="Report", additional_kwargs={"mnemoai_background_report": "completed-agent"}),
-            HumanMessage(content="Investigate the independent issues in api.py and release.py."),
-        ]}
+        state: AgentState = {
+            "route": "parallel",
+            "messages": [
+                HumanMessage(
+                    content="Report",
+                    additional_kwargs={"mnemoai_background_report": "completed-agent"},
+                ),
+                HumanMessage(
+                    content="Investigate the independent issues in api.py and release.py."
+                ),
+            ],
+        }
         assert a._route_after_classify(state) == "decompose"
 
 

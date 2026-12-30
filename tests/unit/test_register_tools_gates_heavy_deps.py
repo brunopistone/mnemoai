@@ -120,7 +120,8 @@ def test_both_groups_off_still_registers_everything_else():
         assert expected in verdict["tools"]
     # 24 unconditional + memory + use_skill (both default-on, no heavy deps).
     assert "read_shell_output" in verdict["tools"]
-    assert len(verdict["tools"]) == 26, verdict["tools"]
+    assert "read_tool_result" in verdict["tools"]
+    assert len(verdict["tools"]) == 27, verdict["tools"]
 
 
 def test_rag_off_keeps_faiss_out_even_though_fs_read_imports_every_reader():
@@ -164,14 +165,12 @@ def test_the_client_package_does_not_eagerly_build_the_client():
         [
             sys.executable,
             "-c",
-            textwrap.dedent(
-                """
+            textwrap.dedent("""
                 import sys
                 sys.path.insert(0, "src")
                 import mnemoai.client.memory.memory_store  # noqa: F401
                 print([m for m in ("torch", "transformers") if m in sys.modules])
-                """
-            ),
+                """),
         ],
         capture_output=True,
         text=True,
@@ -186,14 +185,12 @@ def test_the_lazy_client_export_still_resolves():
         [
             sys.executable,
             "-c",
-            textwrap.dedent(
-                """
+            textwrap.dedent("""
                 import sys
                 sys.path.insert(0, "src")
                 from mnemoai.client import LangGraphClient
                 print(LangGraphClient.__name__)
-                """
-            ),
+                """),
         ],
         capture_output=True,
         text=True,
@@ -208,8 +205,7 @@ def test_unknown_client_package_attribute_still_raises():
         [
             sys.executable,
             "-c",
-            textwrap.dedent(
-                """
+            textwrap.dedent("""
                 import sys
                 sys.path.insert(0, "src")
                 import mnemoai.client as c
@@ -217,8 +213,7 @@ def test_unknown_client_package_attribute_still_raises():
                     c.NoSuchThing
                 except AttributeError:
                     print("raised")
-                """
-            ),
+                """),
         ],
         capture_output=True,
         text=True,
